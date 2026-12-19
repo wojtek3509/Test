@@ -181,3 +181,20 @@ Folder `emotki/` obok `index.js` zawiera pliki `watershopNAZWA.png` (64 emotki b
 Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/panel` (cenniki odświeżają się same przy starcie).
 
 **Serwer „INNE”:** na liście serwerów w zakupie i sprzedaży jest też opcja **INNE** (bez emotki). Przy zakupie ticket ma wtedy „Klient otrzyma: `Do ustalenia`”, bo nie ma cennika do przeliczenia.
+
+## Koło fortuny, drop i nagrody za zaproszenia
+
+- `/panel typ:Koło fortuny` — przyciski **Zakręć Kołem**, **Sprawdź Nagrody** (procenty), **Sprawdź Zaproszenia**. 1 obrót = 2 zaproszenia osób z kontem min. 90 dni, które nadal są na serwerze (kto wyjdzie — zaproszenie przepada). Nagrody: 25.000$ 75%, 50.000$ 24%, 1% eve (Hydro Klatka, Różga, Piekielny miecz, Marchewka, Róg, Blok Widmo).
+- `/panel typ:Drop` — przycisk **Wylosuj nagrodę**, raz na 24 h, tylko z `.gg/watershop` albo `discord.gg/watershop` w statusie. Szanse: 5 zł 2%, 2 zł 3%, 5k 10%, 10k 5%, -10% zniżki 2% (reszta — brak wygranej).
+- Wygrana (koło i drop): wynik widzi tylko gracz, bot od razu tworzy mu ticket **ODBIÓR NAGRODY** i wysyła log dla administracji na `/ustawienia nagrody logi:#kanał`.
+- `/panel typ:Nagrody za zaproszenia` — Anarchia Lifesteal (5 → 80k, 10 → 200k), Minestar Sky (5 → 1 lb, 10 → 2 lb + 32 odł).
+- **Drop wymaga „Presence Intent”** w Developer Portal → Bot (obok „Server Members Intent”). Bez tego bot się nie uruchomi.
+- Banery: `banery/kolo-fortuny.png`, `banery/drop.png`, `banery/nagrody.png`.
+
+## Regulamin sprzedawców, warny i upomnienia
+
+- `/panel typ:Regulamin sprzedawców` — zasady i kary.
+- `/warn osoba powod` — warn (licznik `n/3`). Przy **3/3** bot zabiera rolę realizatora i limit (rangi trzeba kupić od nowa).
+- `/unwarn osoba [numer]` — usuwa warna (bez numeru — ostatniego). Rangi nie wracają same.
+- `/upomnienie osoba powod` — upomnienie z licznikiem.
+- Karta (z avatarem) idzie na kanał zmian `/ustawienia zmiany kanal:#zmiany` i do osoby w DM. Komendy: ownerzy i osoby z „Zarządzanie serwerem”.

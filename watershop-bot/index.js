@@ -121,7 +121,7 @@ function defaultGuild() {
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
-      ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null, nagrodyLogChannelId: null,
+      ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null, nagrodyLogChannelId: null, zmianyChannelId: null,
       ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte) lcChannelId: null, dailyLcChannelId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
@@ -134,6 +134,8 @@ function defaultGuild() {
     cenniki: startCenniki(),  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     panels: {},   // typ panelu -> { channelId, messageId, url } (gdzie wysłano /panel — do przycisków-linków)
     skup: { min: 20, procent: '40-70%', oferty: [] },
+    warns: {},       // userId -> [{ id, by, reason, at }] (3/3 = utrata rang)
+    upomnienia: {},  // userId -> [{ id, by, reason, at }]
     kolo: { used: {} },  // koło fortuny: userId -> wykorzystane obroty
     drop: { last: {} },  // drop: userId -> czas ostatniego losowania // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
@@ -175,6 +177,8 @@ function guild(id) {
       g.panels = saved.panels ?? {};
       g.skup = { ...g.skup, ...(saved.skup ?? {}) };
       g.kolo = { used: {}, ...(saved.kolo ?? {}) };
+      g.warns = saved.warns ?? {};
+      g.upomnienia = saved.upomnienia ?? {};
       g.drop = { last: {}, ...(saved.drop ?? {}) };
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
@@ -497,6 +501,7 @@ function settingsView(g) {
       ['Kategoria oczekujące (przejęte)', chRef(s.ticketCategories?.oczekujace)],
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
+      ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
       ['Realizatorzy', roleRef(s.sellerRoleId)],
       ['Kanał legit checków', `${chRef(s.lcChannelId)} · ostatni #${g.counters?.lc ?? 0}`],
       ['Kanał dzienne LC', chRef(s.dailyLcChannelId)],
@@ -1887,6 +1892,74 @@ function nagrodyView(g) {
   });
 }
 
+// ─── REGULAMIN SPRZEDAWCÓW, WARNY i UPOMNIENIA (jak na plnexchange) ───
+function regulaminSprzedawcowView() {
+  const c = new ContainerBuilder().setAccentColor(ACCENT);
+  c.addTextDisplayComponents((x) => x.setContent('## ```🌊 ︲ WATER SHOP × REGULAMIN SPRZEDAWCÓW```'));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent([
+    '## `📋` ZASADY',
+    '> **1.** Sprzedawca ma obowiązek zapoznać się z regulaminem, a nieznajomość regulaminu nie usprawiedliwia od kary.',
+    '> **2.** Zakaz wyzywania klienta na tickecie.',
+    '> **3.** Reklamowanie innych shopów — **LOTA**',
+    '> **4.** Sprzedawanie na PW — **LOTA**',
+    '> **5.** Próba scamu — **LOTA**',
+    '> **6.** Tworzenie lub używanie snajperki do szybszego przejmowania ticketów — **WARN**',
+    '> **7.** Wyzywanie się na tickecie ze sprzedawcą/klientem — **WARN**',
+    '> **8.** Celowe zmienianie kwoty przed wystawieniem legitki — **LOTA**',
+    '> **9.** Niezapłacenie rozliczeń w ustalonym czasie — **WARN**',
+    '> **10.** Obrażanie właściciela — **WARN**',
+    '> **11.** Zaniżanie cen — **WARN**',
+    '> **12.** Przyjmowanie ticketa i niezrealizowanie go — **WARN**',
+    '> **13.** Zaniżanie / zawyżanie ceny skupu — **WARN**',
+    '> **14.** Minimum 70% waluty musi zostać sprzedane tutaj, jeśli nie — **WARN**',
+    '> **15.** Maksymalnie x2 swojego limitu możesz skupować walutę, np. limit 50 zł → możesz kupić walutę maksymalnie do 100 zł.',
+  ].join('\n')));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent([
+    '## `⚠️` KARY',
+    '> Po osiągnięciu **3 WARNÓW** tracisz swoje rangi, a swoje rangi musisz kupić od nowa!',
+    '> **Unwarn — 30 zł** *(krowy płacą 100 zł)*',
+  ].join('\n')));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent('-# <:watershop:1566078913455587380> ︲ © 2026 Watɛr shop™'));
+  return c;
+}
+
+const MAX_WARNS = 3;
+
+/** Karta z avatarem w rogu (jak „WARN WYSTAWIONY” na plnexchange). */
+function memberCardView(titleText, user, rows, note = null) {
+  const c = new ContainerBuilder().setAccentColor(ACCENT);
+  titleWithThumb(c, titleText, [], user?.displayAvatarURL?.({ size: 128 }) ?? null);
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent([...rows.filter(Boolean).map(([k, v]) => `> **${emojis.arrow} × ${k}:** ${v}`), note ? `> -# ${E.ALERT} × ${note}` : null].filter(Boolean).join('\n')));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent(footerText()));
+  return c;
+}
+
+/** Kanał zmian (warny, upomnienia) + ta sama karta w DM. */
+async function postZmiany(dg, view, userId) {
+  const g = guild(dg.id);
+  const ch = g.settings.zmianyChannelId ? await dg.channels.fetch(g.settings.zmianyChannelId).catch(() => null) : null;
+  if (ch) await ch.send(v2(view, { content: `<@${userId}>`, allowedMentions: { users: [userId] } })).catch((e) => console.error('Kanał zmian:', e.message));
+  const user = await dg.client.users.fetch(userId).catch(() => null);
+  const dm = await user?.send(v2(view, { allowedMentions: { parse: [] } })).then(() => true).catch(() => false);
+  return { channel: ch, dm: Boolean(dm) };
+}
+
+/** 3/3 warny: rola realizatora i limit zabrane (rangi trzeba kupić od nowa). */
+async function stripSellerRanks(dg, userId) {
+  const g = guild(dg.id);
+  const member = await dg.members.fetch(userId).catch(() => null);
+  if (member) {
+    if (g.settings.sellerRoleId && member.roles.cache.has(g.settings.sellerRoleId)) await member.roles.remove(g.settings.sellerRoleId, `${MAX_WARNS}/${MAX_WARNS} warny`).catch((e) => console.error('Warny — rola:', e.message));
+    if (member.nickname && LIMIT_RE.test(member.nickname)) await member.setNickname(stripLimit(member.nickname).slice(0, 32) || null, `${MAX_WARNS}/${MAX_WARNS} warny`).catch(() => {});
+  }
+  updateGuild(dg.id, (x) => { delete x.limits[userId]; });
+}
+
 /** Przycisk-link do kanału z panelem (wysłanym przez /panel). Brak panelu → brak przycisku. */
 const panelLink = (g, typ, label, emoji) => (g.panels?.[typ]?.url
   ? new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(g.panels[typ].url).setLabel(label).setEmoji(em(emoji))
@@ -1959,6 +2032,7 @@ const PANELS = {
   kolo: { name: 'Koło fortuny', view: koloView },
   drop: { name: 'Drop (wylosuj nagrodę)', view: dropView },
   nagrody: { name: 'Nagrody za zaproszenia', view: nagrodyView },
+  regsprzedawcow: { name: 'Regulamin sprzedawców', view: regulaminSprzedawcowView },
 };
 
 
@@ -2257,12 +2331,82 @@ command(
 
 command(
   new SlashCommandBuilder()
+    .setName('warn').setDescription(`Warn dla sprzedawcy — ${MAX_WARNS}/${MAX_WARNS} = utrata rang`).setDMPermission(false)
+    .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true))
+    .addStringOption((o) => o.setName('powod').setDescription('Powód').setRequired(true).setMaxLength(300)),
+  async (i) => {
+    const g = guild(i.guildId);
+    if (!isOwner(i.member, g) && !i.member.permissions.has(PermissionFlagsBits.ManageGuild)) return replyV2(i, fail('Tylko administracja.'));
+    const kto = i.options.getUser('osoba');
+    if (kto.bot || kto.id === i.user.id) return replyV2(i, fail('Nie można dać warna tej osobie.'));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const reason = i.options.getString('powod').trim();
+    const gg = updateGuild(i.guildId, (x) => { (x.warns[kto.id] ??= []).push({ id: Date.now().toString(36), by: i.user.id, reason, at: Date.now() }); });
+    const n = gg.warns[kto.id].length;
+    if (n >= MAX_WARNS) await stripSellerRanks(i.guild, kto.id);
+    const view = memberCardView('Warn Wystawiony', kto, [
+      ['Użytkownik', `<@${kto.id}>`], ['Warny', code(`${n}/${MAX_WARNS}`)], ['Powód', code(reason)], ['Wystawiony przez', `<@${i.user.id}>`],
+    ], n >= MAX_WARNS ? `**${MAX_WARNS}/${MAX_WARNS} warny** — rangi zabrane, trzeba je kupić od nowa.` : null);
+    const res = await postZmiany(i.guild, view, kto.id);
+    return i.editReply(v2(ok(`Warn dla ${kto} — **${n}/${MAX_WARNS}**${n >= MAX_WARNS ? ' • **rangi zabrane**' : ''}.${res.channel ? ` Info na ${res.channel}` : ' Ustaw kanał: `/ustawienia zmiany`.'}${res.dm ? ' i w DM.' : ' (DM zablokowane).'}`)));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('unwarn').setDescription('Usuń warna').setDMPermission(false)
+    .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true))
+    .addIntegerOption((o) => o.setName('numer').setDescription('Który warn (1 = pierwszy; puste = ostatni)').setMinValue(1)),
+  async (i) => {
+    const g = guild(i.guildId);
+    if (!isOwner(i.member, g) && !i.member.permissions.has(PermissionFlagsBits.ManageGuild)) return replyV2(i, fail('Tylko administracja.'));
+    const kto = i.options.getUser('osoba');
+    const list = g.warns[kto.id] ?? [];
+    const num = i.options.getInteger('numer');
+    const idx = num ? num - 1 : list.length - 1;
+    if (idx < 0 || idx >= list.length) return replyV2(i, fail(`${kto} nie ma takiego warna.`));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const removed = list[idx];
+    const gg = updateGuild(i.guildId, (x) => { x.warns[kto.id].splice(idx, 1); });
+    const n = gg.warns[kto.id].length;
+    await postZmiany(i.guild, memberCardView('Warn Usunięty', kto, [
+      ['Użytkownik', `<@${kto.id}>`], ['Warny', code(`${n}/${MAX_WARNS}`)], ['Usunięty warn', code(removed.reason)], ['Usunięty przez', `<@${i.user.id}>`],
+    ]), kto.id);
+    return i.editReply(v2(ok(`Warn usunięty ${kto} — teraz **${n}/${MAX_WARNS}**.`)));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('upomnienie').setDescription('Wystaw upomnienie').setDMPermission(false)
+    .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true))
+    .addStringOption((o) => o.setName('powod').setDescription('Powód').setRequired(true).setMaxLength(300)),
+  async (i) => {
+    const g = guild(i.guildId);
+    if (!isOwner(i.member, g) && !i.member.permissions.has(PermissionFlagsBits.ManageGuild)) return replyV2(i, fail('Tylko administracja.'));
+    const kto = i.options.getUser('osoba');
+    if (kto.bot || kto.id === i.user.id) return replyV2(i, fail('Nie można dać upomnienia tej osobie.'));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const reason = i.options.getString('powod').trim();
+    const gg = updateGuild(i.guildId, (x) => { (x.upomnienia[kto.id] ??= []).push({ id: Date.now().toString(36), by: i.user.id, reason, at: Date.now() }); });
+    const n = gg.upomnienia[kto.id].length;
+    const res = await postZmiany(i.guild, memberCardView('Upomnienie', kto, [
+      ['Użytkownik', `<@${kto.id}>`], ['Upomnienia', code(n)], ['Powód', code(reason)], ['Wystawione przez', `<@${i.user.id}>`],
+    ]), kto.id);
+    return i.editReply(v2(ok(`Upomnienie dla ${kto} — to jego **${n}.** upomnienie.${res.channel ? ` Info na ${res.channel}` : ' Ustaw kanał: `/ustawienia zmiany`.'}${res.dm ? ' i w DM.' : ' (DM zablokowane).'}`)));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
     .setName('ustawienia').setDescription('Ustawienia bota').setDMPermission(false)
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addSubcommand((s) => s.setName('owner').setDescription('Dodaj / zabierz rolę ownera (zmienia cenniki) — tylko właściciel serwera')
       .addRoleOption((o) => o.setName('rola').setDescription('Rola (drugi raz = usuń)').setRequired(true)))
     .addSubcommand((s) => s.setName('weryfikacja').setDescription('Rola nadawana przyciskiem weryfikacji')
       .addRoleOption((o) => o.setName('rola').setDescription('Rola po weryfikacji').setRequired(true)))
+    .addSubcommand((s) => s.setName('zmiany').setDescription('Kanał zmian: warny i upomnienia (widoczny dla sprzedawców)')
+      .addChannelOption((o) => o.setName('kanal').setDescription('Kanał zmian').addChannelTypes(ChannelType.GuildText).setRequired(true)))
     .addSubcommand((s) => s.setName('nagrody').setDescription('Kanał logów wygranych (koło fortuny, drop) — dla administracji')
       .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów wygranych').addChannelTypes(ChannelType.GuildText).setRequired(true)))
     .addSubcommand((s) => s.setName('tickety').setDescription('Tickety: kategorie i rola realizatorów')
@@ -2290,6 +2434,10 @@ command(
         const logi = i.options.getChannel('logi'); if (logi) x.settings.ticketLogsChannelId = logi.id;
         x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
       })));
+    }
+    if (sub === 'zmiany') {
+      const kanal = i.options.getChannel('kanal');
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.zmianyChannelId = kanal.id; })));
     }
     if (sub === 'nagrody') {
       const logi = i.options.getChannel('logi');
@@ -2772,7 +2920,7 @@ function selfTest() {
   const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -2860,7 +3008,7 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 11, '/panel: 11 typów');
+  assert(Object.keys(PANELS).length === 12, '/panel: 12 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
