@@ -64,6 +64,8 @@ const EMOJI_DEFAULTS = {
 const E = { ...EMOJI_DEFAULTS };
 /** Emotki serwerów (z serwera Water Shop™ — bot musi na nim być). Reszta trybów i „INNE” — bez emotki. */
 const SERVER_EMOJI = { anarchia: '<:gg:1540157490115776652>', minestar: '<:Minestar_Logo_V2_ac79ccf6d3:1515662764780294195>' };
+/** Stopka regulaminu sprzedawców. */
+const EXT_EMOJI = { footer: '<:watershop:1566078913455587380>' };
 const cennikEmoji = (c) => c.emoji || SERVER_EMOJI[String(c.key).split('-')[0]] || null;
 /** Emoji do przycisku / opcji listy (własne '<:n:id>' → obiekt). */
 const em = (x) => (String(x).startsWith('<') ? parseEmoji(x) : x);
@@ -133,8 +135,8 @@ function defaultGuild() {
     counters: { ticket: 0, lc: 0 },
     cenniki: startCenniki(),  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     panels: {},   // typ panelu -> { channelId, messageId, url } (gdzie wysłano /panel — do przycisków-linków)
-    skup: { min: 20, procent: '40-70%', oferty: [] },
-    procenty: null,  // [{ name, key, pct }] — ile % od zakupu oddaje sprzedawca (null = domyślne)
+    skup: { min: 20, procent: '40-70%', oferty: START_SKUP.map((o) => ({ ...o })) },
+    procenty: {},    // klucz serwera z listy (cennik albo 'inne') -> % od zakupu (zmiany z panelu; reszta domyślna)
     rozliczenia: {}, // id -> { sellerId, amount, obrot, count, tickets[], dane, status, … }
     rozliczeniaBatches: {}, // id -> { ids[], at, dane, channelId, messageId }
     prowizje: {},    // metoda -> { fee, min } (zmiany z panelu administracji)
@@ -149,10 +151,18 @@ function defaultGuild() {
 /** Cenniki ze screenów (start, gdy serwer nie ma jeszcze żadnego). */
 const START_CENNIKI = [
   ['Anarchia Lifesteal', 10500, '10500', 11000, '11000', null],
-  ['Anarchia Boxpvp', 16000, '16k', 17000, '17k', null],
+  ['Anarchia Boxpvp', 9000, '9000', 9500, '9500', null],
+  ['Pyk MC', 11000, '11000', 11500, '11500', null],
+  ['Donut SMP', 10000000, '10M', 10000000, '10M', null],
+  ['Minestar Lifesteal', 5000, '5000', 5500, '5500', null],
   ['Minestar Skypvp', 3.5, '3.5', 4, '4', 'odlamki'],
-  ['Minestar Lifesteal', 4500, '4500', 5000, '5000', null],
-  ['Strycha Lifesteal', 6000, '6000', null, null, '$'],
+  ['Strychamc Lifesteal', 11000, '11000', 11500, '11500', null],
+];
+// Stałe oferty skupu (panel „Sprzedaj itemy”) — ze zrzutu cennika administracji.
+const START_SKUP = [
+  { serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' },
+  { serwer: 'Anarchia Boxpvp', co: '10 000$', cena: '1 zł' },
+  { serwer: 'Minestar Skypvp', co: '100 000$', cena: '5.5 zł' },
 ];
 function startCenniki() {
   return Object.fromEntries(START_CENNIKI.map(([name, rate, rateText, rate50, rate50Text, unit]) => {
@@ -173,17 +183,18 @@ function guild(id) {
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
-      g.cenniki = saved.cenniki ?? startCenniki();
+      g.cenniki = saved.cenniki && Object.keys(saved.cenniki).length ? saved.cenniki : startCenniki();
       g.tickets = saved.tickets ?? {};
       g.limits = saved.limits ?? {};
       g.dailyLc = saved.dailyLc ?? {};
       g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
       g.panels = saved.panels ?? {};
       g.skup = { ...g.skup, ...(saved.skup ?? {}) };
+      if (!g.skup.oferty?.length) g.skup.oferty = START_SKUP.map((o) => ({ ...o }));
       g.kolo = { used: {}, ...(saved.kolo ?? {}) };
       g.warns = saved.warns ?? {};
       g.prowizje = saved.prowizje ?? {};
-      g.procenty = saved.procenty ?? null;
+      g.procenty = saved.procenty && !Array.isArray(saved.procenty) ? saved.procenty : {};
       g.rozliczenia = saved.rozliczenia ?? {};
       g.rozliczeniaBatches = saved.rozliczeniaBatches ?? {};
       applyProwizje(g);
@@ -1074,7 +1085,7 @@ const PAYMENT_METHODS = [
   { key: 'blik', label: 'BLIK', get emoji() { return E.BLIK; }, fee: 0, min: 0 },
   { key: 'kodblik', label: 'KOD BLIK', get emoji() { return E.KODBLIK; }, fee: 10, min: 3 },
   { key: 'psc', label: 'PAYSAFECARD Z PARAGONEM', get emoji() { return E.PSC; }, fee: 15, min: 3 },
-  { key: 'pscnp', label: 'PAYSAFECARD BEZ PARAGONU', get emoji() { return E.PSC; }, fee: 20, min: 3 },
+  { key: 'pscnp', label: 'PAYSAFECARD BEZ PARAGONU', get emoji() { return E.PSC; }, fee: 20, min: 4 },
   { key: 'paypal', label: 'PAYPAL', get emoji() { return E.PAYPAL; }, fee: 10, min: 3 },
   { key: 'mypsc', label: 'MYPSC', get emoji() { return E.MYPSC; }, fee: 25, min: 10 },
   { key: 'ltc', label: 'LTC', get emoji() { return E.LTC; }, fee: 0, min: 0 },
@@ -1140,11 +1151,14 @@ function ticketOpenModal(g, type = 'zakup') {
   // Sprzedaż: same nazwy metod (prowizje dotyczą tylko płacenia przy zakupie).
   const methodSelect = (withFees) => new StringSelectMenuBuilder().setCustomId('metoda').setPlaceholder('❌ × Nie wybrano metody płatności')
     .addOptions(PAYMENT_METHODS.map((x) => ({ label: (withFees ? `${x.label} - ${feeText(x)}` : x.label).slice(0, 100), value: x.key, emoji: parseEmoji(x.emoji) })));
+  const inneLabel = () => new LabelBuilder().setLabel('Wybrałeś INNE? Wpisz jaki serwer:').setTextInputComponent(
+    new TextInputBuilder().setCustomId('inne_srv').setStyle(TextInputStyle.Short).setPlaceholder('Przykład: Rapy').setMaxLength(40).setRequired(false));
   const m = new ModalBuilder().setCustomId(`tk:form:${type}`).setTitle('Tworzenie ticketa');
   if (type === 'zakup') {
     return m.addLabelComponents(
       text('pln', 'Za ile?', 'Przykład: 150', 12),
       new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g)),
+      inneLabel(),
       new LabelBuilder().setLabel('Czym płacisz?').setStringSelectMenuComponent(methodSelect(true)),
     );
   }
@@ -1152,6 +1166,7 @@ function ticketOpenModal(g, type = 'zakup') {
     return m.addLabelComponents(
       text('co', 'Co chcesz sprzedać?', 'Przykład: 1M', 100),
       new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g)),
+      inneLabel(),
       new LabelBuilder().setLabel('Czym chcesz otrzymać pieniądze?').setStringSelectMenuComponent(methodSelect(false)),
     );
   }
@@ -1323,6 +1338,8 @@ async function openTicket(i, type) {
   const sel = (id) => { try { return i.fields.getStringSelectValues(id)?.[0] ?? null; } catch { return null; } };
   const inne = sel('tryb') === 'inne'; // serwer spoza cenników — bez przeliczenia waluty
   const c = sel('tryb') && !inne ? g.cenniki[sel('tryb')] : null;
+  const inneSrv = val('inne_srv').slice(0, 40);
+  if (inne && (tt === 'zakup' || tt === 'sprzedaz') && !inneSrv) return replyV2(i, fail('Wybrałeś **INNE** — wpisz w polu poniżej, **jaki to serwer**.'));
   let extra = {};
   if (tt === 'zakup') {
     const m = methodOf(sel('metoda'));
@@ -1330,7 +1347,7 @@ async function openTicket(i, type) {
     if (!c && !inne) return replyV2(i, fail('Wybierz serwer z listy.'));
     if (!m) return replyV2(i, fail('Wybierz metodę płatności.'));
     if (!pln || pln < 1) return replyV2(i, fail('Podaj kwotę w PLN, np. `150`.'));
-    if (inne) extra = { cennikKey: null, tryb: 'Inne', unit: null, pln, fee: feeFor(m, pln), metoda: m.label, metodaKey: m.key, waluta: null, plus50: false };
+    if (inne) extra = { cennikKey: null, inne: true, tryb: inneSrv, unit: null, pln, fee: feeFor(m, pln), metoda: m.label, metodaKey: m.key, waluta: null, plus50: false };
     else {
       const { fee, r } = quoteZakup(c, m, pln);
       extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, metodaKey: m.key, waluta: r.amount, plus50: r.plus50 };
@@ -1339,7 +1356,7 @@ async function openTicket(i, type) {
     const m = methodOf(sel('metoda'));
     if (!c && !inne) return replyV2(i, fail('Wybierz serwer z listy.'));
     if (!m) return replyV2(i, fail('Wybierz, czym chcesz otrzymać pieniądze.'));
-    extra = { co: val('co').slice(0, 100), tryb: inne ? 'Inne' : c.name, metoda: m.label };
+    extra = { co: val('co').slice(0, 100), inne: inne || undefined, tryb: inne ? inneSrv : c.name, metoda: m.label };
   } else if (tt === 'nagroda') extra = { zaCo: val('za_co').slice(0, 200) };
   else extra = { opis: val('opis').slice(0, 1000) };
   const existing = Object.entries(g.tickets).find(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
@@ -1937,7 +1954,7 @@ function regulaminSprzedawcowView() {
     '> **Unwarn — 30 zł** *(krowy płacą 100 zł)*',
   ].join('\n')));
   c.addSeparatorComponents((sp) => sp.setDivider(true));
-  c.addTextDisplayComponents((x) => x.setContent('-# <:watershop:1566078913455587380> ︲ © 2026 Watɛr shop™'));
+  c.addTextDisplayComponents((x) => x.setContent(`-# ${EXT_EMOJI.footer} ︲ © 2026 Watɛr shop™`));
   return c;
 }
 
@@ -2061,28 +2078,37 @@ async function handleAdminCenniki(i) {
 
 // ─── PROCENTY i ROZLICZENIA (jak na plnexchange) ──────────────────────
 // Sprzedawca oddaje sklepowi % od każdego zrealizowanego zakupu — procent zależy od serwera.
-const DEFAULT_PROCENTY = [
-  { name: 'Anarchia lifesteal', key: 'anarchia-lifesteal', pct: 5 },
-  { name: 'Anarchia BOXPVP', key: 'anarchia-boxpvp', pct: 20 },
-  { name: 'minestar sky', key: 'minestar-skypvp', pct: 5 },
-  { name: 'Minestar Lifesteal', key: 'minestar-lifesteal', pct: 10 },
-  { name: 'Rapy', key: 'rapy', pct: 25 },
-  { name: 'Tron i inne ffa', key: 'tron-i-inne-ffa', pct: 30 },
-  { name: 'Donut', key: 'donut', pct: 30 },
-  { name: 'Pykmc', key: 'pykmc', pct: 20 },
-];
-const procentyOf = (g) => g.procenty ?? DEFAULT_PROCENTY;
-/** Procent dla ticketu: po kluczu cennika, inaczej po nazwie serwera. null = brak procentu dla tego serwera. */
+const DEFAULT_PROCENTY = {
+  'anarchia-lifesteal': 5,
+  'anarchia-boxpvp': 20,
+  'pyk-mc': 20,
+  'donut-smp': 30,
+  'minestar-lifesteal': 10,
+  'minestar-skypvp': 5,
+  inne: 30, // Tron i inne FFA
+};
+/** Procenty = te same serwery co do wyboru w tickecie (cenniki + INNE). pct null = nie ustawiono. */
+const procentyOf = (g) => [
+  ...Object.values(g.cenniki ?? {}).slice(0, MAX_CENNIKI - 1).map((c) => ({ key: c.key, name: c.name, emoji: cennikEmoji(c) })),
+  { key: 'inne', name: 'Inne', emoji: null },
+].map((p) => ({ ...p, pct: g.procenty?.[p.key] ?? DEFAULT_PROCENTY[p.key] ?? null }));
+/** Procent dla ticketu: po serwerze wybranym w tickecie. null = brak procentu dla tego serwera. */
 function procentFor(g, t) {
-  const keys = [t.cennikKey, cennikKey(t.tryb ?? '')].filter(Boolean);
-  const e = procentyOf(g).find((p) => keys.includes(p.key) || keys.includes(cennikKey(p.name)));
-  return e ? e.pct : null;
+  const typed = cennikKey(t.tryb ?? '');
+  const list = procentyOf(g);
+  if (!t.cennikKey && (t.inne || typed === 'inne' || !list.some((p) => p.key === typed))) {
+    // INNE: wpisany serwer — Rapy 25%, Tron i inne FFA → procent „Inne”.
+    if (g.procenty?.[`inne:${typed}`] != null) return g.procenty[`inne:${typed}`];
+    if (typed.startsWith('rapy')) return 25;
+    return list.find((p) => p.key === 'inne')?.pct ?? null;
+  }
+  return list.find((p) => p.key === (t.cennikKey ?? typed))?.pct ?? null;
 }
 
 function procentyView(g) {
   return panel({
     title: 'Procenty', g,
-    blocks: procentyOf(g).map((p) => `> **× ${p.name}** ${code(`${p.pct}%`)}`),
+    blocks: procentyOf(g).map((p) => `> ${p.emoji ? `${p.emoji} ` : ''}**× ${p.name}** ${code(p.pct != null ? `${p.pct}%` : 'nie ustawiono')}`),
     rows: [[new ButtonBuilder().setCustomId('proc:edit').setEmoji('✍️').setStyle(ButtonStyle.Secondary)]],
   });
 }
@@ -2332,25 +2358,21 @@ async function handleProcenty(i) {
   if (!isOwner(i.member, g)) return replyV2(i, fail('Procenty zmieniają tylko ownerzy.'));
   if (i.isButton()) {
     return i.showModal(new ModalBuilder().setCustomId('proc:form').setTitle('Procenty').addLabelComponents(
-      new LabelBuilder().setLabel('SERWER:').setDescription('Istniejący = zmiana, nowy = dodanie.').setTextInputComponent(
-        new TextInputBuilder().setCustomId('name').setStyle(TextInputStyle.Short).setPlaceholder('Np. Anarchia lifesteal').setMaxLength(60).setRequired(true)),
-      new LabelBuilder().setLabel('PROCENT:').setDescription('Puste albo 0 = usuń z listy.').setTextInputComponent(
-        new TextInputBuilder().setCustomId('pct').setStyle(TextInputStyle.Short).setPlaceholder('Np. 5').setMaxLength(6).setRequired(false)),
+      new LabelBuilder().setLabel('SERWER:').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('srv').setPlaceholder('Wybierz serwer')
+        .addOptions(procentyOf(g).map((p) => ({ label: `${upper(p.name)} — ${p.pct != null ? `${p.pct}%` : 'nie ustawiono'}`.slice(0, 100), value: p.key, ...(p.emoji ? { emoji: parseEmoji(p.emoji) } : {}) })))),
+      new LabelBuilder().setLabel('PROCENT:').setTextInputComponent(
+        new TextInputBuilder().setCustomId('pct').setStyle(TextInputStyle.Short).setPlaceholder('Np. 5').setMaxLength(6).setRequired(true)),
     ));
   }
-  const name = i.fields.getTextInputValue('name').trim();
-  const pctRaw = (i.fields.getTextInputValue('pct') ?? '').trim().replace('%', '').replace(',', '.');
-  const pct = pctRaw ? Number(pctRaw) : 0;
+  const key = i.fields.getStringSelectValues('srv')?.[0];
+  const p = procentyOf(g).find((x) => x.key === key);
+  if (!p) return replyV2(i, fail('Wybierz serwer z listy.'));
+  const pct = Number((i.fields.getTextInputValue('pct') ?? '').trim().replace('%', '').replace(',', '.'));
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) return replyV2(i, fail('Procent to liczba 0–100, np. `5`.'));
-  const key = cennikKey(name);
-  updateGuild(i.guildId, (x) => {
-    const list = [...procentyOf(x)];
-    const at = list.findIndex((p) => p.key === key || cennikKey(p.name) === key);
-    if (!pct) { if (at >= 0) list.splice(at, 1); } else if (at >= 0) list[at] = { ...list[at], pct }; else list.push({ name, key, pct });
-    x.procenty = list;
-  });
+  updateGuild(i.guildId, (x) => { x.procenty = { ...(x.procenty ?? {}), [key]: pct }; });
+  const name = p.name;
   await refreshPanel(i.client, i.guildId, 'procenty');
-  return replyV2(i, ok(pct ? `**${name}**: ${pct}%.` : `Usunięto **${name}** z procentów.`));
+  return replyV2(i, ok(`**${name}**: ${pct}%.`));
 }
 
 /** Przycisk-link do kanału z panelem (wysłanym przez /panel). Brak panelu → brak przycisku. */
@@ -3246,12 +3268,44 @@ async function syncEmojis(client) {
   console.log(`😀 Emotki: ${used}/${Object.keys(EMOJI_DEFAULTS).length} własnych${added ? ` (wgrano teraz ${added})` : ''}.`);
 }
 
+/**
+ * Emotki z serwerów (strzałka, czy legit, Anarchia/Minestar, stopka): gdy bota nie ma na serwerze z emotką,
+ * Discord pokazuje sam tekst „:nazwa:”. Wtedy bot pobiera obrazek z CDN Discorda i wgrywa go jako swoją emotkę.
+ */
+async function mirrorExternalEmojis(client) {
+  const slots = [
+    [emojis, 'arrow'], [emojis, 'tak'], [emojis, 'nie'],
+    [SERVER_EMOJI, 'anarchia'], [SERVER_EMOJI, 'minestar'], [EXT_EMOJI, 'footer'],
+  ];
+  const existing = await client.application.emojis.fetch().catch(() => null);
+  if (!existing) return;
+  let fixed = 0;
+  for (const [obj, k] of slots) {
+    const m = /^<(a?):(\w{2,32}):(\d+)>$/.exec(obj[k] ?? '');
+    if (!m) continue;
+    const [, anim, name, id] = m;
+    if (client.emojis.cache.has(id)) continue; // bot jest na serwerze z tą emotką — działa
+    let emoji = existing.find((x) => x.name === name) ?? null;
+    if (!emoji) {
+      try {
+        const res = await fetch(`https://cdn.discordapp.com/emojis/${id}.${anim ? 'gif' : 'png'}?size=128`, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        emoji = await client.application.emojis.create({ attachment: Buffer.from(await res.arrayBuffer()), name });
+      } catch (e) { console.error(`Emotka ${name}:`, e.message); continue; }
+    }
+    obj[k] = emoji.toString();
+    fixed++;
+  }
+  if (fixed) console.log(`😀 Emotki z serwerów wgrane do bota: ${fixed}.`);
+}
+
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
   await syncEmojis(c);
+  await mirrorExternalEmojis(c);
   for (const dg of c.guilds.cache.values()) {
     const gd = guild(dg.id); // wczytuje bazę serwera (konkursy kończą się też po restarcie)
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
@@ -3432,11 +3486,11 @@ function selfTest() {
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
   assert(LTC_ADDRESS.test('ltc1qg82tcsjdv6k3jjgk0ckcfnkhxyp4p5pfuaz0n3') && LTC_ADDRESS.test(cleanLtcAddress('litecoin:LZ8zjc4Eq1L3Cd6yfnrM1Tuj7G4Lv3dQ5S?amount=1')) && !LTC_ADDRESS.test('bc1qxyz'), 'adres LTC');
   assert(/[0-9a-f]{64}/i.exec(`https://litecoinspace.org/tx/${'ab'.repeat(32)}`)?.[0] === 'ab'.repeat(32), 'TXID z linku');
-  { const pg = { procenty: null, tickets: {
+  { const pg = { procenty: {}, cenniki: startCenniki(), tickets: {
       a: { status: 'done', sellerId: '7', pln: 100, dlaSklepu: 5 }, b: { status: 'done', sellerId: '7', pln: 50, dlaSklepu: 10 }, c: { status: 'done', sellerId: '7', pln: 30, dlaSklepu: 3, rozlId: 'x' }, d: { status: 'failed', sellerId: '7', pln: 99 } } };
-    assert(procentFor(pg, { cennikKey: 'anarchia-lifesteal', tryb: 'Anarchia Lifesteal' }) === 5 && procentFor(pg, { cennikKey: 'anarchia-boxpvp' }) === 20 && procentFor(pg, { cennikKey: 'minestar-skypvp' }) === 5 && procentFor(pg, { tryb: 'Donut' }) === 30 && procentFor(pg, { tryb: 'Strycha Lifesteal' }) === null, 'procenty po serwerach');
+    assert(procentFor(pg, { cennikKey: 'anarchia-lifesteal', tryb: 'Anarchia Lifesteal' }) === 5 && procentFor(pg, { cennikKey: 'anarchia-boxpvp' }) === 20 && procentFor(pg, { cennikKey: 'minestar-skypvp' }) === 5 && procentFor(pg, { cennikKey: 'donut-smp' }) === 30 && procentFor(pg, { cennikKey: 'pyk-mc' }) === 20 && procentFor(pg, { cennikKey: null, tryb: 'Inne' }) === 30 && procentFor(pg, { cennikKey: 'strychamc-lifesteal' }) === null, 'procenty po serwerach z listy');
     const u = unsettledOf(pg, '7'); assert(u.count === 2 && u.amount === 15 && u.obrot === 150, 'do oddania: tylko zrealizowane, nierozliczone');
-    const pv = JSON.stringify(procentyView(pg).toJSON()); assert(pv.includes('**× Anarchia BOXPVP** `20%`') && pv.includes('**× Pykmc** `20%`') && pv.includes('proc:edit'), 'panel procentów'); }
+    const pv = JSON.stringify(procentyView(pg).toJSON()); assert(pv.includes('**× Anarchia Boxpvp** `20%`') && pv.includes('**× Pyk MC** `20%`') && pv.includes('**× Inne** `30%`') && pv.includes('**× Strychamc Lifesteal** `nie ustawiono`') && pv.includes('proc:edit') && procentyOf(pg).length === 8, 'panel procentów = serwery z listy'); }
   const av = JSON.stringify(adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }).toJSON());
   assert(av.includes('Cennik serwerów') && av.includes('**Anarchia Lifesteal** — od 0 zł: `10500` | od 50 zł: `11000` (za 1 zł)') && av.includes('skup: `6 zł` za `100 000$`') && av.includes('**KOD BLIK** — `10%`, min. `3 zł`') && av.includes('**BLIK** — `0%`') && av.includes('adm:cenniki') && av.includes('adm:prowizje'), 'panel cenników dla administracji');
   { const kb = methodOf('kodblik'); const before = { fee: kb.fee, min: kb.min }; applyProwizje({ prowizje: { kodblik: { fee: 12, min: 4 } } }); assert(feeFor(kb, 100) === 12 && feeFor(kb, 20) === 4, 'zmiana prowizji działa w ticketach'); Object.assign(kb, before); }
@@ -3452,10 +3506,11 @@ function selfTest() {
   const nv = JSON.stringify(nagrodyView({ ...g, cenniki: startCenniki() }).toJSON());
   assert(nv.includes('ANARCHIA LIFESTEAL') && nv.includes('5 zaproszeń - 80k') && nv.includes('2 lb + 32 odł') && nv.includes('<:gg:1540157490115776652>') && nv.includes('Minestar_Logo'), 'nagrody za zaproszenia');
   const ss = JSON.stringify(ticketOpenModal({ ...g, cenniki: startCenniki() }, 'zakup').toJSON());
-  assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && !/"label":"STRYCHA LIFESTEAL","value":"strycha-lifesteal","emoji"/.test(ss), 'lista serwerów: emotki Anarchia/Minestar, INNE bez emotki');
-  assert(card({ ...tk, tryb: 'Inne', waluta: null, unit: null }).includes('Klient otrzyma: `Do ustalenia`'), 'zakup INNE: do ustalenia');
+  assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && !/"label":"STRYCHAMC LIFESTEAL","value":"strychamc-lifesteal","emoji"/.test(ss), 'lista serwerów: emotki Anarchia/Minestar, INNE bez emotki');
+  assert(card({ ...tk, tryb: 'Rapy', inne: true, waluta: null, unit: null }).includes('Klient otrzyma: `Do ustalenia`') && card({ ...tk, tryb: 'Rapy', inne: true, waluta: null }).includes('Serwer: `Rapy`') && ss.includes('inne_srv'), 'zakup INNE: wpisany serwer, do ustalenia');
+  { const pg2 = { procenty: {}, cenniki: startCenniki() }; assert(procentFor(pg2, { inne: true, tryb: 'Rapy' }) === 25 && procentFor(pg2, { inne: true, tryb: 'Tron' }) === 30, 'procent INNE: Rapy 25%, reszta 30%'); }
   const sc = startCenniki();
-  assert(Object.keys(sc).length === 5 && receiveFor(sc['anarchia-lifesteal'], 30).amount === 315000 && receiveFor(sc['anarchia-lifesteal'], 50).amount === 550000 && receiveFor(sc['minestar-skypvp'], 30).amount === 105 && receiveFor(sc['anarchia-boxpvp'], 50).amount === 850000 && receiveFor(sc['strycha-lifesteal'], 60).amount === 360000, 'cenniki ze screenów');
+  assert(Object.keys(sc).length === 7 && receiveFor(sc['anarchia-lifesteal'], 30).amount === 315000 && receiveFor(sc['anarchia-lifesteal'], 50).amount === 550000 && receiveFor(sc['minestar-skypvp'], 30).amount === 105 && receiveFor(sc['anarchia-boxpvp'], 50).amount === 475000 && receiveFor(sc['strychamc-lifesteal'], 60).amount === 690000 && receiveFor(sc['donut-smp'], 2).amount === 20000000 && sc['pyk-mc'] && defaultGuild().skup.oferty.length === 3, 'cenniki ze screena administracji');
   const tlv = JSON.stringify(ticketLogView({ type: 'zakup', userId: '5', pln: 30, status: 'done', lcNumber: 2892, claimedBy: '7' }, { channelName: '〢🛒・zakup-minestar-sky', ownerName: 'ziemniak213', closerName: 'cazbl', fileName: 'transkrypcja-1.html' }, g).toJSON());
   assert(tlv.includes('TRANSKRYPCJA TICKETA') && tlv.includes('**Kanał:** `〢🛒・zakup-minestar-sky`') && tlv.includes('**Właściciel:** `ziemniak213`') && tlv.includes('**Zamknięty przez:** `cazbl`') && tlv.includes('**Kategoria:** `zakup`') && tlv.includes('**Kwota:** `30 PLN`') && tlv.includes('Zrealizowany — potwierdzony w legit checku #2892') && tlv.includes('attachment://transkrypcja-1.html'), 'log ticketu jak wzór');
   assert(JSON.stringify(ticketLogView({ type: 'pomoc', userId: '5', status: 'closed', reason: 'rozwiązane' }, { channelName: 'x' }, g).toJSON()).includes('Zamknięty — rozwiązane') && mdToHtml('**a** `b`', { user: (x) => x, role: (x) => x, channel: (x) => x }).includes('<b>a</b>'), 'log pomocy + HTML');

@@ -203,7 +203,8 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
 - `/panel typ:Cenniki (administracja)` — lista serwerów z kursami (1 zł / od 50 zł) i prowizje metod płatności. Przyciski **Zmień cenniki** / **Zmień prowizje** (tylko ownerzy). Publiczne cenniki nie mają przycisków.
 
 ## Procenty i rozliczenia
-- `/panel typ:Procenty` — ile % od zakupu oddaje sprzedawca na danym serwerze (Anarchia Lifesteal 5%, Anarchia Boxpvp 20%, Minestar Skypvp 5%, Minestar Lifesteal 10%, Rapy 25%, Tron i inne FFA 30%, Donut 30%, PykMC 20%). Przycisk ✍️ — zmiana / dodanie (0 albo puste = usuń).
+- `/panel typ:Procenty` — ile % od zakupu oddaje sprzedawca. Lista = te same serwery co do wyboru w tickecie + Inne (Anarchia Lifesteal 5%, Anarchia Boxpvp 20%, Pyk MC 20%, Donut SMP 30%, Minestar Lifesteal 10%, Minestar Skypvp 5%, Inne 30% — wpisane „Rapy” 25%). Strychamc — ustaw przyciskiem ✍️ (wybór serweru + procent).
+- Przy **INNE** klient wpisuje, jaki to serwer.
 - `/ustawienia rozliczenia kanal: logi: zawieszony:@rola` — kanał listy rozliczeń, logi wpłat i rola **Zawieszony**.
   - Rolę Zawieszony utwórz sama. Odbierz jej wgląd w kategorie ticketów i kanał z panelem ticketów, jeśli nie chcesz, żeby je widziała.
 - `/rozliczenia wyslij adres:<adres LTC>` — każdy sprzedawca (bez ownerów) dostaje w DM kwotę w zł i w **LTC** (kurs z CoinGecko/CryptoCompare).
