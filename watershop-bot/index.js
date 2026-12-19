@@ -1314,7 +1314,7 @@ function counterName(name, n, sep) {
   // Każda strzałka (→ ➔ ➜ ➡ …) albo kropka; zostaje znak, który już jest w nazwie. Sklejone liczniki („➔2894→2895”) naprawiane.
   const re = sep === '→' ? /(?:([→➔➜➡⇒➝➞➙➛➤➧>])\s*\d+)+$/u : /(?:([•·])\s*\d+)+$/u;
   const m = re.exec(name);
-  return m ? `${name.slice(0, m.index)}${m[1]}${n}` : `${name}${sep}${n}`;
+  return m ? `${name.slice(0, m.index)}${[...m[0]][0]}${n}` : `${name}${sep}${n}`; // pierwszy znak dopasowania = oryginalna strzałka
 }
 function bumpChannelCounter(channel, n, sep) {
   if (!channel?.setName) return;
