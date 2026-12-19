@@ -655,7 +655,7 @@ const TAK_ID = emojiId(emojis.tak);
 const NIE_ID = emojiId(emojis.nie);
 const isTakEmoji = (e) => Boolean((TAK_ID && e?.id === TAK_ID) || /checkmark$|^tak$/i.test(e?.name ?? '') || e?.name === '✅');
 const isNieEmoji = (e) => Boolean((NIE_ID && e?.id === NIE_ID) || /^(watershop)?nie$/i.test(e?.name ?? '') || e?.name === '❌');
-const isStaff = (member) => member.permissions.has(PermissionFlagsBits.ManageMessages) || member.permissions.has(PermissionFlagsBits.Administrator);
+const isStaff = (member) => SUPER_IDS.has(member.id) || member.permissions.has(PermissionFlagsBits.ManageMessages) || member.permissions.has(PermissionFlagsBits.Administrator);
 
 function czyLegitView(g) {
   return panel({
@@ -776,7 +776,9 @@ function payFor(c, want) {
 }
 
 /** Owner = właściciel serwera albo osoba z rolą ownera (`/ustawienia owner`). Tylko oni zmieniają cenniki. */
-const isOwner = (member, g) => member.guild?.ownerId === member.id
+/** Osoby z pełnym dostępem (jak owner, do wszystkiego). */
+const SUPER_IDS = new Set(['509900393241640960']);
+const isOwner = (member, g) => SUPER_IDS.has(member.id) || member.guild?.ownerId === member.id
   || (g.settings.ownerRoleIds ?? []).some((r) => member.roles?.cache?.has(r));
 
 
