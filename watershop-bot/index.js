@@ -1580,18 +1580,58 @@ const shortTryb = (tryb) => tryb.normalize('NFD').replace(/[\u0300-\u036f]/g, ''
   .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
   .replace(/lifesteal/g, 'lf').replace(/skypvp/g, 'sky').replace(/boxpvp/g, 'box');
 
+/**
+ * Zakup: kto z realizatorów widzi ticket — tylko ci, których limit obejmuje kwotę (limit 20 → tickety do 20 zł).
+ * null = wszyscy realizatorzy (uprawnienie na rolę), tablica = konkretne osoby.
+ */
+async function eligibleSellers(dg, g, t) {
+  const roleId = g.settings.sellerRoleId;
+  if ((t.type ?? 'zakup') !== 'zakup' || !roleId || !(t.pln > 0)) return null;
+  const role = dg.roles.cache.get(roleId);
+  if (!role) return null;
+  if (dg.members.cache.size < dg.memberCount) await dg.members.fetch().catch(() => {});
+  const all = [...role.members.values()].filter((m) => !m.user.bot);
+  const ok = all.filter((m) => withinLimit(limitOf(m, g), t.pln));
+  return ok.length === all.length ? null : ok.map((m) => m.id).slice(0, 90);
+}
+const SELLER_ALLOW = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true };
+
+/** Ustawia widoczność nieprzejętego ticketu wg limitów (po odprzejęciu i po zmianie kwoty). */
+async function applySellerAccess(channel, gid, keepIds = []) {
+  const g = guild(gid);
+  const t = g.tickets[channel.id];
+  if (!t || !CLAIMABLE.has(t.type ?? 'zakup')) return;
+  const roleId = g.settings.sellerRoleId;
+  const access = await eligibleSellers(channel.guild, g, t);
+  const prev = t.sellerAccess ?? [];
+  const reason = 'Widoczność ticketu wg limitów';
+  if (access == null) {
+    if (roleId) await channel.permissionOverwrites.edit(roleId, SELLER_ALLOW, { reason }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+  } else {
+    if (roleId) await channel.permissionOverwrites.delete(roleId, reason).catch(() => {});
+    for (const id of access) await channel.permissionOverwrites.edit(id, SELLER_ALLOW, { reason }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+  }
+  for (const id of prev) {
+    if (id === t.userId || keepIds.includes(id) || access?.includes(id)) continue;
+    await channel.permissionOverwrites.delete(id, reason).catch(() => {});
+  }
+  updateGuild(gid, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].sellerAccess = access; });
+}
+
 async function createTicket(dguild, user, tt, extra) {
   const g = guild(dguild.id);
   const i = { guild: dguild, user, guildId: dguild.id };
   const number = (g.counters.ticket ?? 0) + 1;
   const me = i.guild.members.me;
+  const access = await eligibleSellers(dguild, g, { type: tt, pln: extra.pln });
   const allow = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
   const overwrites = [
     { id: i.guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
     { id: i.user.id, allow },
     { id: me.id, allow: [...allow, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages] },
-    // Realizatorzy widzą tylko zakup i sprzedaż; nagroda i pomoc — tylko ownerzy.
-    ...[CLAIMABLE.has(tt) ? g.settings.sellerRoleId : null, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
+    // Realizatorzy widzą tylko zakup i sprzedaż; nagroda i pomoc — tylko ownerzy. Zakup: tylko realizatorzy z limitem ≥ kwota.
+    ...[CLAIMABLE.has(tt) && !access ? g.settings.sellerRoleId : null, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
+    ...(access ?? []).filter((id) => id !== i.user.id).map((id) => ({ id, allow })),
   ];
   // Zakup: nazwa po serwerze (zakup-anarchia-lf), reszta po nicku (pomoc-nick) — jak na starych ticketach.
   const suffix = tt === 'zakup' && extra.tryb ? shortTryb(extra.tryb) : i.user.username;
@@ -1600,8 +1640,8 @@ async function createTicket(dguild, user, tt, extra) {
   const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: parent ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return null;
-  const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
-  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) ? [g.settings.sellerRoleId] : [] } }));
+  const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null, sellerAccess: access };
+  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id, ...(access ?? []).slice(0, 25)], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) && !access ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return channel;
@@ -1698,13 +1738,18 @@ async function sellerVisibility(channel, g, t, claimerId, claimed) {
   if (claimed) {
     await channel.permissionOverwrites.edit(claimerId, allow, { reason: 'Ticket przejęty' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
     if (roleId) await channel.permissionOverwrites.edit(roleId, { ViewChannel: false }, { reason: 'Ticket przejęty — inni realizatorzy nie widzą' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+    for (const id of t.sellerAccess ?? []) if (id !== claimerId && id !== t.userId) await channel.permissionOverwrites.delete(id, 'Ticket przejęty — inni realizatorzy nie widzą').catch(() => {});
   } else {
-    if (roleId) await channel.permissionOverwrites.edit(roleId, allow, { reason: 'Ticket odprzejęty' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
     if (claimerId !== t.userId) await channel.permissionOverwrites.delete(claimerId, 'Ticket odprzejęty').catch(() => {});
+    updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].sellerAccess = []; });
+    await applySellerAccess(channel, channel.guildId);
   }
 }
 
-const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId && CLAIMABLE.has(t.type ?? 'zakup') ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
+// Ping: klient + realizatorzy, którzy widzą ticket (przy limitach — tylko ci z limitem ≥ kwota).
+const ticketPing = (t, g) => [`<@${t.userId}>`, ...(!CLAIMABLE.has(t.type ?? 'zakup') ? []
+  : Array.isArray(t.sellerAccess) ? t.sellerAccess.slice(0, 25).map((id) => `<@${id}>`)
+    : g.settings.sellerRoleId ? [`<@&${g.settings.sellerRoleId}>`] : [])].join(' ');
 
 async function editTicketCard(channel, g) {
   const t = g.tickets[channel.id];
@@ -3636,7 +3681,10 @@ command(
     const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { pln, fee, waluta: b.waluta, bonus: b.bonus, bonusTier: b.bonusTier, plus50: r.plus50, unit: c.unit }));
     const nt = gg.tickets[i.channelId];
     await editTicketCard(i.channel, gg);
-    if (!gg.tickets[i.channelId].claimedBy) await moveTicket(i.channel, gg, 'zakup', false); // nowa kwota → kategoria przedziału
+    if (!gg.tickets[i.channelId].claimedBy) {
+      await moveTicket(i.channel, gg, 'zakup', false); // nowa kwota → kategoria przedziału
+      await applySellerAccess(i.channel, i.guildId); // nowa kwota → widzą realizatorzy z odpowiednim limitem
+    }
     return replyV2(i, panel({ title: 'Zmiana Kwoty', g: gg, blocks: [[
       `> **${emojis.arrow} × Kwota: ${code(`${fmtNum(before.pln)} PLN`)} → ${code(`${fmtNum(pln)} PLN`)}**`,
       fee ? `> **${emojis.arrow} × Prowizja: ${code(`${fmtNum(fee)} PLN`)}**` : null,
