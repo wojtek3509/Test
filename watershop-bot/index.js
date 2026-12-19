@@ -1611,25 +1611,51 @@ function refreshTicketAccess(dg) {
 const SELLER_ALLOW = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true };
 
 /** Ustawia widoczność nieprzejętego ticketu wg limitów (po odprzejęciu i po zmianie kwoty). */
-async function applySellerAccess(channel, gid, keepIds = []) {
+async function applySellerAccess(channel, gid) {
+  const t = guild(gid).tickets[channel.id];
+  if (!t || !CLAIMABLE.has(t.type ?? 'zakup')) return;
+  await setTicketPerms(channel, gid, t.claimedBy ?? null);
+}
+
+/**
+ * Uprawnienia ticketu ustawiane od zera jednym zapytaniem (bez lagów, bez starych wpisów).
+ * Przejęty: widzi tylko klient, ten kto przejął, ownerzy i dodane osoby — każdy inny realizator ma zakaz.
+ * Nieprzejęty: realizatorzy wg limitów (zakup) albo cała ranga.
+ */
+async function setTicketPerms(channel, gid, claimerId) {
   const g = guild(gid);
   const t = g.tickets[channel.id];
-  if (!t || !CLAIMABLE.has(t.type ?? 'zakup')) return;
+  if (!t) return;
+  const dg = channel.guild;
   const roleId = g.settings.sellerRoleId;
-  const access = await eligibleSellers(channel.guild, g, t);
-  const prev = t.sellerAccess ?? [];
-  const reason = 'Widoczność ticketu wg limitów';
-  if (access == null) {
-    if (roleId) await channel.permissionOverwrites.edit(roleId, SELLER_ALLOW, { reason }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
-  } else {
-    if (roleId) await channel.permissionOverwrites.delete(roleId, reason).catch(() => {});
-    for (const id of access) await channel.permissionOverwrites.edit(id, SELLER_ALLOW, { reason }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+  const ALLOW = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
+  const list = new Map();
+  const put = (id, type, allow = [], deny = []) => list.set(id, { id, type, allow, deny });
+  put(dg.roles.everyone.id, 0, [], [PermissionFlagsBits.ViewChannel]);
+  for (const r of g.settings.ownerRoleIds ?? []) if (dg.roles.cache.has(r)) put(r, 0, ALLOW);
+  let access = null;
+  if (claimerId) {
+    if (roleId && dg.roles.cache.has(roleId)) {
+      put(roleId, 0, [], [PermissionFlagsBits.ViewChannel]);
+      const role = dg.roles.cache.get(roleId);
+      for (const m of role.members.values()) {
+        if (m.user.bot || m.id === claimerId || m.id === t.userId || m.permissions.has(PermissionFlagsBits.Administrator)) continue;
+        if ((g.settings.ownerRoleIds ?? []).some((r) => m.roles.cache.has(r)) || isOwner(m, g)) continue;
+        if (list.size < 90) put(m.id, 1, [], [PermissionFlagsBits.ViewChannel]);
+      }
+    }
+    put(claimerId, 1, ALLOW);
+  } else if (CLAIMABLE.has(t.type ?? 'zakup')) {
+    access = await eligibleSellers(dg, g, t);
+    if (access == null) { if (roleId && dg.roles.cache.has(roleId)) put(roleId, 0, ALLOW); }
+    else for (const id of access) put(id, 1, ALLOW);
   }
-  for (const id of prev) {
-    if (id === t.userId || keepIds.includes(id) || access?.includes(id)) continue;
-    await channel.permissionOverwrites.delete(id, reason).catch(() => {});
-  }
-  updateGuild(gid, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].sellerAccess = access; });
+  for (const id of t.addedUsers ?? []) put(id, 1, ALLOW);
+  put(t.userId, 1, ALLOW);
+  put(dg.members.me.id, 1, [...ALLOW, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages]);
+  await channel.permissionOverwrites.set([...list.values()], claimerId ? 'Ticket przejęty — widzi tylko realizator' : 'Ticket odprzejęty')
+    .catch((e) => console.error('Ticket (uprawnienia):', e.message));
+  updateGuild(gid, (x) => { if (x.tickets[channel.id]) { x.tickets[channel.id].sellerAccess = access; x.tickets[channel.id].deniedIds = []; } });
 }
 
 async function createTicket(dguild, user, tt, extra) {
@@ -1747,30 +1773,7 @@ async function moveTicket(channel, g, type, claimed) {
 
 /** Przejęty ticket widzi tylko ten realizator (i ownerzy); po odprzejęciu znów cała ranga realizatora. */
 async function sellerVisibility(channel, g, t, claimerId, claimed) {
-  const roleId = g.settings.sellerRoleId;
-  const allow = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true };
-  if (claimed) {
-    await channel.permissionOverwrites.edit(claimerId, allow, { reason: 'Ticket przejęty' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
-    if (roleId) await channel.permissionOverwrites.edit(roleId, { ViewChannel: false }, { reason: 'Ticket przejęty — inni realizatorzy nie widzą' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
-    // Każdy inny realizator dostaje osobny zakaz widzenia — działa nawet, gdy ma inną rolę z dostępem (nie działa tylko na Administratora).
-    // W tle, żeby kłódka nie lagowała (Discord pozwala na kilka zmian uprawnień na sekundę).
-    const role = roleId ? channel.guild.roles.cache.get(roleId) : null;
-    const others = [...(role ? role.members.values() : [])].filter((m) => m.id !== claimerId && m.id !== t.userId && !m.user.bot
-      && !m.permissions.has(PermissionFlagsBits.Administrator));
-    updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].deniedIds = others.map((m) => m.id); });
-    (async () => {
-      for (const m of others) {
-        if (guild(channel.guildId).tickets[channel.id]?.claimedBy !== claimerId) return; // odprzejęty w międzyczasie
-        await channel.permissionOverwrites.edit(m.id, { ViewChannel: false }, { reason: 'Ticket przejęty — inni realizatorzy nie widzą' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
-      }
-    })();
-  } else {
-    if (claimerId !== t.userId) await channel.permissionOverwrites.delete(claimerId, 'Ticket odprzejęty').catch(() => {});
-    for (const id of guild(channel.guildId).tickets[channel.id]?.deniedIds ?? []) await channel.permissionOverwrites.delete(id, 'Ticket odprzejęty').catch(() => {});
-    updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].deniedIds = []; });
-    updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].sellerAccess = []; });
-    await applySellerAccess(channel, channel.guildId);
-  }
+  await setTicketPerms(channel, channel.guildId, claimed ? claimerId : null);
 }
 
 // Ping: klient + ranga realizatorów (powiadomienie dostaną tylko ci, którzy widzą kanał — limit ≥ kwota).
@@ -2161,6 +2164,12 @@ async function handleTicketInteraction(i) {
       ? await i.channel.permissionOverwrites.edit(userId, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true }, { reason: `Dodał ${i.user.tag}` }).then(() => true).catch(() => false)
       : await i.channel.permissionOverwrites.delete(userId, `Usunął ${i.user.tag}`).then(() => true).catch(() => false);
     if (!done) return replyV2(i, fail('Nie udało się — bot potrzebuje „Zarządzanie kanałami”.'));
+    updateGuild(i.guildId, (x) => {
+      const tk = x.tickets[i.channelId]; if (!tk) return;
+      const set = new Set(tk.addedUsers ?? []);
+      if (action === 'adduser') set.add(userId); else set.delete(userId);
+      tk.addedUsers = [...set];
+    });
     await i.channel.send(v2(panel({ title: action === 'adduser' ? 'Dodano Osobę' : 'Usunięto Osobę', g, blocks: [[`> ${emojis.arrow} <@${i.user.id}> ${action === 'adduser' ? 'dodał(a)' : 'usunął/ęła'} <@${userId}> ${action === 'adduser' ? 'do ticketu' : 'z ticketu'}.`]] }), { allowedMentions: { parse: [] } })).catch(() => {});
     return replyV2(i, ok(action === 'adduser' ? `Dodano <@${userId}> do ticketu.` : `Usunięto <@${userId}> z ticketu.`));
   }
@@ -4085,6 +4094,11 @@ async function onReady(c) {
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
     await syncInviteMembers(dg);
+    // Otwarte tickety zakupu/sprzedaży: uprawnienia ustawione od nowa (przejęte widzi tylko ten, kto przejął).
+    for (const [chId, tk] of Object.entries(guild(dg.id).tickets ?? {})) {
+      const ch = dg.channels.cache.get(chId);
+      if (ch && !tk.status && CLAIMABLE.has(tk.type ?? 'zakup')) await setTicketPerms(ch, dg.id, tk.claimedBy ?? null).catch(() => {});
+    }
   }
   // Co 5 min: kto wyszedł / wrócił (też gdy Discord nie wysłał zdarzenia wyjścia).
   setInterval(() => { for (const dg of c.guilds.cache.values()) syncInviteMembers(dg, true).catch((e) => console.error('Zaproszenia (sync):', e.message)); }, 5 * 60_000);
