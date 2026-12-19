@@ -3301,6 +3301,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
+  console.log('🧩 Wersja bota: 2026-12-19 (cenniki ze zdjęcia, INNE z nazwą serwera)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -3308,6 +3309,8 @@ async function onReady(c) {
   await mirrorExternalEmojis(c);
   for (const dg of c.guilds.cache.values()) {
     const gd = guild(dg.id); // wczytuje bazę serwera (konkursy kończą się też po restarcie)
+    if (!Object.keys(gd.cenniki ?? {}).length) updateGuild(dg.id, (x) => { x.cenniki = startCenniki(); });
+    console.log(`📋 ${dg.name}: cenniki ${Object.keys(guild(dg.id).cenniki).length} (${Object.values(guild(dg.id).cenniki).map((x) => x.name).join(', ')})`);
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
   }
