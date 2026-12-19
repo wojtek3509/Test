@@ -2356,6 +2356,37 @@ function startRozliczeniaTimer(client) {
   }, 120_000).unref?.();
 }
 
+/** Zarobki: wszyscy realizatorzy (ranga realizatora + kto ma nierozliczone zakupy), bez ownerów. */
+async function zarobkiRows(dg) {
+  const g = guild(dg.id);
+  const members = await dg.members.fetch().catch(() => dg.members.cache);
+  const ids = new Set(Object.values(g.tickets).filter((t) => t.status === 'done' && t.sellerId && !t.rozlId).map((t) => t.sellerId));
+  if (g.settings.sellerRoleId) for (const m of members.values()) if (m.roles.cache.has(g.settings.sellerRoleId)) ids.add(m.id);
+  for (const id of Object.keys(g.urlopy ?? {})) ids.add(id);
+  return [...ids].filter((id) => { const m = members.get(id); return !(m && isOwner(m, g)) && !m?.user?.bot; })
+    .map((id) => { const u = unsettledOf(g, id); return { id, obrot: u.obrot, count: u.count, amount: u.count > 0 ? Math.max(u.amount, MIN_ROZLICZENIE) : 0 }; })
+    .sort((a, b) => b.amount - a.amount || b.obrot - a.obrot || b.count - a.count);
+}
+const ZAROBKI_PER_PAGE = 20;
+function zarobkiView(g, rows, page) {
+  const pages = Math.max(1, Math.ceil(rows.length / ZAROBKI_PER_PAGE));
+  page = Math.min(Math.max(0, page), pages - 1);
+  const total = Math.round(rows.reduce((a, r) => a + r.amount, 0) * 100) / 100;
+  const slice = rows.slice(page * ZAROBKI_PER_PAGE, (page + 1) * ZAROBKI_PER_PAGE);
+  const zl = (n) => Number(n).toFixed(2);
+  return panel({
+    title: 'Zarobki', g,
+    blocks: [[
+      `> **${emojis.arrow} ×** Realizatorzy **${rows.length}** · łącznie do oddania **\`${zl(total)} zł\`** · **${page + 1}/${pages}**`,
+      ...(slice.length ? slice.map((r, n) => `\`${String(page * ZAROBKI_PER_PAGE + n + 1).padStart(2, '0')}\` · <@${r.id}> · **${zl(r.obrot)}** zł · do oddania **\`${zl(r.amount)} zł\`** · **${r.count}** zak.`) : ['> *Brak realizatorów.*']),
+    ]],
+    rows: pages > 1 ? [[
+      new ButtonBuilder().setCustomId(`zarobki:${page - 1}`).setEmoji('◀️').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+      new ButtonBuilder().setCustomId(`zarobki:${page + 1}`).setEmoji('▶️').setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
+    ]] : [],
+  });
+}
+
 const MIN_ROZLICZENIE = 10; // najmniej do oddania w rozliczeniu (zł), nawet gdy z procentów wychodzi mniej
 const ROZL_WARN_AFTER = DAY_MS; // nieopłacone 24 h po wysłaniu → automatyczny warn
 
@@ -3055,9 +3086,8 @@ command(
     const sellers = [...new Set(Object.values(g.tickets).filter((t) => t.status === 'done' && t.sellerId && !t.rozlId && !ownerIds.has(t.sellerId)).map((t) => t.sellerId))]
       .map((id) => [id, unsettledOf(g, id)]).filter(([, u]) => u.count > 0).map(([id, u]) => [id, { ...u, procentAmount: u.amount, amount: Math.max(u.amount, MIN_ROZLICZENIE) }]).sort((a, b) => b[1].amount - a[1].amount);
     if (i.options.getSubcommand() === 'stan') {
-      return replyV2(i, panel({ title: 'Do Rozliczenia', g, blocks: [
-        sellers.length ? sellers.slice(0, 40).map(([id, u], n) => `\`${String(n + 1).padStart(2, '0')}\` · <@${id}> · **${fmtPln(u.amount)}** · ${u.count} zak. (${fmtPln(u.obrot)})`).join('\n') : '> Nikt nie ma nic do rozliczenia.',
-      ] }));
+      await i.deferReply({ flags: V2_EPHEMERAL });
+      return i.editReply(v2(zarobkiView(g, await zarobkiRows(i.guild), 0)));
     }
     if (!sellers.length) return replyV2(i, fail('Nikt nie ma nic do rozliczenia — brak nowych zrealizowanych zakupów z procentem.'));
     const address = cleanLtcAddress(i.options.getString('adres'));
@@ -3493,6 +3523,12 @@ async function handleInteraction(i) {
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
   }
+  if (i.isButton() && i.inGuild() && i.customId.startsWith('zarobki:')) {
+    const g = guild(i.guildId);
+    if (!isOwner(i.member, g)) return replyV2(i, fail('Tylko ownerzy.'));
+    await i.deferUpdate();
+    return i.editReply({ ...v2(zarobkiView(g, await zarobkiRows(i.guild), Number(i.customId.split(':')[1]) || 0)), attachments: [] }).catch((e) => console.error('Zarobki:', e.message));
+  }
   if ((i.isStringSelectMenu() || i.isModalSubmit()) && i.inGuild() && i.customId.startsWith('urlop:')) {
     return handleUrlop(i).catch(async (err) => {
       console.error('Urlop:', err);
@@ -3846,7 +3882,7 @@ function selfTest() {
   const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), zarobkiView(g, Array.from({ length: 25 }, (_, n) => ({ id: String(n + 1), obrot: n, count: n % 2, amount: n ? 10 : 0 })), 1), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
