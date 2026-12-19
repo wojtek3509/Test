@@ -1128,10 +1128,10 @@ const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PL
 const feeFor = (m, pln) => (m?.fee ? Math.min(pln, Math.max(Math.round(pln * m.fee) / 100, m.min)) : 0);
 
 const TICKET_TYPES = {
-  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', get emoji() { return E.ZAKUP; }, prefix: '||🛒•zakup', title: 'Zakup' },
-  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', get emoji() { return E.SPRZEDAZ; }, prefix: '||💰•sprzedaz', title: 'Sprzedaż' },
-  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', get emoji() { return E.NAGRODA; }, prefix: '||🎁•nagroda', title: 'Odbiór Nagrody' },
-  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', get emoji() { return E.POMOC; }, prefix: '||🚨•pomoc', title: 'Problem / Pytanie' },
+  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', get emoji() { return E.ZAKUP; }, prefix: '〢🛒・zakup', title: 'Zakup' },
+  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', get emoji() { return E.SPRZEDAZ; }, prefix: '〢💰・sprzedaz', title: 'Sprzedaż' },
+  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', get emoji() { return E.NAGRODA; }, prefix: '〢🎁・nagroda', title: 'Odbiór Nagrody' },
+  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', get emoji() { return E.POMOC; }, prefix: '〢🚨・pomoc', title: 'Problem / Pytanie' },
 };
 const warsawDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 const isSeller = (member, g) => isOwner(member, g) || member.permissions.has(PermissionFlagsBits.ManageGuild)
