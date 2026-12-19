@@ -96,6 +96,7 @@ Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nic
   Po przejęciu bot wysyła kartę **Ticket Przejęty** z avatarem realizatora: kto przejął, ile zrealizował transakcji, na jaką łączną kwotę (PLN) i jaki ma limit. Statystyki liczą się z ticketów zrealizowanych przez tego bota.
 - **Kategorie:** każdy typ ticketu ma swoją kategorię, a przejęte tickety lądują w **OCZEKUJĄCE** (po odprzejęciu wracają do swojej kategorii). Ustawiasz to przez `/ustawienia tickety zakup:… sprzedaz:… nagroda:… pomoc:… oczekujace:…`. Typ bez własnej kategorii trafia do `kategoria:` (domyślnej). Kategoria na Discordzie mieści max 50 kanałów — jak jest pełna, ticket zostaje tam, gdzie był.
 - **Nazwy kanałów:** `||🛒•zakup-anarchia-lf` (po serwerze), `||💰•sprzedaz-nick`, `||🎁•nagroda-nick`, `||🚨•pomoc-nick`.
+- **Logi ticketów:** `/ustawienia tickety logi:#logi-ticketów` — po zamknięciu każdego ticketu bot wysyła panel **TRANSKRYPCJA TICKETA** (kanał, właściciel, kto zamknął, kategoria, kwota, status — np. „Zrealizowany — potwierdzony w legit checku #2892”) z plikiem HTML całej rozmowy (wygląda jak Discord).
 - **Płatność PSC** (Paysafecard z paragonem / bez paragonu, MyPSC) — pod kartą zakupu bot od razu wysyła panel **Informacja**: kody PSC wysyła się dopiero po przejęciu ticketa, wysłane wcześniej nie podlegają zwrotowi, „NIGDY NIE PISZEMY DO CIEBIE NA PV”.
 - **❌** — zamknij. W **zakupie** wybór **Zrealizowane / Niezrealizowane** (jak w PLN Exchange); w sprzedaży, nagrodzie i pomocy — zamknięcie z **powodem**. Przejęty ticket zamyka ten, kto przejął, albo owner; nieprzejęty — każdy z obsługi.
 - **⚙️ ustawienia** — menu: **Dodaj osobę**, **Usuń osobę** (wybór z listy — dostęp do kanału), **Powiadom użytkownika** (DM „Jesteś wzywany!” z linkiem do ticketu, raz na minutę), **Zamknij**.
@@ -150,3 +151,12 @@ Na górze `index.js`, w obiekcie `emojis`. Są już emotki Water Shop™: `water
 ## Dane
 
 Zapisują się w `data/serwery/<ID serwera>.json`. Zapis idzie najpierw do pliku tymczasowego, więc przerwany zapis nie psuje bazy.
+
+## Sprzedaj itemy (skup) i Metody płatności
+
+- `/panel typ:Sprzedaj itemy` — panel skupu: min. wartość, ile płacicie, „Jak sprzedać?”, **stałe oferty** (pogrupowane po serwerze) i przyciski-linki **Stwórz ticket** / **Metody płatności**, które przenoszą na kanały z tymi panelami.
+- `/panel typ:Metody płatności` — lista metod z prowizjami.
+- Przyciski-linki działają, gdy panele `Tickety` i `Metody płatności` zostały wysłane przez `/panel` (bot zapamiętuje, gdzie są, i sam odświeża linki).
+- `/skup oferta serwer:Anarchia Lifesteal co:100k cena:5.5 - 6 zł` — dodaj / zmień ofertę (ta sama nazwa = zmiana ceny).
+- `/skup usun oferta:` — usuń ofertę. `/skup zasady min:20 procent:40-70%` — tekst na górze panelu.
+- Panel odświeża się sam po każdej zmianie. Banery: `banery/sprzedaj.png`, `banery/metody.png`.

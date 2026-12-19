@@ -97,7 +97,7 @@ function defaultGuild() {
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
-      ticketCategoryId: null, sellerRoleId: null,
+      ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null,
       ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte) lcChannelId: null, dailyLcChannelId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
@@ -108,6 +108,8 @@ function defaultGuild() {
     dailyLc: {},  // 'RRRR-MM-DD' -> { count, amount, messageId }
     counters: { ticket: 0, lc: 0 },
     cenniki: {},  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
+    panels: {},   // typ panelu -> { channelId, messageId, url } (gdzie wysłano /panel — do przycisków-linków)
+    skup: { min: 20, procent: '40-70%', oferty: [] }, // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
 }
@@ -129,6 +131,8 @@ function guild(id) {
       g.limits = saved.limits ?? {};
       g.dailyLc = saved.dailyLc ?? {};
       g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
+      g.panels = saved.panels ?? {};
+      g.skup = { ...g.skup, ...(saved.skup ?? {}) };
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
       g.readOnly = true;
@@ -292,7 +296,7 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 // Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png, regulamin.png, weryfikacja.png, tickety.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja', 'tickety'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja', 'tickety', 'sprzedaj', 'metody'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -448,6 +452,7 @@ function settingsView(g) {
       ['Kategoria ticketów (domyślna)', chRef(s.ticketCategoryId)],
       ...Object.entries(TICKET_TYPES).map(([k, tt]) => [`Kategoria ${tt.title}`, chRef(s.ticketCategories?.[k] ?? s.ticketCategoryId)]),
       ['Kategoria oczekujące (przejęte)', chRef(s.ticketCategories?.oczekujace)],
+      ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Realizatorzy', roleRef(s.sellerRoleId)],
       ['Kanał legit checków', `${chRef(s.lcChannelId)} · ostatni #${g.counters?.lc ?? 0}`],
       ['Kanał dzienne LC', chRef(s.dailyLcChannelId)],
@@ -1396,6 +1401,7 @@ async function completeTicket(i) {
     `> ${emojis.arrow} **Zakup #${t.number}** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
     `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
   ]] }))).catch(() => {});
+  await logTicket(i.channel, i.guildId, i.user);
   setTimeout(() => i.channel.delete('Ticket zrealizowany').catch(() => {}), 10_000);
   return i.editReply(v2(ok(`Zrealizowano — Legit Check #${lc.number}.`)));
 }
@@ -1412,7 +1418,189 @@ async function failTicket(i, closeOnly = false) {
     `> ${emojis.arrow} **Powód:** ${reason}`,
     `> ${emojis.arrow} Kanał zniknie za **5 sekund**.`,
   ]] }), false);
+  await logTicket(i.channel, i.guildId, i.user);
   setTimeout(() => i.channel.delete(closeOnly ? 'Ticket zamknięty' : 'Ticket niezrealizowany').catch(() => {}), 5_000);
+}
+
+
+// Transcript w stylu Discorda (bez zewnętrznych bibliotek): wiadomości, panele V2 z emotkami,
+// przyciski, banery i załączniki. Plik HTML trafia do panelu na kanale logów.
+async function buildTranscript(channel) {
+  const messages = [];
+  let before;
+  for (let n = 0; n < 50; n++) {
+    const batch = await channel.messages.fetch({ limit: 100, before }).catch(() => null);
+    if (!batch?.size) break;
+    messages.push(...batch.values());
+    before = batch.last().id;
+    if (batch.size < 100) break;
+  }
+  messages.reverse();
+  const g = channel.guild;
+  const ctx = {
+    user: (id) => g?.members?.cache?.get(id)?.displayName ?? channel.client?.users?.cache?.get(id)?.username ?? id,
+    role: (id) => g?.roles?.cache?.get(id)?.name ?? 'rola',
+    channel: (id) => g?.channels?.cache?.get(id)?.name ?? 'kanał',
+  };
+  const when = (t) => new Date(t).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' });
+  const body = messages.map((m) => {
+    const files = new Map([...(m.attachments?.values?.() ?? [])].map((a) => [a.name, a]));
+    const url = (u) => (String(u ?? '').startsWith('attachment://') ? files.get(String(u).slice(13))?.url : u) ?? '';
+    const used = new Set();
+    const parts = [];
+    if (m.content) parts.push(`<div class="txt">${mdToHtml(m.content, ctx)}</div>`);
+    for (const comp of m.components ?? []) parts.push(componentHtml(comp.toJSON?.() ?? comp, ctx, url, used));
+    for (const e of m.embeds ?? []) {
+      parts.push(`<div class="box" style="border-color:#${(e.color ?? 0x4e5058).toString(16).padStart(6, '0')}">${e.title ? `<div class="et">${escapeHtml(e.title)}</div>` : ''}${e.description ? mdToHtml(e.description, ctx) : ''}${(e.fields ?? []).map((f) => `<div class="et">${escapeHtml(f.name)}</div>${mdToHtml(f.value, ctx)}`).join('')}</div>`);
+    }
+    for (const a of files.values()) {
+      if (used.has(a.name)) continue;
+      parts.push(/\.(png|jpe?g|gif|webp)$/i.test(a.name) ? `<img class="img" src="${escapeHtml(a.url)}" alt="">` : `<a class="file" href="${escapeHtml(a.url)}">📎 ${escapeHtml(a.name)}</a>`);
+    }
+    const avatar = m.author?.displayAvatarURL?.({ size: 64 }) ?? 'https://cdn.discordapp.com/embed/avatars/0.png';
+    const name = m.member?.displayName ?? m.author?.globalName ?? m.author?.username ?? 'Nieznany';
+    return `<div class="msg"><img class="av" src="${escapeHtml(avatar)}" alt=""><div class="mc"><div class="hd"><span class="nm">${escapeHtml(name)}</span>${m.author?.bot ? '<span class="app">APP</span>' : ''}<span class="tm">${when(m.createdTimestamp)}</span></div>${parts.join('') || '<div class="txt muted">[pusta wiadomość]</div>'}</div></div>`;
+  }).join('\n');
+  const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(brand.name)} — #${escapeHtml(channel.name)}</title><style>
+body{margin:0;background:#313338;color:#dbdee1;font:15px/1.4 "gg sans","Noto Sans",system-ui,sans-serif}
+.top{display:flex;gap:12px;align-items:center;padding:16px 20px;background:#2b2d31;border-bottom:1px solid #1f2023}
+.top img{width:48px;height:48px;border-radius:50%}.top b{font-size:18px;color:#f2f3f5}.top div div{color:#949ba4;font-size:13px}
+.msg{display:flex;gap:14px;padding:8px 20px}.msg:hover{background:#2e3035}.av{width:40px;height:40px;border-radius:50%;flex:none}
+.mc{min-width:0;flex:1}.nm{font-weight:600;color:#f2f3f5}.app{background:#5865f2;color:#fff;font-size:10px;font-weight:700;border-radius:3px;padding:1px 4px;margin-left:6px;vertical-align:2px}
+.tm{color:#949ba4;font-size:12px;margin-left:8px}.txt{white-space:pre-wrap;word-wrap:break-word}.muted{color:#949ba4;font-style:italic}
+.box{background:#2b2d31;border-left:4px solid #4e5058;border-radius:8px;padding:12px 14px;margin:6px 0;max-width:640px;white-space:pre-wrap;word-wrap:break-word}
+.box .box{background:transparent;border:0;padding:0;margin:0}.et{font-weight:700;color:#f2f3f5;margin-top:4px}
+.sep{border-top:1px solid #4e5058;margin:8px 0}.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.btn{background:#4e5058;color:#fff;border-radius:6px;padding:4px 12px;font-size:14px;display:inline-flex;gap:4px;align-items:center}
+.b1{background:#5865f2}.b3{background:#248046}.b4{background:#da373c}.sel{background:#1e1f22;border:1px solid #1f2023;border-radius:6px;padding:6px 10px;color:#949ba4;max-width:420px}
+.img{max-width:100%;max-height:300px;border-radius:8px;margin-top:6px;display:block}.file{display:inline-block;background:#2b2d31;border:1px solid #1f2023;border-radius:8px;padding:8px 12px;color:#00a8fc;margin-top:6px;text-decoration:none}
+.q{border-left:4px solid #4e5058;padding-left:10px}h1,h2,h3{margin:4px 0;color:#f2f3f5}h1{font-size:24px}h2{font-size:20px}h3{font-size:16px}
+.sub{font-size:12px;color:#949ba4}code{background:#1e1f22;border-radius:4px;padding:1px 4px;font-size:13px;font-family:Consolas,monospace}
+pre{background:#1e1f22;border:1px solid #1f2023;border-radius:4px;padding:8px;margin:2px 0;white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px}
+h1 code,h2 code,h3 code{display:block;font-size:16px;padding:8px 10px;border:1px solid #1f2023;letter-spacing:.5px}h1 code{font-size:19px}
+.mn{background:#5865f24d;color:#c9cdfb;border-radius:3px;padding:0 2px}.em{width:22px;height:22px;vertical-align:-5px}h1 .em,h2 .em{width:28px;height:28px}a{color:#00a8fc}
+.foot{color:#949ba4;font-size:12px;padding:16px 20px;border-top:1px solid #1f2023}
+</style></head><body><div class="top">${g?.iconURL?.() ? `<img src="${escapeHtml(g.iconURL())}" alt="">` : ''}<div><b>${escapeHtml(g?.name ?? brand.name)}</b><div>#${escapeHtml(channel.name)} • ${messages.length} wiadomości</div></div></div>
+${body}
+<div class="foot">${escapeHtml(brand.name)} • transkrypt wygenerowany ${when(Date.now())}</div></body></html>`;
+  return Buffer.from(html, 'utf8');
+}
+
+/** Jeden komponent (surowy JSON z API) → HTML. */
+function componentHtml(c, ctx, url, used) {
+  const kids = (list) => (list ?? []).map((k) => componentHtml(k, ctx, url, used)).join('');
+  const emoji = (e) => (!e ? '' : e.id ? `<img class="em" src="https://cdn.discordapp.com/emojis/${e.id}.${e.animated ? 'gif' : 'png'}" alt="">` : escapeHtml(e.name ?? ''));
+  const media = (u) => { const s = String(u ?? ''); if (s.startsWith('attachment://')) used.add(s.slice(13)); return url(s); };
+  switch (c?.type) {
+    case 1: return `<div class="btns">${kids(c.components)}</div>`;
+    case 2: return `<span class="btn b${c.style ?? 2}">${emoji(c.emoji)}${escapeHtml(c.label ?? '')}</span>`;
+    case 3: case 5: case 6: case 7: case 8: return `<div class="sel">${escapeHtml(c.placeholder ?? 'Wybierz…')} ▾</div>`;
+    case 9: return `<div>${kids(c.components)}${c.accessory ? componentHtml(c.accessory, ctx, url, used) : ''}</div>`;
+    case 10: return `<div>${mdToHtml(c.content, ctx)}</div>`;
+    case 11: return `<img class="img" style="max-height:80px" src="${escapeHtml(media(c.media?.url))}" alt="">`;
+    case 12: return (c.items ?? []).map((it) => `<img class="img" src="${escapeHtml(media(it.media?.url))}" alt="">`).join('');
+    case 13: { const name = String(c.file?.url ?? '').replace('attachment://', ''); media(c.file?.url); return `<a class="file" href="${escapeHtml(url(c.file?.url))}">📎 ${escapeHtml(name)}</a>`; }
+    case 14: return '<div class="sep"></div>';
+    case 17: return `<div class="box" style="border-color:#${(c.accent_color ?? 0x4e5058).toString(16).padStart(6, '0')}">${kids(c.components)}</div>`;
+    default: return '';
+  }
+}
+
+/** Markdown Discorda → HTML (nagłówki, cytaty, -#, kod, pogrubienia, wzmianki, emotki). */
+function mdToHtml(text, ctx) {
+  const out = [];
+  const lines = String(text ?? '').split('\n');
+  let quoteAll = false;
+  for (let n = 0; n < lines.length; n++) {
+    let ln = lines[n];
+    // Wieloliniowy blok kodu
+    if (/^```[^`]*$/.test(ln.trim()) || (ln.includes('```') && (ln.match(/```/g) ?? []).length % 2 === 1)) {
+      const startAt = ln.indexOf('```');
+      const head = ln.slice(0, startAt);
+      const buf = [ln.slice(startAt + 3).replace(/^[a-z0-9+-]+$/i, '')];
+      while (++n < lines.length && !lines[n].includes('```')) buf.push(lines[n]);
+      const tail = n < lines.length ? lines[n].slice(0, lines[n].indexOf('```')) : '';
+      if (tail) buf.push(tail);
+      out.push(`${head ? inlineMd(head, ctx) : ''}<pre>${escapeHtml(buf.join('\n').replace(/^\n/, ''))}</pre>`);
+      continue;
+    }
+    let quote = quoteAll;
+    if (ln.startsWith('>>> ')) { quoteAll = true; quote = true; ln = ln.slice(4); } else if (ln.startsWith('> ') || ln === '>') { quote = true; ln = ln.slice(2); }
+    let html;
+    const h = /^(#{1,3}) (.*)$/.exec(ln);
+    if (h) html = `<h${h[1].length}>${inlineMd(h[2], ctx)}</h${h[1].length}>`;
+    else if (ln.startsWith('-# ')) html = `<div class="sub">${inlineMd(ln.slice(3), ctx)}</div>`;
+    else if (/^[-*] /.test(ln)) html = `<div>• ${inlineMd(ln.slice(2), ctx)}</div>`;
+    else html = `<div>${inlineMd(ln, ctx) || '&nbsp;'}</div>`;
+    out.push(quote ? `<div class="q">${html}</div>` : html);
+  }
+  return out.join('');
+}
+
+function inlineMd(s, ctx) {
+  const keep = [];
+  const hold = (html) => `\u0000${keep.push(html) - 1}\u0000`;
+  let t = String(s)
+    .replace(/```([^`]+)```/g, (_, x) => hold(`<code>${escapeHtml(x)}</code>`))
+    .replace(/`([^`]+)`/g, (_, x) => hold(`<code>${escapeHtml(x)}</code>`))
+    .replace(/<(a?):(\w+):(\d+)>/g, (_, a, nm, id) => hold(`<img class="em" src="https://cdn.discordapp.com/emojis/${id}.${a ? 'gif' : 'png'}" alt=":${nm}:">`))
+    .replace(/<@!?(\d+)>/g, (_, id) => hold(`<span class="mn">@${escapeHtml(ctx.user(id))}</span>`))
+    .replace(/<@&(\d+)>/g, (_, id) => hold(`<span class="mn">@${escapeHtml(ctx.role(id))}</span>`))
+    .replace(/<#(\d+)>/g, (_, id) => hold(`<span class="mn">#${escapeHtml(ctx.channel(id))}</span>`))
+    .replace(/<t:(\d+)(?::\w)?>/g, (_, sec) => hold(`<code>${new Date(Number(sec) * 1000).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}</code>`))
+    .replace(/https?:\/\/[^\s<>]+/g, (u) => hold(`<a href="${escapeHtml(u)}">${escapeHtml(u)}</a>`));
+  t = escapeHtml(t)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/__(.+?)__/g, '<u>$1</u>')
+    .replace(/~~(.+?)~~/g, '<s>$1</s>')
+    .replace(/(^|[^*])\*([^*\s][^*]*?)\*/g, '$1<i>$2</i>');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, k) => keep[Number(k)]);
+}
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+
+// ─── Log ticketu: WATER SHOP × TRANSKRYPCJA TICKETA (+ plik HTML w panelu) ─
+const transcriptName = (channelId) => `transkrypcja-${channelId}.html`;
+
+function ticketStatusText(t) {
+  if (t.status === 'done') return `Zrealizowany — potwierdzony w legit checku${t.lcNumber ? ` #${t.lcNumber}` : ''}`;
+  if (t.status === 'failed') return `Niezrealizowany — ${t.reason || 'brak powodu'}`;
+  return `Zamknięty — ${t.reason || 'brak powodu'}`;
+}
+
+function ticketLogView(t, { channelName, ownerName, closerName, fileName }, g) {
+  const row = (label, value) => `> \`➖\` × **${label}:** \`${String(value).replace(/`/g, "'")}\``;
+  const lines = [
+    row('Kanał', channelName),
+    row('Właściciel', ownerName ?? t.nick ?? t.userId),
+    row('Zamknięty przez', closerName ?? 'Automatycznie'),
+    row('Kategoria', t.type ?? 'zakup'),
+    t.type === 'zakup' || !t.type ? row('Kwota', `${fmtNum(t.pln ?? 0)} PLN`) : null,
+    t.type === 'sprzedaz' && t.co ? row('Sprzedaje', `${t.co}${t.tryb ? ` (${t.tryb})` : ''}`) : null,
+    t.claimedBy ? `> \`➖\` × **Przejął:** <@${t.claimedBy}>` : null,
+    row('Status', ticketStatusText(t)),
+  ].filter(Boolean);
+  const c = new ContainerBuilder().setAccentColor(t.status === 'done' ? 0x2ecc71 : t.status === 'failed' ? 0xe74c3c : ACCENT);
+  c.addTextDisplayComponents((x) => x.setContent(`${title('TRANSKRYPCJA TICKETA')}\n${lines.join('\n')}`));
+  if (fileName) c.addFileComponents((f) => f.setURL(`attachment://${fileName}`));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent(footerText()));
+  return c;
+}
+
+/** Wysyła log z transkrypcją na kanał logów (przed usunięciem kanału ticketu). */
+async function logTicket(channel, guildId, closer) {
+  const g = guild(guildId);
+  const t = g.tickets[channel.id];
+  const logCh = g.settings.ticketLogsChannelId ? await channel.guild.channels.fetch(g.settings.ticketLogsChannelId).catch(() => null) : null;
+  if (!t || !logCh) return;
+  try {
+    const fileName = transcriptName(channel.id);
+    const file = new AttachmentBuilder(await buildTranscript(channel), { name: fileName });
+    const owner = await channel.client.users.fetch(t.userId).catch(() => null);
+    const view = ticketLogView(t, { channelName: channel.name, ownerName: owner?.username, closerName: closer?.username, fileName }, g);
+    await logCh.send({ components: [view], files: [file], flags: V2, allowedMentions: { parse: [] } });
+  } catch (e) { console.error('Log ticketu:', e.message); }
 }
 
 const notifyCooldown = new Map();
@@ -1506,6 +1694,66 @@ function closeFlow(i, t, type, canClose, g) {
 
 // ─── /panel — wysyłanie paneli ─────────────────────────────────────────
 
+/** Przycisk-link do kanału z panelem (wysłanym przez /panel). Brak panelu → brak przycisku. */
+const panelLink = (g, typ, label, emoji) => (g.panels?.[typ]?.url
+  ? new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(g.panels[typ].url).setLabel(label).setEmoji(emoji)
+  : null);
+
+/** „Sprzedaj itemy” — skup od klientów: zasady, jak sprzedać, stałe oferty, linki do ticketów i metod płatności. */
+function skupView(g) {
+  const sk = g.skup ?? { min: 20, procent: '40-70%', oferty: [] };
+  const groups = new Map();
+  for (const o of sk.oferty ?? []) {
+    if (!groups.has(o.serwer)) groups.set(o.serwer, []);
+    groups.get(o.serwer).push(o);
+  }
+  const emojiOf = (name) => Object.values(g.cenniki ?? {}).find((c) => c.name.toLowerCase() === name.toLowerCase())?.emoji ?? '🎮';
+  const oferty = groups.size
+    ? [...groups].map(([serwer, list]) => [`> ### ${emojiOf(serwer)} ${upper(serwer)}`, ...list.map((o) => `> ${emojis.arrow} **× ${o.co}** » \`${o.cena}\``)].join('\n'))
+    : ['> *Brak stałych ofert — napisz w tickecie, co masz, a wycenimy.*'];
+  const rows = [[panelLink(g, 'tickety', 'Stwórz ticket', '✨'), panelLink(g, 'metody', 'Metody płatności', '💸')].filter(Boolean)];
+  return panel({
+    title: 'Sprzedaj Itemy', g, banner: 'sprzedaj', bannerLast: true,
+    blocks: [
+      [
+        `> ${emojis.arrow} **× Skupujemy itemy oraz walutę od wartości min. \`${sk.min} zł\`**`,
+        `> ${emojis.arrow} **× Płacimy \`${sk.procent}\` ceny, za którą sprzedajemy.**`,
+      ],
+      [
+        '### ❓ × Jak sprzedać?',
+        `> ${emojis.arrow} × Stwórz ticket **× SPRZEDAZ**${g.panels?.tickety ? ` na <#${g.panels.tickety.channelId}>` : ''}.`,
+        `> ${emojis.arrow} × Wypełnij formularz: **co** sprzedajesz, **gdzie** i **czym** chcesz dostać pieniądze.`,
+        `> ${emojis.arrow} × Po dogadaniu się i przekazaniu itemów — **otrzymujesz pieniądze** w wybrany sposób.`,
+        `> ${emojis.arrow} × Ile to trwa? Zazwyczaj **do godziny**.`,
+      ],
+      ['## 📌 × Stałe oferty', ...oferty].join('\n\n'),
+    ],
+    rows,
+  });
+}
+
+/** Metody płatności z prowizjami (do zakupu). */
+function metodyView(g) {
+  return panel({
+    title: 'Metody Płatności', g, banner: 'metody',
+    blocks: [
+      `> ${emojis.arrow} **Przy zakupie płacisz jedną z metod poniżej.** Prowizja jest odejmowana od kwoty, a bot sam liczy, ile otrzymasz.`,
+      PAYMENT_METHODS.map((m) => `> ${m.emoji} **× ${m.label}** » \`${m.fee ? `${m.fee}%${m.min ? ` (min. ${m.min} zł)` : ''}` : 'bez prowizji'}\``).join('\n'),
+      `-# ${emojis.arrow} Przy sprzedaży wybierasz metodę, którą chcesz otrzymać pieniądze — bez prowizji.`,
+    ],
+    rows: [[panelLink(g, 'tickety', 'Stwórz ticket', '✨')].filter(Boolean)],
+  });
+}
+
+async function refreshPanel(client, guildId, typ) {
+  const g = guild(guildId);
+  const p = g.panels?.[typ];
+  if (!p || !PANELS[typ]) return;
+  const ch = await client.channels.fetch(p.channelId).catch(() => null);
+  const msg = await ch?.messages.fetch(p.messageId).catch(() => null);
+  await msg?.edit({ ...v2(PANELS[typ].view(g), { allowedMentions: { parse: [] } }), attachments: [] }).catch((e) => console.error(`Panel ${typ}:`, e.message));
+}
+
 const PANELS = {
   tickety: { name: 'Tickety', view: ticketPanelView },
   regulamin: { name: 'Regulamin', view: regulaminView },
@@ -1513,6 +1761,8 @@ const PANELS = {
   kalkulator: { name: 'Kalkulator walut', view: kalkulatorView },
   czylegit: { name: 'Czy legit', view: czyLegitView },
   cenniki: { name: 'Cenniki (wszystkie tryby)', view: (g) => cennikListView(g) },
+  sprzedaj: { name: 'Sprzedaj itemy (skup)', view: skupView },
+  metody: { name: 'Metody płatności', view: metodyView },
 };
 
 
@@ -1757,7 +2007,55 @@ command(
       updateGuild(i.guildId, (x) => { x.settings.czyLegit = { channelId: channel.id, messageId: msg.id }; });
       await addCzyLegitReactions(msg);
     }
+    updateGuild(i.guildId, (x) => { x.panels = { ...(x.panels ?? {}), [typ]: { channelId: channel.id, messageId: msg.id, url: msg.url } }; });
+    // Panele z przyciskami-linkami od razu wskazują na nowe miejsce.
+    for (const other of ['sprzedaj', 'metody']) if (other !== typ) await refreshPanel(i.client, i.guildId, other);
     return replyV2(i, ok(`Panel **${PANELS[typ].name}** wysłany: ${msg.url}`));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('skup').setDescription('Panel „Sprzedaj itemy” — stałe oferty skupu').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((s) => s.setName('oferta').setDescription('Dodaj / zmień stałą ofertę')
+      .addStringOption((o) => o.setName('serwer').setDescription('Serwer, np. Anarchia Lifesteal').setRequired(true).setAutocomplete(true).setMaxLength(60))
+      .addStringOption((o) => o.setName('co').setDescription('Co skupujecie, np. 100k albo Item o wartości 100k').setRequired(true).setMaxLength(80))
+      .addStringOption((o) => o.setName('cena').setDescription('Ile płacicie, np. 5.5 - 6 zł').setRequired(true).setMaxLength(40)))
+    .addSubcommand((s) => s.setName('usun').setDescription('Usuń stałą ofertę')
+      .addStringOption((o) => o.setName('oferta').setDescription('Oferta').setRequired(true).setAutocomplete(true)))
+    .addSubcommand((s) => s.setName('zasady').setDescription('Minimalna wartość i procent ceny')
+      .addIntegerOption((o) => o.setName('min').setDescription('Minimalna wartość w zł (np. 20)').setMinValue(0))
+      .addStringOption((o) => o.setName('procent').setDescription('Ile płacicie, np. 40-70%').setMaxLength(20))),
+  async (i) => {
+    const g = guild(i.guildId);
+    if (!isOwner(i.member, g)) return replyV2(i, fail('Skup mogą zmieniać tylko ownerzy.'));
+    const sub = i.options.getSubcommand();
+    let msg;
+    if (sub === 'oferta') {
+      const serwer = i.options.getString('serwer').trim(); const co = i.options.getString('co').trim(); const cena = i.options.getString('cena').trim();
+      const c = g.cenniki[serwer];
+      const name = c ? c.name : serwer;
+      updateGuild(i.guildId, (x) => {
+        const list = (x.skup.oferty ??= []);
+        const at = list.findIndex((o) => o.serwer.toLowerCase() === name.toLowerCase() && o.co.toLowerCase() === co.toLowerCase());
+        if (at >= 0) list[at].cena = cena; else list.push({ serwer: name, co, cena });
+      });
+      msg = `Oferta **${name} · ${co}** » \`${cena}\` zapisana.`;
+    } else if (sub === 'usun') {
+      const idx = Number(i.options.getString('oferta'));
+      if (!g.skup.oferty?.[idx]) return replyV2(i, fail('Nie ma takiej oferty.'));
+      const o = g.skup.oferty[idx];
+      updateGuild(i.guildId, (x) => { x.skup.oferty.splice(idx, 1); });
+      msg = `Usunięto ofertę **${o.serwer} · ${o.co}**.`;
+    } else {
+      const min = i.options.getInteger('min'); const procent = i.options.getString('procent')?.trim();
+      updateGuild(i.guildId, (x) => { if (min != null) x.skup.min = min; if (procent) x.skup.procent = procent; });
+      msg = 'Zasady skupu zapisane.';
+    }
+    await refreshPanel(i.client, i.guildId, 'sprzedaj');
+    const gg = guild(i.guildId);
+    return replyV2(i, ok(`${msg}${gg.panels?.sprzedaj ? ` Panel odświeżony: ${gg.panels.sprzedaj.url}` : ' Wyślij panel: `/panel typ:Sprzedaj itemy`.'}`));
   },
 );
 
@@ -1776,7 +2074,8 @@ command(
       .addChannelOption((o) => o.setName('nagroda').setDescription('Kategoria ticketów ODBIÓR NAGRODY').addChannelTypes(ChannelType.GuildCategory))
       .addChannelOption((o) => o.setName('pomoc').setDescription('Kategoria ticketów POMOC').addChannelTypes(ChannelType.GuildCategory))
       .addChannelOption((o) => o.setName('oczekujace').setDescription('Kategoria OCZEKUJĄCE — tu trafiają przejęte tickety').addChannelTypes(ChannelType.GuildCategory))
-      .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)')))
+      .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)'))
+      .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów ticketów (transkrypcje)').addChannelTypes(ChannelType.GuildText)))
     .addSubcommand((s) => s.setName('lc').setDescription('Legit checki i dzienne LC')
       .addChannelOption((o) => o.setName('kanal').setDescription('Kanał legit checków (np. #legit-check→2891)').addChannelTypes(ChannelType.GuildText))
       .addChannelOption((o) => o.setName('dzienne').setDescription('Kanał dzienne LC').addChannelTypes(ChannelType.GuildText))
@@ -1790,6 +2089,7 @@ command(
       const cats = Object.fromEntries(['zakup', 'sprzedaz', 'nagroda', 'pomoc', 'oczekujace'].map((k) => [k, i.options.getChannel(k)?.id]).filter(([, v]) => v));
       return replyV2(i, settingsView(updateGuild(i.guildId, (x) => {
         if (cat) x.settings.ticketCategoryId = cat.id; if (role) x.settings.sellerRoleId = role.id;
+        const logi = i.options.getChannel('logi'); if (logi) x.settings.ticketLogsChannelId = logi.id;
         x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
       })));
     }
@@ -1977,6 +2277,14 @@ async function handleInteraction(i) {
     const q = String(i.options.getFocused() ?? '').toLowerCase();
     const list = Object.values(guild(i.guildId).cenniki).filter((c) => c.name.toLowerCase().includes(q)).slice(0, 25);
     return i.respond(list.map((c) => ({ name: c.name.slice(0, 100), value: c.key }))).catch(() => {});
+  }
+  if (i.isAutocomplete() && i.inGuild() && i.commandName === 'skup') {
+    const q = String(i.options.getFocused() ?? '').toLowerCase();
+    const g = guild(i.guildId);
+    const list = i.options.getFocused(true).name === 'serwer'
+      ? Object.values(g.cenniki).map((c) => ({ name: c.name, value: c.key }))
+      : (g.skup.oferty ?? []).map((o, n) => ({ name: `${o.serwer} · ${o.co} » ${o.cena}`, value: String(n) }));
+    return i.respond(list.filter((x) => x.name.toLowerCase().includes(q)).slice(0, 25).map((x) => ({ name: x.name.slice(0, 100), value: x.value }))).catch(() => {});
   }
   if (!i.isChatInputCommand() || !i.inGuild()) return;
   const cmd = commands.get(i.commandName);
@@ -2217,7 +2525,7 @@ function selfTest() {
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -2241,6 +2549,13 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const tlv = JSON.stringify(ticketLogView({ type: 'zakup', userId: '5', pln: 30, status: 'done', lcNumber: 2892, claimedBy: '7' }, { channelName: '〢🛒・zakup-minestar-sky', ownerName: 'ziemniak213', closerName: 'cazbl', fileName: 'transkrypcja-1.html' }, g).toJSON());
+  assert(tlv.includes('TRANSKRYPCJA TICKETA') && tlv.includes('**Kanał:** `〢🛒・zakup-minestar-sky`') && tlv.includes('**Właściciel:** `ziemniak213`') && tlv.includes('**Zamknięty przez:** `cazbl`') && tlv.includes('**Kategoria:** `zakup`') && tlv.includes('**Kwota:** `30 PLN`') && tlv.includes('Zrealizowany — potwierdzony w legit checku #2892') && tlv.includes('attachment://transkrypcja-1.html'), 'log ticketu jak wzór');
+  assert(JSON.stringify(ticketLogView({ type: 'pomoc', userId: '5', status: 'closed', reason: 'rozwiązane' }, { channelName: 'x' }, g).toJSON()).includes('Zamknięty — rozwiązane') && mdToHtml('**a** `b`', { user: (x) => x, role: (x) => x, channel: (x) => x }).includes('<b>a</b>'), 'log pomocy + HTML');
+  const skg = { ...g, panels: { tickety: { channelId: '9', url: 'https://discord.com/channels/1/9/10' }, metody: { channelId: '8', url: 'https://discord.com/channels/1/8/11' } }, skup: { min: 20, procent: '40-70%', oferty: [{ serwer: 'Anarchia Lifesteal', co: '100k', cena: '5.5 - 6 zł' }, { serwer: 'Anarchia Lifesteal', co: 'Item o wartości 100k', cena: '4 - 5 zł' }] } };
+  const skv = JSON.stringify(skupView(skg).toJSON());
+  assert(skv.includes('ANARCHIA LIFESTEAL') && skv.includes('5.5 - 6 zł') && skv.includes('min. `20 zł`') && skv.includes('discord.com/channels/1/9/10') && skv.includes('discord.com/channels/1/8/11') && skv.includes('Stwórz ticket'), 'panel Sprzedaj itemy z linkami');
+  assert(!JSON.stringify(skupView({ ...g, panels: {} }).toJSON()).includes('"style":5'), 'bez wysłanych paneli — bez przycisków-linków');
   const cg = { settings: { ticketCategoryId: 'D', ticketCategories: { zakup: 'Z', oczekujace: 'O' } } };
   assert(typeCategory(cg, 'zakup') === 'Z' && typeCategory(cg, 'pomoc') === 'D' && typeCategory({ settings: {} }, 'zakup') === null, 'kategorie ticketów per typ');
   const sg = { tickets: { a: { status: 'done', sellerId: '7', pln: 100 }, b: { status: 'done', sellerId: '7', pln: 132 }, c: { status: 'failed', sellerId: '7', pln: 50 }, d: { status: 'done', sellerId: '8', pln: 10 } } };
@@ -2273,7 +2588,7 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 6, '/panel: 6 typów');
+  assert(Object.keys(PANELS).length === 8, '/panel: 8 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
