@@ -58,12 +58,12 @@ const EMOJI_DEFAULTS = {
   RULES1: '📘', RULES2: '📦', RULES3: '💳', RULES4: '📋', RULES5: '🛡️', WARNING: '⚠️',
   GIVEAWAY: '🎁', JOIN: '🎉', LIST: '📋', TROPHY: '🏆', TIMER: '⏰', PEOPLE: '👥', CROWN: '👑', TOP1: '🥇', TOP2: '🥈', TOP3: '🥉',
   HELLO: '👋', INVITE: '📩', PERSON: '👤', RULES: '📜', LOVE: '💙', LEFT: '🚪', CALENDAR: '📅', ALERT: '⚠️', PIN: '📌',
-  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓', GAME: '🎮',
+  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓',
 };
 const E = { ...EMOJI_DEFAULTS };
-/** Emotki serwerów do cenników z emotki/ (np. watershopANARCHIALIFESTEAL.png) — klucz: nazwa trybu bez spacji, wielkimi. */
-const SERVER_E = {};
-const cennikEmoji = (c) => c.emoji || SERVER_E[String(c.key).replace(/-/g, '').toUpperCase()] || null;
+/** Emotki serwerów (z serwera Water Shop™ — bot musi na nim być). Reszta trybów i „INNE” — bez emotki. */
+const SERVER_EMOJI = { anarchia: '<:gg:1540157490115776652>', minestar: '<:Minestar_Logo_V2_ac79ccf6d3:1515662764780294195>' };
+const cennikEmoji = (c) => c.emoji || SERVER_EMOJI[String(c.key).split('-')[0]] || null;
 /** Emoji do przycisku / opcji listy (własne '<:n:id>' → obiekt). */
 const em = (x) => (String(x).startsWith('<') ? parseEmoji(x) : x);
 
@@ -1105,7 +1105,10 @@ const ticketTypeSelect = () => new StringSelectMenuBuilder().setCustomId('tk:typ
   .addOptions(Object.entries(TICKET_TYPES).map(([value, t]) => ({ label: `× ${t.label}`, value, description: t.desc, emoji: parseEmoji(t.emoji) })));
 
 const serverSelect = (g, required = true) => new StringSelectMenuBuilder().setCustomId('tryb').setPlaceholder('❌ × Nie wybrano żadnego dostępnego serwera').setRequired(required)
-  .addOptions(Object.values(g.cenniki).slice(0, MAX_CENNIKI).map((c) => ({ label: upper(c.name).slice(0, 100), value: c.key, ...(cennikEmoji(c) ? { emoji: parseEmoji(cennikEmoji(c)) } : {}) })));
+  .addOptions(
+    ...Object.values(g.cenniki).slice(0, MAX_CENNIKI - 1).map((c) => ({ label: upper(c.name).slice(0, 100), value: c.key, ...(cennikEmoji(c) ? { emoji: parseEmoji(cennikEmoji(c)) } : {}) })),
+    { label: 'INNE', value: 'inne' },
+  );
 
 function ticketOpenModal(g, type = 'zakup') {
   const text = (id, label, placeholder, max = 100) => new LabelBuilder().setLabel(label).setTextInputComponent(
@@ -1135,7 +1138,7 @@ function ticketOpenModal(g, type = 'zakup') {
 // Zakup / sprzedaż: ❌ zamknij · 🔒 przejmij / odprzejmij · ⚙️ ustawienia. Nagroda / pomoc: ❌ zamknij · ⚙️ ustawienia.
 const CLAIMABLE = new Set(['zakup', 'sprzedaz']);
 /** „310 500$”, „4 odłamki”, „1 100 000” — ile waluty dostaje klient. */
-const walutaOf = (t) => `${fmtNum(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`;
+const walutaOf = (t) => (t.waluta == null ? 'Do ustalenia' : `${fmtNum(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`);
 
 function ticketCardView(t, g) {
   const type = t.type ?? 'zakup';
@@ -1294,21 +1297,25 @@ async function openTicket(i, type) {
   const tt = TICKET_TYPES[type] ? type : 'zakup';
   const val = (id) => { try { return i.fields.getTextInputValue(id)?.trim() ?? ''; } catch { return ''; } };
   const sel = (id) => { try { return i.fields.getStringSelectValues(id)?.[0] ?? null; } catch { return null; } };
-  const c = sel('tryb') ? g.cenniki[sel('tryb')] : null;
+  const inne = sel('tryb') === 'inne'; // serwer spoza cenników — bez przeliczenia waluty
+  const c = sel('tryb') && !inne ? g.cenniki[sel('tryb')] : null;
   let extra = {};
   if (tt === 'zakup') {
     const m = methodOf(sel('metoda'));
     const pln = parseAmount(val('pln'));
-    if (!c) return replyV2(i, fail('Wybierz serwer z listy.'));
+    if (!c && !inne) return replyV2(i, fail('Wybierz serwer z listy.'));
     if (!m) return replyV2(i, fail('Wybierz metodę płatności.'));
     if (!pln || pln < 1) return replyV2(i, fail('Podaj kwotę w PLN, np. `150`.'));
-    const { fee, r } = quoteZakup(c, m, pln);
-    extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, metodaKey: m.key, waluta: r.amount, plus50: r.plus50 };
+    if (inne) extra = { cennikKey: null, tryb: 'Inne', unit: null, pln, fee: feeFor(m, pln), metoda: m.label, metodaKey: m.key, waluta: null, plus50: false };
+    else {
+      const { fee, r } = quoteZakup(c, m, pln);
+      extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, metodaKey: m.key, waluta: r.amount, plus50: r.plus50 };
+    }
   } else if (tt === 'sprzedaz') {
     const m = methodOf(sel('metoda'));
-    if (!c) return replyV2(i, fail('Wybierz serwer z listy.'));
+    if (!c && !inne) return replyV2(i, fail('Wybierz serwer z listy.'));
     if (!m) return replyV2(i, fail('Wybierz, czym chcesz otrzymać pieniądze.'));
-    extra = { co: val('co').slice(0, 100), tryb: c.name, metoda: m.label };
+    extra = { co: val('co').slice(0, 100), tryb: inne ? 'Inne' : c.name, metoda: m.label };
   } else if (tt === 'nagroda') extra = { zaCo: val('za_co').slice(0, 200) };
   else extra = { opis: val('opis').slice(0, 1000) };
   const existing = Object.entries(g.tickets).find(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
@@ -1731,9 +1738,9 @@ function skupView(g) {
     if (!groups.has(o.serwer)) groups.set(o.serwer, []);
     groups.get(o.serwer).push(o);
   }
-  const emojiOf = (name) => { const c = Object.values(g.cenniki ?? {}).find((x) => x.name.toLowerCase() === name.toLowerCase()); return (c && cennikEmoji(c)) || E.GAME; };
+  const emojiOf = (name) => { const c = Object.values(g.cenniki ?? {}).find((x) => x.name.toLowerCase() === name.toLowerCase()); return (c && cennikEmoji(c)) || null; };
   const oferty = groups.size
-    ? [...groups].map(([serwer, list]) => [`> ### ${emojiOf(serwer)} ${upper(serwer)}`, ...list.map((o) => `> ${emojis.arrow} **× ${o.co}** » \`${o.cena}\``)].join('\n'))
+    ? [...groups].map(([serwer, list]) => [`> ### ${emojiOf(serwer) ? `${emojiOf(serwer)} ` : ''}${upper(serwer)}`, ...list.map((o) => `> ${emojis.arrow} **× ${o.co}** » \`${o.cena}\``)].join('\n'))
     : ['> *Brak stałych ofert — napisz w tickecie, co masz, a wycenimy.*'];
   const rows = [[panelLink(g, 'tickety', 'Stwórz ticket', E.TICKET), panelLink(g, 'metody', 'Metody płatności', E.PAYMENT)].filter(Boolean)];
   return panel({
@@ -2227,7 +2234,7 @@ command(
     const pln = parseAmount(i.options.getString('kwota'));
     if (!pln || pln < 1) return replyV2(i, fail('Podaj kwotę w PLN, np. `30`.'));
     const c = g.cenniki[t.cennikKey];
-    if (!c) return replyV2(i, fail('Cennik tego serwera został usunięty — nie mogę przeliczyć.'));
+    if (!c) return replyV2(i, fail(t.cennikKey ? 'Cennik tego serwera został usunięty — nie mogę przeliczyć.' : 'Serwer „Inne” nie ma cennika — nie mogę przeliczyć.'));
     // Limit realizatora, który przejął ticket.
     if (t.claimedBy) {
       const seller = await i.guild.members.fetch(t.claimedBy).catch(() => null);
@@ -2410,14 +2417,14 @@ async function syncEmojis(client) {
   const bySlot = new Map();
   for (const f of files) {
     const m = EMOJI_FILE_RE.exec(f);
-    if (m) bySlot.set(m[1].toUpperCase(), f); // emotki bota + emotki serwerów (cenniki)
+    if (m && EMOJI_DEFAULTS[m[1].toUpperCase()]) bySlot.set(m[1].toUpperCase(), f);
   }
   const existing = await client.application.emojis.fetch().catch((e) => { console.error('Emotki aplikacji:', e.message); return null; });
   if (!existing) return;
   let hashes = {};
   try { hashes = JSON.parse(readFileSync(emojiHashFile, 'utf8')); } catch { /* pierwszy start */ }
   let added = 0;
-  for (const slot of new Set([...Object.keys(EMOJI_DEFAULTS), ...bySlot.keys()])) {
+  for (const slot of Object.keys(EMOJI_DEFAULTS)) {
     const name = `watershop${slot}`;
     let emoji = existing.find((x) => x.name === name) ?? null;
     const file = bySlot.get(slot);
@@ -2430,7 +2437,7 @@ async function syncEmojis(client) {
         if (emoji) { hashes[slot] = hash; added++; }
       }
     }
-    if (emoji) (EMOJI_DEFAULTS[slot] ? E : SERVER_E)[slot] = emoji.toString();
+    if (emoji) E[slot] = emoji.toString();
   }
   try { mkdirSync(dirname(emojiHashFile), { recursive: true }); writeFileSync(emojiHashFile, JSON.stringify(hashes, null, 2)); } catch { /* bez zapisu — przy starcie sprawdzi jeszcze raz */ }
   const used = Object.keys(EMOJI_DEFAULTS).filter((k) => E[k] !== EMOJI_DEFAULTS[k]).length;
@@ -2620,6 +2627,9 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const ss = JSON.stringify(ticketOpenModal({ ...g, cenniki: startCenniki() }, 'zakup').toJSON());
+  assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && !/"label":"STRYCHA LIFESTEAL","value":"strycha-lifesteal","emoji"/.test(ss), 'lista serwerów: emotki Anarchia/Minestar, INNE bez emotki');
+  assert(card({ ...tk, tryb: 'Inne', waluta: null, unit: null }).includes('Klient otrzyma: `Do ustalenia`'), 'zakup INNE: do ustalenia');
   const sc = startCenniki();
   assert(Object.keys(sc).length === 5 && receiveFor(sc['anarchia-lifesteal'], 30).amount === 315000 && receiveFor(sc['anarchia-lifesteal'], 50).amount === 550000 && receiveFor(sc['minestar-skypvp'], 30).amount === 105 && receiveFor(sc['anarchia-boxpvp'], 50).amount === 850000 && receiveFor(sc['strycha-lifesteal'], 60).amount === 360000, 'cenniki ze screenów');
   const tlv = JSON.stringify(ticketLogView({ type: 'zakup', userId: '5', pln: 30, status: 'done', lcNumber: 2892, claimedBy: '7' }, { channelName: '〢🛒・zakup-minestar-sky', ownerName: 'ziemniak213', closerName: 'cazbl', fileName: 'transkrypcja-1.html' }, g).toJSON());

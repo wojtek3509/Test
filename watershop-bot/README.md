@@ -174,8 +174,10 @@ Zapisują się w `data/serwery/<ID serwera>.json`. Zapis idzie najpierw do pliku
 
 ## Emotki
 
-Folder `emotki/` obok `index.js` zawiera pliki `watershopNAZWA.png` (65 emotek bota). Przy starcie bot sam wgrywa je do **emotek aplikacji** (Developer Portal → Emojis) i używa ich w panelach, przyciskach i listach. Podmienisz plik, a przy następnym starcie bot podmieni emotkę. Brak pliku oznacza, że zostaje zwykłe emoji. W konsoli zobaczysz np. `😀 Emotki: 65/65 własnych`.
+Folder `emotki/` obok `index.js` zawiera pliki `watershopNAZWA.png` (64 emotki bota). Przy starcie bot sam wgrywa je do **emotek aplikacji** (Developer Portal → Emojis) i używa ich w panelach, przyciskach i listach. Podmienisz plik, a przy następnym starcie bot podmieni emotkę. Brak pliku oznacza, że zostaje zwykłe emoji. W konsoli zobaczysz np. `😀 Emotki: 64/64 własnych`.
 
-**Emotki serwerów w cennikach:** wrzuć do `emotki/` plik z nazwą trybu bez spacji, wielkimi literami: `watershopANARCHIALIFESTEAL.png`, `watershopANARCHIABOXPVP.png`, `watershopMINESTARSKYPVP.png`, `watershopMINESTARLIFESTEAL.png`, `watershopSTRYCHALIFESTEAL.png`. Emotka pojawi się na liście serwerów w tickecie i w skupie. Albo wpisz kod emotki przy `/cennik dodaj emoji:<:nazwa:id>`.
+**Emotki serwerów:** Anarchia (Lifesteal, Boxpvp) ma `<:gg:…>`, Minestar (Skypvp, Lifesteal) — logo Minestar. To emotki z serwera Water Shop™, więc bot musi na nim być. Pozostałe serwery i opcja **INNE** są bez emotki.
 
 Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/panel` (cenniki odświeżają się same przy starcie).
+
+**Serwer „INNE”:** na liście serwerów w zakupie i sprzedaży jest też opcja **INNE** (bez emotki). Przy zakupie ticket ma wtedy „Klient otrzyma: `Do ustalenia`”, bo nie ma cennika do przeliczenia.
