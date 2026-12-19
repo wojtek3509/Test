@@ -111,6 +111,7 @@ const ACCENT = 0x2fa8ff;
 // Minimalny wiek konta (w dniach), żeby zaproszenie się liczyło. Zmienisz: /zaproszenia-admin min-wiek.
 const DEFAULT_MIN_ACCOUNT_DAYS = 30;
 const DAY_MS = 86_400_000;
+const DEFAULT_DAILY_LC_CHANNEL = '1567212865557889284'; // kanał dzienne LC Water Shop™
 
 
 // ═══ BAZA DANYCH (data/serwery/<ID serwera>.json) ═══════════════════════
@@ -132,12 +133,15 @@ function defaultGuild() {
       ownerRoleIds: [], verifyRoleId: null,
       ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null, nagrodyLogChannelId: null, zmianyChannelId: null, rozliczeniaChannelId: null, rozliczeniaLogChannelId: null, zawieszonyRoleId: null,
       ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte)
-      lcChannelId: null, dailyLcChannelId: null,
+      lcChannelId: null, dailyLcChannelId: DEFAULT_DAILY_LC_CHANNEL,
+      urlopyChannelId: null, urlopyLogChannelId: null, urlopRoleId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
     limits: {},   // userId -> limit PLN (0 = NO LIMIT)
+    urlopy: {},      // userId -> trwający urlop { from, to, dni, powod, hadSellerRole }
+    urlopyHist: {},  // userId -> [{ from, to, dni, powod }] (raz w miesiącu)
     przejecia: {}, // userId -> ile ticketów naraz może mieć przejętych (domyślnie 1)
     tickets: {},  // channelId -> { number, userId, tryb, pln, waluta, metoda, claimedBy, status, … }
     dailyLc: {},  // 'RRRR-MM-DD' -> { count, amount, messageId }
@@ -170,7 +174,7 @@ const START_CENNIKI = [
 // Stałe oferty skupu (panel „Sprzedaj itemy”) — ze zrzutu cennika administracji.
 const START_SKUP = [
   { serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' },
-  { serwer: 'Anarchia Boxpvp', co: '10 000$', cena: '1 zł' },
+  { serwer: 'Anarchia Boxpvp', co: '25 000$', cena: '1 zł' },
   { serwer: 'Minestar Skypvp', co: '100 000$', cena: '5.5 zł' },
 ];
 function startCenniki() {
@@ -189,6 +193,7 @@ function guild(id) {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
       Object.assign(g.settings, saved.settings ?? {});
       g.settings.czyLegit ??= { channelId: null, messageId: null };
+      g.settings.dailyLcChannelId ??= DEFAULT_DAILY_LC_CHANNEL;
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
@@ -196,11 +201,14 @@ function guild(id) {
       g.tickets = saved.tickets ?? {};
       g.limits = saved.limits ?? {};
       g.przejecia = saved.przejecia ?? {};
+      g.urlopy = saved.urlopy ?? {};
+      g.urlopyHist = saved.urlopyHist ?? {};
       g.dailyLc = saved.dailyLc ?? {};
       g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
       g.panels = saved.panels ?? {};
       g.skup = { ...g.skup, ...(saved.skup ?? {}) };
       if (!g.skup.oferty?.length) g.skup.oferty = START_SKUP.map((o) => ({ ...o }));
+      for (const o of g.skup.oferty) if (o.serwer === 'Anarchia Boxpvp' && o.co === '10 000$' && o.cena === '1 zł') o.co = '25 000$'; // nowa stawka Box
       g.kolo = { used: {}, ...(saved.kolo ?? {}) };
       g.warns = saved.warns ?? {};
       g.prowizje = saved.prowizje ?? {};
@@ -530,6 +538,8 @@ function settingsView(g) {
       ...Object.entries(TICKET_TYPES).map(([k, tt]) => [`Kategoria ${tt.title}`, chRef(s.ticketCategories?.[k] ?? s.ticketCategoryId)]),
       ['Kategoria oczekujące (przejęte)', chRef(s.ticketCategories?.oczekujace)],
       ...ZAKUP_RANGES.map((r) => [`Zakupy ${r.key} zł`, chRef(s.zakupKategorie?.[r.key])]),
+      ['Urlopy (kanał / logi)', `${chRef(s.urlopyChannelId)} / ${chRef(s.urlopyLogChannelId)}`],
+      ['Rola urlop', roleRef(s.urlopRoleId)],
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
       ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
@@ -1273,6 +1283,7 @@ function lcCardView(lc, g, iconUrl) {
     `**${E.METHOD} Metoda płatności**\n${lc.metoda}`,
   ].join('\n')));
   // Przed potwierdzeniem: klient klika „Potwierdź zakup”; potem wyszarzone „Zakup został potwierdzony”.
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addActionRowComponents(lcButtonRow(lc.confirmed === false ? lc.ticketId : null)); // przycisk w środku karty
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent(`${footerText()} ・ ${ts(lc.at, 'f')}`));
@@ -2331,12 +2342,33 @@ function startRozliczeniaTimer(client) {
   setInterval(async () => {
     for (const dg of client.guilds.cache.values()) {
       for (const r of Object.values(guild(dg.id).rozliczenia ?? {})) {
+        // Auto-warn: nie zapłacone (nawet nie wysłane) 24 h od rozesłania rozliczeń.
+        if ((r.status ?? 'pending') === 'pending' && !r.autoWarned && Date.now() - r.at >= ROZL_WARN_AFTER) {
+          updateGuild(dg.id, (x) => { x.rozliczenia[r.id].autoWarned = Date.now(); });
+          await giveWarn(dg, r.sellerId, 'auto', `Nie zapłacone rozliczenie ${fmtPln(r.amount)} w 24 h`).catch((e) => console.error('Auto-warn:', e.message));
+          continue;
+        }
         if (r.status !== 'sent' || !r.txid) continue;
         const res = await checkLtcTx(r.txid, r.address);
         if (res?.found && res.confirmed && await ltcCovers(r, res.ltc)) await markPaid(client, dg.id, r.id, 'blockchain').catch((e) => console.error('Rozliczenia (blockchain):', e.message));
       }
     }
   }, 120_000).unref?.();
+}
+
+const MIN_ROZLICZENIE = 10; // najmniej do oddania w rozliczeniu (zł), nawet gdy z procentów wychodzi mniej
+const ROZL_WARN_AFTER = DAY_MS; // nieopłacone 24 h po wysłaniu → automatyczny warn
+
+/** Warn (jak /warn): zapis, karta na kanale zmian + DM, przy 3/3 rangi zabrane. */
+async function giveWarn(dg, userId, byId, reason) {
+  const gg = updateGuild(dg.id, (x) => { (x.warns[userId] ??= []).push({ id: Date.now().toString(36), by: byId, reason, at: Date.now() }); });
+  const n = gg.warns[userId].length;
+  if (n >= MAX_WARNS) await stripSellerRanks(dg, userId);
+  const user = await dg.client.users.fetch(userId).catch(() => null);
+  await postZmiany(dg, memberCardView('Warn Wystawiony', user, [
+    ['Użytkownik', `<@${userId}>`], ['Warny', code(`${n}/${MAX_WARNS}`)], ['Powód', code(reason)], ['Wystawiony przez', byId === 'auto' ? code('automatycznie') : `<@${byId}>`],
+  ], n >= MAX_WARNS ? `**${MAX_WARNS}/${MAX_WARNS} warny** — rangi zabrane, trzeba je kupić od nowa.` : null), userId);
+  return n;
 }
 
 const RZ_STATUS = {
@@ -2351,7 +2383,8 @@ function settlementView(r, g, { forLog = false } = {}) {
     blocks: [[
       forLog ? `> ${emojis.arrow} **Sprzedawca:** <@${r.sellerId}>` : `> ${emojis.arrow} **Hej <@${r.sellerId}>!** Masz nowe **rozliczenie** do opłacenia.`,
       `> ${emojis.arrow} **Zrealizowane zakupy:** ${code(r.count)} na łączną kwotę ${code(fmtPln(r.obrot))}`,
-      `> ${emojis.arrow} **Do oddania (procenty od serwerów):** **${code(fmtPln(r.amount))}**`,
+      `> ${emojis.arrow} **Do oddania (procenty od serwerów):** **${code(fmtPln(r.amount))}**${r.procentAmount != null && r.procentAmount < r.amount ? ` • minimum ${fmtPln(MIN_ROZLICZENIE)} (z procentów: ${fmtPln(r.procentAmount)})` : ''}`,
+      !forLog && status === 'pending' ? `> ${E.WARNING} **Termin:** ${ts(r.at + ROZL_WARN_AFTER, 'f')} (${ts(r.at + ROZL_WARN_AFTER, 'R')}) — po terminie **automatyczny warn**.` : null,
       r.ltc ? `> ${E.LTC} **Kwota LTC:** **${code(`${ltcFixed(r.ltc)} LTC`)}** • kurs ${code(`1 LTC = ${fmtPln(r.ltcPrice)}`)}` : `> ${E.LTC} **Kwota LTC:** ${code('kurs niedostępny')} — wyślij równowartość **${code(fmtPln(r.amount))}**`,
       `> ${E.LTC} **Adres LTC:** ${code(r.address)}`,
       `> ${emojis.arrow} **Status:** ${RZ_STATUS[status]()}${r.txid ? ` • TXID ${code(`${r.txid.slice(0, 10)}…`)}` : ''}`,
@@ -2555,6 +2588,140 @@ async function refreshPanel(client, guildId, typ) {
   await msg?.edit({ ...v2(PANELS[typ].view(g), { allowedMentions: { parse: [] } }), attachments: [] }).catch((e) => console.error(`Panel ${typ}:`, e.message));
 }
 
+// ─── URLOPY (jak na plnexchange) ──────────────────────────────────────
+// Raz w miesiącu, max 7 dni, zgłaszane tylko w poniedziałki (czas polski). Na urlopie: ranga realizatora zdjęta, rola Urlop.
+const URLOP_MAX_DNI = 7;
+const warsawMonth = (t = Date.now()) => warsawDay(new Date(t)).slice(0, 7);
+const isWarsawMonday = (t = Date.now()) => new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Warsaw', weekday: 'short' }).format(new Date(t)) === 'Mon';
+const dniTxt = (n) => `${n} ${n === 1 ? 'dzień' : 'dni'}`;
+/** Urlop wzięty w tym miesiącu (liczy się miesiąc startu). */
+const urlopThisMonth = (g, userId, now = Date.now()) => (g.urlopyHist?.[userId] ?? []).find((u) => warsawMonth(u.from) === warsawMonth(now)) ?? null;
+
+async function urlopRole(dg) {
+  const g = guild(dg.id);
+  const byId = g.settings.urlopRoleId ? dg.roles.cache.get(g.settings.urlopRoleId) : null;
+  if (byId) return byId;
+  const found = dg.roles.cache.find((r) => /urlop/i.test(r.name))
+    ?? await dg.roles.create({ name: '🏖️ Urlop', color: 0xf1c40f, hoist: true, reason: 'Rola urlopu' }).catch((e) => { console.error('Rola Urlop:', e.message); return null; });
+  if (found) updateGuild(dg.id, (x) => { x.settings.urlopRoleId = found.id; });
+  return found;
+}
+/** Kanał urlopów (dla sprzedawców) + logi urlopów (dla administracji). */
+async function postUrlop(dg, view) {
+  const g = guild(dg.id);
+  for (const id of [g.settings.urlopyChannelId, g.settings.urlopyLogChannelId].filter(Boolean)) {
+    const ch = await dg.channels.fetch(id).catch(() => null);
+    await ch?.send(v2(view, { allowedMentions: { parse: [] } })).catch((e) => console.error('Urlopy:', e.message));
+  }
+}
+
+function urlopPanelView(g) {
+  return panel({
+    title: 'Urlop', g,
+    blocks: [[
+      `> ${E.CALENDAR} **Wybierz z listy,** co chcesz zrobić z **urlopem:**`,
+      `> ${emojis.arrow} **Sprawdź urlop** — czy możesz wziąć urlop w tym miesiącu.`,
+      `> ${emojis.arrow} **Zgłoś urlop** — ile dni (max **${URLOP_MAX_DNI}**) i powód.`,
+      `> ${emojis.arrow} **Zakończ urlop** — wracasz wcześniej, ranga realizatora wraca.`,
+    ], `-# ${E.ALERT} × Urlop **raz w miesiącu**, max **${URLOP_MAX_DNI} dni**, zgłaszany **tylko w poniedziałki**.`],
+    rows: [[new StringSelectMenuBuilder().setCustomId('urlop:menu').setPlaceholder('❌ | Nie wybrałeś żadnej opcji...').addOptions(
+      { label: 'Sprawdź urlop', value: 'info', emoji: '🔎' },
+      { label: 'Zgłoś urlop', value: 'start', emoji: '🏖️' },
+      { label: 'Zakończ urlop', value: 'end', emoji: '🔓' },
+    )]],
+  });
+}
+const urlopModal = () => new ModalBuilder().setCustomId('urlop:form').setTitle('Potrzebne informacje.').addLabelComponents(
+  new LabelBuilder().setLabel(`ILE DNI (MAX ${URLOP_MAX_DNI}):`).setTextInputComponent(new TextInputBuilder().setCustomId('dni').setStyle(TextInputStyle.Short).setPlaceholder('Przykład: 3').setMaxLength(1).setRequired(true)),
+  new LabelBuilder().setLabel('POWÓD:').setTextInputComponent(new TextInputBuilder().setCustomId('powod').setStyle(TextInputStyle.Paragraph).setMaxLength(300).setRequired(true)),
+);
+
+/** Kiedy można zgłosić urlop — null = teraz można. */
+function urlopBlock(g, userId, now = Date.now()) {
+  const cur = g.urlopy?.[userId];
+  if (cur && cur.to > now) return `Jesteś już na urlopie do ${ts(cur.to, 'f')}.`;
+  if (urlopThisMonth(g, userId, now)) return 'W tym miesiącu wziąłeś już urlop — następny od **1. dnia kolejnego miesiąca** (w poniedziałek).';
+  if (!isWarsawMonday(now)) return 'Urlop zgłasza się **tylko w poniedziałki**.';
+  return null;
+}
+
+async function handleUrlop(i) {
+  const g = guild(i.guildId);
+  const action = i.isStringSelectMenu() ? i.values[0] : i.customId.split(':')[1];
+  if (!isSeller(i.member, g) && !g.urlopy?.[i.user.id]) return replyV2(i, fail('Urlop biorą tylko realizatorzy.'));
+  if (i.isStringSelectMenu()) i.message.edit({ ...v2(urlopPanelView(g)), attachments: [] }).catch(() => {}); // menu wraca do pustego
+  if (action === 'info') {
+    const cur = g.urlopy?.[i.user.id];
+    const block = urlopBlock(g, i.user.id);
+    const taken = urlopThisMonth(g, i.user.id);
+    return replyV2(i, panel({ title: 'Twój Urlop', g, blocks: [[
+      `> ${emojis.arrow} **Status:** ${cur && cur.to > Date.now() ? `na urlopie do ${ts(cur.to, 'f')} (${ts(cur.to, 'R')})` : code('nie jesteś na urlopie')}`,
+      `> ${emojis.arrow} **W tym miesiącu:** ${taken ? `wzięty (${dniTxt(taken.dni)}, od ${ts(taken.from, 'd')})` : code('jeszcze nie wzięty')}`,
+      `> ${emojis.arrow} **Możesz zgłosić teraz:** ${block ? `${code('nie')} — ${block}` : code('tak')}`,
+    ]] }));
+  }
+  if (action === 'start') {
+    const block = urlopBlock(g, i.user.id);
+    if (block) return replyV2(i, fail(block));
+    return i.showModal(urlopModal());
+  }
+  if (action === 'end') {
+    if (!g.urlopy?.[i.user.id]) return replyV2(i, fail('Nie jesteś na urlopie.'));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    await endUrlop(i.guild, i.user.id);
+    return i.editReply(v2(ok('Urlop zakończony — ranga realizatora wróciła.')));
+  }
+  if (action === 'form') {
+    const block = urlopBlock(g, i.user.id);
+    if (block) return replyV2(i, fail(block));
+    const dni = Number(i.fields.getTextInputValue('dni').trim());
+    if (!Number.isInteger(dni) || dni < 1 || dni > URLOP_MAX_DNI) return replyV2(i, fail(`Podaj liczbę dni od **1** do **${URLOP_MAX_DNI}**.`));
+    const powod = i.fields.getTextInputValue('powod').trim().slice(0, 300);
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const from = Date.now();
+    const to = from + dni * DAY_MS;
+    const sellerRoleId = g.settings.sellerRoleId;
+    const hadSellerRole = Boolean(sellerRoleId && i.member.roles.cache.has(sellerRoleId));
+    const role = await urlopRole(i.guild);
+    if (hadSellerRole) await i.member.roles.remove(sellerRoleId, 'Urlop').catch((e) => console.error('Urlop — ranga:', e.message));
+    if (role) await i.member.roles.add(role.id, 'Urlop').catch((e) => console.error('Urlop — rola:', e.message));
+    const gg = updateGuild(i.guildId, (x) => {
+      (x.urlopy ??= {})[i.user.id] = { from, to, dni, powod, hadSellerRole };
+      ((x.urlopyHist ??= {})[i.user.id] ??= []).push({ from, to, dni, powod });
+    });
+    await postUrlop(i.guild, memberCardView('Urlop', i.user, [
+      ['Realizator', `<@${i.user.id}>`], ['Od', ts(from, 'f')], ['Do', `${ts(to, 'f')} (${ts(to, 'R')})`], ['Dni', code(dni)], ['Powód', code(powod)],
+    ]));
+    void gg;
+    return i.editReply(v2(ok(`Urlop zapisany — **${dniTxt(dni)}**, do ${ts(to, 'f')}. Ranga realizatora wróci po urlopie.`)));
+  }
+}
+
+/** Koniec urlopu (ręcznie albo po terminie): rola Urlop zdjęta, ranga realizatora wraca. */
+async function endUrlop(dg, userId, auto = false) {
+  const g = guild(dg.id);
+  const u = g.urlopy?.[userId];
+  if (!u) return;
+  const member = await dg.members.fetch(userId).catch(() => null);
+  if (member) {
+    if (g.settings.urlopRoleId) await member.roles.remove(g.settings.urlopRoleId, 'Koniec urlopu').catch(() => {});
+    if (u.hadSellerRole && g.settings.sellerRoleId) await member.roles.add(g.settings.sellerRoleId, 'Koniec urlopu').catch((e) => console.error('Koniec urlopu — ranga:', e.message));
+  }
+  updateGuild(dg.id, (x) => { delete x.urlopy[userId]; });
+  await postUrlop(dg, memberCardView('Koniec Urlopu', member?.user ?? null, [
+    ['Realizator', `<@${userId}>`], ['Wrócił', ts(Date.now(), 'f')], ['Zakończony', code(auto ? 'automatycznie' : 'wcześniej, ręcznie')],
+  ]));
+}
+function startUrlopTimer(client) {
+  const tick = async () => {
+    for (const dg of client.guilds.cache.values()) {
+      for (const [uid, u] of Object.entries(guild(dg.id).urlopy ?? {})) if (u.to <= Date.now()) await endUrlop(dg, uid, true).catch((e) => console.error('Auto-koniec urlopu:', e.message));
+    }
+  };
+  tick();
+  setInterval(tick, 60_000);
+}
+
 const PANELS = {
   tickety: { name: 'Tickety', view: ticketPanelView },
   regulamin: { name: 'Regulamin', view: regulaminView },
@@ -2570,6 +2737,7 @@ const PANELS = {
   regsprzedawcow: { name: 'Regulamin sprzedawców', view: regulaminSprzedawcowView },
   admincenniki: { name: 'Cenniki — administracja', view: adminCennikView },
   procenty: { name: 'Procenty (rozliczenia)', view: procentyView },
+  urlop: { name: 'Zgłoś urlop', view: urlopPanelView },
 };
 
 
@@ -2885,7 +3053,7 @@ command(
       if (m && isOwner(m, g)) ownerIds.add(id);
     }
     const sellers = [...new Set(Object.values(g.tickets).filter((t) => t.status === 'done' && t.sellerId && !t.rozlId && !ownerIds.has(t.sellerId)).map((t) => t.sellerId))]
-      .map((id) => [id, unsettledOf(g, id)]).filter(([, u]) => u.amount > 0).sort((a, b) => b[1].amount - a[1].amount);
+      .map((id) => [id, unsettledOf(g, id)]).filter(([, u]) => u.count > 0).map(([id, u]) => [id, { ...u, procentAmount: u.amount, amount: Math.max(u.amount, MIN_ROZLICZENIE) }]).sort((a, b) => b[1].amount - a[1].amount);
     if (i.options.getSubcommand() === 'stan') {
       return replyV2(i, panel({ title: 'Do Rozliczenia', g, blocks: [
         sellers.length ? sellers.slice(0, 40).map(([id, u], n) => `\`${String(n + 1).padStart(2, '0')}\` · <@${id}> · **${fmtPln(u.amount)}** · ${u.count} zak. (${fmtPln(u.obrot)})`).join('\n') : '> Nikt nie ma nic do rozliczenia.',
@@ -2901,7 +3069,7 @@ command(
     const batchId = Date.now().toString(36);
     const ids = []; let dmOk = 0;
     for (const [sellerId, u] of sellers) {
-      const r = { id: `${batchId}${sellerId.slice(-4)}`, guildId: i.guildId, batchId, sellerId, amount: u.amount, obrot: u.obrot, count: u.count, tickets: u.ids, dane, address, ltc: ltcPrice ? Math.round((u.amount / ltcPrice) * 1e6) / 1e6 : null, ltcPrice, by: i.user.id, at: Date.now(), status: 'pending' };
+      const r = { id: `${batchId}${sellerId.slice(-4)}`, guildId: i.guildId, batchId, sellerId, amount: u.amount, procentAmount: u.procentAmount, obrot: u.obrot, count: u.count, tickets: u.ids, dane, address, ltc: ltcPrice ? Math.round((u.amount / ltcPrice) * 1e6) / 1e6 : null, ltcPrice, by: i.user.id, at: Date.now(), status: 'pending' };
       const user = await i.client.users.fetch(sellerId).catch(() => null);
       const dm = user ? await user.send(v2(settlementView(r, g))).catch(() => null) : null;
       if (dm) dmOk++;
@@ -3015,6 +3183,10 @@ command(
       .addChannelOption((o) => o.setName('oczekujace').setDescription('Kategoria OCZEKUJĄCE — tu trafiają przejęte tickety').addChannelTypes(ChannelType.GuildCategory))
       .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)'))
       .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów ticketów (transkrypcje)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('urlopy').setDescription('Urlopy: kanał, logi, rola')
+      .addChannelOption((o) => o.setName('kanal').setDescription('Kanał urlopów (widoczny dla realizatorów)').addChannelTypes(ChannelType.GuildText))
+      .addChannelOption((o) => o.setName('logi').setDescription('Logi urlopów (administracja)').addChannelTypes(ChannelType.GuildText))
+      .addRoleOption((o) => o.setName('rola').setDescription('Rola na czas urlopu (puste = bot zrobi 🏖️ Urlop)')))
     .addSubcommand((s) => s.setName('zakupy').setDescription('Kategorie ticketów zakupu według kwoty')
       .addChannelOption((o) => o.setName('od0').setDescription('Kategoria 0-49 zł').addChannelTypes(ChannelType.GuildCategory))
       .addChannelOption((o) => o.setName('od50').setDescription('Kategoria 50-99 zł').addChannelTypes(ChannelType.GuildCategory))
@@ -3037,6 +3209,10 @@ command(
         const logi = i.options.getChannel('logi'); if (logi) x.settings.ticketLogsChannelId = logi.id;
         x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
       })));
+    }
+    if (sub === 'urlopy') {
+      const kanal = i.options.getChannel('kanal'); const logi = i.options.getChannel('logi'); const rola = i.options.getRole('rola');
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { if (kanal) x.settings.urlopyChannelId = kanal.id; if (logi) x.settings.urlopyLogChannelId = logi.id; if (rola) x.settings.urlopRoleId = rola.id; })));
     }
     if (sub === 'zakupy') {
       const map = { od0: '0-49', od50: '50-99', od100: '100-199', od200: '200-500', od500: '500+' };
@@ -3317,6 +3493,13 @@ async function handleInteraction(i) {
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
   }
+  if ((i.isStringSelectMenu() || i.isModalSubmit()) && i.inGuild() && i.customId.startsWith('urlop:')) {
+    return handleUrlop(i).catch(async (err) => {
+      console.error('Urlop:', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
   if ((i.isButton() || i.isModalSubmit()) && i.inGuild() && i.customId.startsWith('proc:')) {
     return handleProcenty(i).catch((e) => console.error('Procenty:', e.message));
   }
@@ -3538,6 +3721,7 @@ async function onReady(c) {
   }
   startKonkursTimer(c);
   startRozliczeniaTimer(c);
+  startUrlopTimer(c);
   startDailyLcTimer(c);
 }
 
@@ -3662,7 +3846,7 @@ function selfTest() {
   const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -3683,6 +3867,8 @@ function selfTest() {
   Object.assign(E, EMOJI_DEFAULTS);
   quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
   assert(zakupRange(10) === '0-49' && zakupRange(49) === '0-49' && zakupRange(50) === '50-99' && zakupRange(150) === '100-199' && zakupRange(200) === '200-500' && zakupRange(500) === '200-500' && zakupRange(501) === '500+', 'przedziały kategorii zakupów');
+  { const ug = { urlopy: {}, urlopyHist: { u: [{ from: Date.UTC(2026, 11, 7, 10), dni: 3 }] } };
+    assert(isWarsawMonday(Date.UTC(2026, 11, 21, 10)) && !isWarsawMonday(Date.UTC(2026, 11, 22, 10)) && urlopBlock(ug, 'u', Date.UTC(2026, 11, 21, 10))?.includes('W tym miesiącu') && urlopBlock(ug, 'u', Date.UTC(2027, 0, 4, 10)) === null && urlopBlock(ug, 'x', Date.UTC(2026, 11, 22, 10))?.includes('poniedziałki'), 'urlop: raz w miesiącu, tylko poniedziałek'); }
   assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
   assert(counterName('⭐・legit·check➔2894→2895', 2896, '→') === '⭐・legit·check➔2896' && counterName('⭐・legit·check➔2894', 2895, '→') === '⭐・legit·check➔2895' && counterName('dzienne-lc•4•5', 6, '•') === 'dzienne-lc•6', 'licznik: zachowana strzałka, naprawa sklejonych');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
@@ -3765,7 +3951,7 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 14, '/panel: 14 typów');
+  assert(Object.keys(PANELS).length === 15, '/panel: 15 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
