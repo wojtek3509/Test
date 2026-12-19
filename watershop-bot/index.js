@@ -540,6 +540,7 @@ function settingsView(g) {
       ...ZAKUP_RANGES.map((r) => [`Zakupy ${r.key} zł`, chRef(s.zakupKategorie?.[r.key])]),
       ['Urlopy (kanał / logi)', `${chRef(s.urlopyChannelId)} / ${chRef(s.urlopyLogChannelId)}`],
       ['Rola urlop', roleRef(s.urlopRoleId)],
+      ['Rangi bonusów', BONUS_TIERS.map((b) => `${b.name} ${roleRef(s.bonusRoles?.[b.name])}`).join(' · ')],
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
       ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
@@ -1140,6 +1141,30 @@ function withBonus(g, userId, c, fee, pln, r) {
   return { waluta: r.amount + extra, bonus: extra, bonusTier: tier?.name ?? null };
 }
 
+/** Ranga poziomu: z ustawień albo po nazwie, a gdy jej nie ma — bot ją tworzy („💎 Bonus 250+”). */
+async function bonusRole(dg, tier) {
+  const g = guild(dg.id);
+  const saved = g.settings.bonusRoles?.[tier.name];
+  if (saved && dg.roles.cache.get(saved)) return dg.roles.cache.get(saved);
+  const name = `💎 Bonus ${tier.name}`;
+  const role = dg.roles.cache.find((r) => r.name === name)
+    ?? await dg.roles.create({ name, color: 0x1e90ff, reason: `Bonus za wydatki ${tier.name}` }).catch((e) => { console.error('Ranga bonusu:', e.message); return null; });
+  if (role) updateGuild(dg.id, (x) => { x.settings.bonusRoles = { ...(x.settings.bonusRoles ?? {}), [tier.name]: role.id }; });
+  return role;
+}
+/** Po zakupie: ranga obecnego poziomu, niższe zdjęte. */
+async function syncBonusRole(dg, userId) {
+  const g = guild(dg.id);
+  const tier = bonusTier(clientSpent(g, userId));
+  const member = await dg.members.fetch(userId).catch(() => null);
+  if (!member || !tier) return;
+  const role = await bonusRole(dg, tier);
+  if (role && !member.roles.cache.has(role.id)) await member.roles.add(role.id, `Wydatki ${clientSpent(g, userId)} zł`).catch((e) => console.error('Ranga bonusu:', e.message));
+  for (const [name, id] of Object.entries(guild(dg.id).settings.bonusRoles ?? {})) {
+    if (name !== tier.name && member.roles.cache.has(id)) await member.roles.remove(id, 'Wyższy poziom bonusu').catch(() => {});
+  }
+}
+
 function bonusyView(g) {
   return panel({
     title: 'Bonusy', g,
@@ -1663,6 +1688,7 @@ async function confirmLc(i, ticketId) {
     `> ${emojis.arrow} **Zakup** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
     `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
   ]] }))).catch(() => {});
+  await syncBonusRole(i.guild, t.userId).catch((e) => console.error('Bonus (ranga):', e.message));
   // Ping klienta na kanale „Czy legit” (znika po chwili — panel zostaje czysty).
   const legitCh = gg.settings.czyLegit?.channelId ? await i.guild.channels.fetch(gg.settings.czyLegit.channelId).catch(() => null) : null;
   if (legitCh) {
@@ -3277,6 +3303,12 @@ command(
       .addChannelOption((o) => o.setName('oczekujace').setDescription('Kategoria OCZEKUJĄCE — tu trafiają przejęte tickety').addChannelTypes(ChannelType.GuildCategory))
       .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)'))
       .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów ticketów (transkrypcje)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('bonusy').setDescription('Rangi poziomów bonusu (puste = bot zrobi 💎 Bonus …)')
+      .addRoleOption((o) => o.setName('p250').setDescription('Ranga 250+'))
+      .addRoleOption((o) => o.setName('p500').setDescription('Ranga 500+'))
+      .addRoleOption((o) => o.setName('p1000').setDescription('Ranga 1000+'))
+      .addRoleOption((o) => o.setName('p2500').setDescription('Ranga 2500+'))
+      .addRoleOption((o) => o.setName('p5000').setDescription('Ranga 5000+')))
     .addSubcommand((s) => s.setName('urlopy').setDescription('Urlopy: kanał, logi, rola')
       .addChannelOption((o) => o.setName('kanal').setDescription('Kanał urlopów (widoczny dla realizatorów)').addChannelTypes(ChannelType.GuildText))
       .addChannelOption((o) => o.setName('logi').setDescription('Logi urlopów (administracja)').addChannelTypes(ChannelType.GuildText))
@@ -3303,6 +3335,11 @@ command(
         const logi = i.options.getChannel('logi'); if (logi) x.settings.ticketLogsChannelId = logi.id;
         x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
       })));
+    }
+    if (sub === 'bonusy') {
+      const set = Object.fromEntries(BONUS_TIERS.map((b) => [b.name, i.options.getRole(`p${b.name.replace('+', '')}`)?.id]).filter(([, v]) => v));
+      if (!Object.keys(set).length) return replyV2(i, fail('Wybierz przynajmniej jedną rangę.'));
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.bonusRoles = { ...(x.settings.bonusRoles ?? {}), ...set }; })));
     }
     if (sub === 'urlopy') {
       const kanal = i.options.getChannel('kanal'); const logi = i.options.getChannel('logi'); const rola = i.options.getRole('rola');
