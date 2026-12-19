@@ -124,7 +124,8 @@ function defaultGuild() {
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
       ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null, nagrodyLogChannelId: null, zmianyChannelId: null, rozliczeniaChannelId: null, rozliczeniaLogChannelId: null, zawieszonyRoleId: null,
-      ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte) lcChannelId: null, dailyLcChannelId: null,
+      ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte)
+      lcChannelId: null, dailyLcChannelId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
@@ -1176,6 +1177,7 @@ function ticketOpenModal(g, type = 'zakup') {
 
 // Zakup / sprzedaż: ❌ zamknij · 🔒 przejmij / odprzejmij · ⚙️ ustawienia. Nagroda / pomoc: ❌ zamknij · ⚙️ ustawienia.
 const CLAIMABLE = new Set(['zakup', 'sprzedaz']);
+const MAX_OPEN_TICKETS = 5; // ile ticketów naraz może mieć jeden klient
 /** „310 500$”, „4 odłamki”, „1 100 000” — ile waluty dostaje klient. */
 const walutaOf = (t) => (t.waluta == null ? 'Do ustalenia' : `${fmtNum(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`);
 
@@ -1359,8 +1361,8 @@ async function openTicket(i, type) {
     extra = { co: val('co').slice(0, 100), inne: inne || undefined, tryb: inne ? inneSrv : c.name, metoda: m.label };
   } else if (tt === 'nagroda') extra = { zaCo: val('za_co').slice(0, 200) };
   else extra = { opis: val('opis').slice(0, 1000) };
-  const existing = Object.entries(g.tickets).find(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
-  if (existing) return replyV2(i, fail(`Masz już otwarty ticket: <#${existing[0]}>`));
+  const open = Object.entries(g.tickets).filter(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
+  if (open.length >= MAX_OPEN_TICKETS) return replyV2(i, fail(`Masz już **${MAX_OPEN_TICKETS}** otwartych ticketów: ${open.map(([id]) => `<#${id}>`).join(', ')}`));
   if (g.settings.zawieszonyRoleId && i.member?.roles?.cache?.has(g.settings.zawieszonyRoleId)) return replyV2(i, fail('Masz **zawieszenie** do czasu opłacenia rozliczenia — sprawdź DM.'));
   await i.deferReply({ flags: V2_EPHEMERAL });
   const channel = await createTicket(i.guild, i.user, tt, extra);
@@ -1449,21 +1451,43 @@ async function editTicketCard(channel, g) {
 }
 
 /** Zrealizowany: karta LEGIT CHECK, licznik LC, dzienne LC, zamknięcie kanału po 10 s. */
+/** Zrealizowane: tylko przejęty ticket, ustawiony kanał LC — potem klient musi potwierdzić odbiór. */
 async function completeTicket(i) {
   const g = guild(i.guildId);
   const t = g.tickets[i.channelId];
   if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
-  // Bez okienka: wszystko policzone przy tworzeniu ticketu (kwota, prowizja, waluta z cennika).
+  if (!t.claimedBy) return replyV2(i, fail(`Najpierw **przejmij** ticket ${E.LOCK} — dopiero przejęty można zamknąć jako zrealizowany.`));
+  const lcCh = g.settings.lcChannelId ? await i.guild.channels.fetch(g.settings.lcChannelId).catch(() => null) : null;
+  if (!lcCh) return replyV2(i, fail('Nie ma kanału legit checków — owner ustawia go: `/ustawienia lc kanal:#legit-check`.'));
+  if (t.awaitConfirm) return replyV2(i, fail('Już czeka na potwierdzenie klienta.'));
+  updateGuild(i.guildId, (x) => { x.tickets[i.channelId].awaitConfirm = Date.now(); });
+  await i.channel.send(v2(panel({ title: 'Potwierdź Zakup', g, blocks: [[
+    `> ${emojis.arrow} <@${t.userId}>, realizator oznaczył **zakup #${t.number}** jako zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
+    `> ${emojis.arrow} **Otrzymałeś wszystko?** Kliknij **Potwierdzam** — wtedy legit check trafi na ${lcCh} i ticket się zamknie.`,
+  ]], rows: [[
+    new ButtonBuilder().setCustomId('tk:confirm').setLabel('Potwierdzam').setEmoji(em(emojis.tak)).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('tk:noconfirm').setLabel('Nie otrzymałem').setEmoji(em(emojis.nie)).setStyle(ButtonStyle.Danger),
+  ]] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
+  return replyV2(i, ok('Czeka na **potwierdzenie klienta** — po kliknięciu „Potwierdzam” pójdzie legit check i ticket się zamknie.'));
+}
+
+/** Klient potwierdza odbiór → legit check, dzienne LC, DM, log, zamknięcie. */
+async function finalizeTicket(i) {
+  const g = guild(i.guildId);
+  const t = g.tickets[i.channelId];
+  if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
   const { pln, tryb } = t;
   const walutaText = walutaOf(t);
   const metoda = upper(t.metoda);
   await i.deferReply({ flags: V2_EPHEMERAL });
-  const sellerId = t.claimedBy ?? i.user.id;
+  i.message?.delete().catch(() => {}); // znika panel z przyciskami potwierdzenia
+  const sellerId = t.claimedBy;
+  const closer = await i.client.users.fetch(sellerId).catch(() => i.user);
   const day = warsawDay();
   const gg = updateGuild(i.guildId, (x) => {
     x.counters.lc = (x.counters.lc ?? 0) + 1;
     const procent = procentFor(x, x.tickets[i.channelId]);
-    Object.assign(x.tickets[i.channelId], { status: 'done', closedAt: Date.now(), closedBy: i.user.id, pln, walutaText, tryb, metoda, sellerId, lcNumber: x.counters.lc, procent, dlaSklepu: procent == null ? 0 : Math.round(pln * procent) / 100 });
+    Object.assign(x.tickets[i.channelId], { status: 'done', closedAt: Date.now(), closedBy: sellerId, confirmedAt: Date.now(), pln, walutaText, tryb, metoda, sellerId, lcNumber: x.counters.lc, procent, dlaSklepu: procent == null ? 0 : Math.round(pln * procent) / 100 });
     const d = (x.dailyLc[day] ??= { count: 0, amount: 0 });
     d.count += 1; d.amount += pln;
   });
@@ -1485,9 +1509,9 @@ async function completeTicket(i) {
     `> ${emojis.arrow} **Zakup #${t.number}** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
     `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
   ]] }))).catch(() => {});
-  await logTicket(i.channel, i.guildId, i.user);
+  await logTicket(i.channel, i.guildId, closer);
   setTimeout(() => i.channel.delete('Ticket zrealizowany').catch(() => {}), 10_000);
-  return i.editReply(v2(ok(`Zrealizowano — Legit Check #${lc.number}.`)));
+  return i.editReply(v2(ok(`Dziękujemy! Legit Check #${lc.number}.`)));
 }
 
 async function failTicket(i, closeOnly = false) {
@@ -1702,6 +1726,15 @@ async function handleTicketInteraction(i) {
   const t = g.tickets[i.channelId];
   if (!t) return replyV2(i, fail('To nie jest kanał ticketu.'));
   if (t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
+  if (action === 'confirm' || action === 'noconfirm') {
+    if (i.user.id !== t.userId) return replyV2(i, fail('Potwierdza tylko klient tego ticketu.'));
+    if (!t.awaitConfirm) return replyV2(i, fail('Nic nie czeka na potwierdzenie.'));
+    if (action === 'confirm') return finalizeTicket(i);
+    updateGuild(i.guildId, (x) => { delete x.tickets[i.channelId].awaitConfirm; });
+    await i.deferUpdate().catch(() => {});
+    await i.message?.delete().catch(() => {});
+    return i.channel.send(v2(panel({ title: 'Zakup Niepotwierdzony', g, blocks: [[`> ${emojis.nie} <@${t.userId}> **nie otrzymał** zamówienia — <@${t.claimedBy}>, sprawdź i dokończ realizację.`]] }), { content: `<@${t.claimedBy}>`, allowedMentions: { users: [t.claimedBy] } }));
+  }
   if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko obsługa ticketów może to zrobić.'));
   const type = t.type ?? 'zakup';
   const boss = isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
@@ -1718,7 +1751,6 @@ async function handleTicketInteraction(i) {
       await moveTicket(i.channel, gg, type, false);
       return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> ${E.UNLOCK} <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
     }
-    if (t.userId === i.user.id) return replyV2(i, fail('Nie możesz przejąć własnego ticketu.'));
     const limit = limitOf(i.member, g);
     if (type === 'zakup' && !withinLimit(limit, t.pln)) return replyV2(i, fail(`Twój limit to **${limit} PLN** — nie przejmiesz zamówienia za **${fmtNum(t.pln)} PLN**.`));
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
