@@ -1,4 +1,4 @@
-// Watershop Bot: powitania, zaproszenia i konkursy (Components V2), w stylu PLN Exchange.
+// Water Shop™ Bot: powitania, zaproszenia, konkursy i „Czy legit” (Components V2).
 // Zaproszenie liczy się tylko wtedy, gdy konto osoby, która weszła, ma więcej niż miesiąc (30 dni).
 // Uruchomienie: npm install && node index.js      (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
@@ -11,6 +11,7 @@ import {
   ButtonStyle,
   ChannelType,
   Client,
+  Partials,
   ComponentType,
   ContainerBuilder,
   Events,
@@ -28,16 +29,20 @@ import {
 // ═══ KONFIGURACJA MARKI ════════════════════════════════════════════════
 
 const brand = {
-  name: 'Watershop',
-  titleEmoji: '💧',
+  name: 'Water Shop™',
+  titleEmoji: '🌊',
   vanityFallback: 'watershop',
 };
 
-// Emoji w panelach. Własne emoji wpisujesz jako '<:nazwa:id>' (bot musi być na serwerze z tym emoji).
-// W tytułach (blok kodu) działają tylko zwykłe emoji.
+// Emoji w panelach. Własne emoji wpisujesz jako '<:nazwa:id>' (animowane: '<a:nazwa:id>');
+// bot musi być na serwerze z tym emoji. W tytułach (blok kodu) działają tylko zwykłe emoji.
 const emojis = {
+  // Emotki Water Shop™
+  arrow: '<a:watershopARROWBLUE:1478121224277197005>',   // fala — przed wierszami
+  tak: '<a:watershopCHECKMARK:1436422962680168622>',      // Czy legit — TAK
+  nie: '<a:watershopNIE:1479587846221463754>',            // Czy legit — NIE (przerwa 3 dni)
+  // Zwykłe (do podmiany, gdy będą kolejne emotki Water Shop™)
   hello: '👋',
-  arrow: '➜',
   alert: '⚠️',
   rules: '📜',
   heart: '💙',
@@ -83,6 +88,7 @@ function defaultGuild() {
       welcomeChannelId: null, invitesChannelId: null,
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
+      czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
@@ -98,6 +104,7 @@ function guild(id) {
     try {
       const saved = JSON.parse(readFileSync(file, 'utf8'));
       Object.assign(g.settings, saved.settings ?? {});
+      g.settings.czyLegit ??= { channelId: null, messageId: null };
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
@@ -186,23 +193,23 @@ const V2_EPHEMERAL = MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral;
 
 const ts = (ms, fmt = 'R') => `<t:${Math.floor(ms / 1000)}:${fmt}>`;
 const upper = (s) => String(s).toLocaleUpperCase('pl-PL');
-const NAME = () => upper(brand.name);
+const NAME = () => brand.name;
 const code = (v) => `\`${String(v ?? '-').replace(/`/g, 'ˋ')}\``;
 const isUrl = (s) => typeof s === 'string' && /^https?:\/\/\S+$/i.test(s);
 const chRef = (id) => (id ? `<#${id}>` : '`brak`');
 const roleRef = (id) => (id ? `<@&${id}>` : '`brak`');
 const daysPl = (n) => `${n} ${n === 1 ? 'dzień' : 'dni'}`;
 
-// Styl:   ## ```💧 WATERSHOP × NOWA OSOBA```
-//         > **➜ Etykieta:** `wartość`
-//         -# 💧    WATERSHOP ・ 2026
-const title = (text, emoji = brand.titleEmoji, big = false) => {
-  const inner = `\`\`\`${emoji ? `${emoji} ` : ''}${NAME()} × ${upper(text)}\`\`\``;
+// Styl Water Shop™:   ## ```🌊 ・ Water Shop™ × Czy Jesteśmy Legit```
+//                     > <fala> **Etykieta:** `wartość`
+//                     -# 🌊 © 2026 Water Shop™
+const title = (text, _emoji, big = false) => {
+  const inner = `\`\`\`${brand.titleEmoji} ・ ${brand.name} × ${text}\`\`\``;
   return big ? `# **${inner}**` : `## ${inner}`;
 };
-const arrowRow = (label, value) => `> **${emojis.arrow} ${label}:** ${value}`;
+const arrowRow = (label, value) => `> ${emojis.arrow} **${label}:** ${value}`;
 const line = (emoji, text) => `> ${emoji} × ${text}`;
-const footerText = () => `-# ${brand.titleEmoji}    ${NAME()} ・ ${new Date().getFullYear()}`;
+const footerText = () => `-# ${brand.titleEmoji} © ${new Date().getFullYear()} ${brand.name}`;
 
 /** Linia między częściami panelu: tytuł | treść | baner | stopka (kilka bloków tekstu pod rząd bez linii). */
 function addSeparators(c) {
@@ -259,10 +266,10 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 
 
 // ─── Banery (folder banery/ obok index.js) ─────────────────────────────
-// Pliki: witamy.png, zaproszenia.png, konkurs.png (też .jpg/.webp/.gif).
+// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -324,7 +331,7 @@ function welcomeView(member, g) {
   const s = g.settings;
   const rulesRef = s.rulesChannelId ? `<#${s.rulesChannelId}>` : (isUrl(s.rulesUrl) ? `[regulamin](${s.rulesUrl})` : null);
   return panel({
-    title: 'Nowa osoba', emoji: '👋', g, banner: 'witamy',
+    title: 'Nowa Osoba', emoji: '👋', g, banner: 'witamy',
     blocks: [
       [
         `> ${emojis.hello} × **Hejka ${member}!** Miło Cię widzieć na **${NAME()}**. Jest nam **mega miło**, że wpadłeś. Rozgość się!`,
@@ -400,7 +407,7 @@ function invitesRanking(g) {
   const list = top.length
     ? top.map(([id, n], idx) => `> **${medals[idx] ?? `${idx + 1}.`}** <@${id}> ${emojis.arrow} **${n}** zaproszeń`).join('\n')
     : '> *Brak danych.*';
-  return panel({ title: 'Ranking zaproszeń', emoji: '🏆', g, blocks: [list] });
+  return panel({ title: 'Ranking Zaproszeń', emoji: '🏆', g, blocks: [list] });
 }
 
 function settingsView(g) {
@@ -413,6 +420,7 @@ function settingsView(g) {
       ['Regulamin', s.rulesChannelId ? chRef(s.rulesChannelId) : (isUrl(s.rulesUrl) ? `[link](${s.rulesUrl})` : '`brak`')],
       ['Autorola', roleRef(s.autoroleId)],
       ['Min. wiek konta', code(daysPl(s.minAccountDays))],
+      ['Czy legit', s.czyLegit?.messageId ? `<#${s.czyLegit.channelId}> \`${s.czyLegit.messageId}\`` : '`brak`'],
       ['Banery', code(BANNER_KEYS.filter((k) => findBannerFile(k)).join(', ') || 'brak')],
     ], '-# Podgląd powitania: `/powitania test`'],
   });
@@ -441,7 +449,7 @@ function konkursView(k, g) {
     ? new ButtonBuilder().setCustomId('konkurs:done').setLabel('Zakończony').setEmoji(emojis.trophy).setStyle(ButtonStyle.Secondary).setDisabled(true)
     : new ButtonBuilder().setCustomId('konkurs:join').setLabel(`Dołącz · ${n}`).setEmoji(emojis.confetti).setStyle(ButtonStyle.Secondary);
   return panel({
-    title: k.ended ? 'Konkurs zakończony' : 'Konkurs', emoji: '🎁', big: true, g, banner: 'konkurs',
+    title: k.ended ? 'Konkurs Zakończony' : 'Konkurs', emoji: '🎁', big: true, g, banner: 'konkurs',
     blocks: [rows], rows: [[main, listBtn]],
   });
 }
@@ -519,6 +527,81 @@ function startKonkursTimer(client) {
       }
     }
   }, 15_000);
+}
+
+
+// ─── Czy legit (reakcja NIE = przerwa 3 dni) ───────────────────────────
+
+const CZY_LEGIT_TIMEOUT = 3 * DAY_MS;
+const emojiId = (str) => /:(\d+)>$/.exec(str)?.[1] ?? null;
+const TAK_ID = emojiId(emojis.tak);
+const NIE_ID = emojiId(emojis.nie);
+const isTakEmoji = (e) => Boolean((TAK_ID && e?.id === TAK_ID) || /checkmark$|^tak$/i.test(e?.name ?? '') || e?.name === '✅');
+const isNieEmoji = (e) => Boolean((NIE_ID && e?.id === NIE_ID) || /^(watershop)?nie$/i.test(e?.name ?? '') || e?.name === '❌');
+const isStaff = (member) => member.permissions.has(PermissionFlagsBits.ManageMessages) || member.permissions.has(PermissionFlagsBits.Administrator);
+
+function czyLegitView(g) {
+  return panel({
+    title: 'Czy Jesteśmy Legit', g, banner: 'czy-legit',
+    blocks: [
+      [
+        `> ${emojis.arrow} **Jeżeli uważasz**, że **jesteśmy legit** to zaznacz **reakcję** ${emojis.tak} pod tą wiadomością.`,
+        `> ${emojis.arrow} **Jeżeli uważasz,** że **nie** jesteśmy legit to zaznacz reakcję ${emojis.nie} pod tą wiadomością.`,
+      ],
+      `${emojis.arrow} **Zaznaczenie** reakcji ${emojis.nie} bez dowodu **skutkuje natychmiastową** przerwą na 3 dni.`,
+    ],
+  });
+}
+
+function czyLegitDmView(g, until) {
+  return panel({
+    title: 'Przerwa 3 Dni', g,
+    blocks: [[
+      `> ${emojis.arrow} Zaznaczyłeś reakcję ${emojis.nie} na „Czy legit” bez dowodu — dostajesz **przerwę na 3 dni**.`,
+      `> ${emojis.arrow} Przerwa kończy się ${ts(until, 'R')} (${ts(until, 'f')}). Masz dowód? Napisz do administracji.`,
+    ]],
+  });
+}
+
+/** Bot dodaje reakcje TAK i NIE (gdy emotki nie da się użyć — ✅ / ❌). */
+async function addCzyLegitReactions(msg) {
+  await msg.react(emojis.tak).catch(() => msg.react('✅').catch(() => {}));
+  await msg.react(emojis.nie).catch(() => msg.react('❌').catch(() => {}));
+}
+
+const czyLegitCount = (msg) => {
+  const r = msg.reactions?.cache?.find((x) => isTakEmoji(x.emoji));
+  return Math.max(0, (r?.count ?? 0) - (r?.me ? 1 : 0));
+};
+
+/** Reakcja na panelu: TAK zostaje; NIE = reakcja usunięta + przerwa 3 dni (administracja bez przerwy); inne reakcje są usuwane. */
+async function onCzyLegitReaction(reaction, user) {
+  if (user.bot) return;
+  if (reaction.partial) await reaction.fetch().catch(() => null);
+  const msg = reaction.message;
+  if (!msg?.guild) return;
+  const g = guild(msg.guild.id);
+  if (!g.settings.czyLegit?.messageId || g.settings.czyLegit.messageId !== msg.id) return;
+  if (isTakEmoji(reaction.emoji)) return;
+  await reaction.users.remove(user.id).catch(() => {});
+  if (!isNieEmoji(reaction.emoji)) return;
+  const member = await msg.guild.members.fetch(user.id).catch(() => null);
+  if (!member || isStaff(member)) return;
+  const until = Date.now() + CZY_LEGIT_TIMEOUT;
+  const done = await member.timeout(CZY_LEGIT_TIMEOUT, 'Czy legit — reakcja NIE bez dowodu')
+    .then(() => true)
+    .catch((e) => { console.error(`Czy legit — przerwa dla ${user.tag} nie nadana (rola bota za nisko albo brak „Moderowanie członków”):`, e.message); return false; });
+  if (!done) return;
+  console.log(`⏳ Czy legit: ${user.tag} — przerwa 3 dni (reakcja NIE).`);
+  await user.send(v2(czyLegitDmView(g, until))).catch(() => {});
+}
+
+/** Link albo ID wiadomości → { channelId, messageId }. */
+function parseMessageRef(str, fallbackChannelId) {
+  const link = /channels\/(?:\d+|@me)\/(\d+)\/(\d+)/.exec(str ?? '');
+  if (link) return { channelId: link[1], messageId: link[2] };
+  const id = /^\s*(\d{15,25})\s*$/.exec(str ?? '');
+  return id ? { channelId: fallbackChannelId, messageId: id[1] } : null;
 }
 
 
@@ -650,7 +733,7 @@ command(
     if (sub === 'lista') {
       const active = Object.entries(g.konkursy).filter(([, k]) => !k.ended);
       return replyV2(i, panel({
-        title: 'Aktywne konkursy', emoji: '🎁', g,
+        title: 'Aktywne Konkursy', emoji: '🎁', g,
         blocks: [active.length
           ? active.map(([id, k]) => `> ${emojis.gift} × \`${k.prize}\` — ${emojis.timer} koniec ${ts(k.endsAt, 'R')} • ${emojis.people} ${k.participants.length} uczestników • \`${id}\``).join('\n')
           : '> *Brak aktywnych konkursów.*'],
@@ -664,6 +747,42 @@ command(
     await i.deferReply({ flags: V2_EPHEMERAL });
     const kk = await finishKonkurs(i.client, i.guildId, id, reroll);
     return i.editReply(v2(konkursView(kk, guild(i.guildId)), { allowedMentions: { parse: [] } }));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('czylegit').setDescription('Panel „Czy jesteśmy legit”').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((s) => s.setName('panel').setDescription('Wyślij nowy panel (bot doda reakcje)')
+      .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('podepnij').setDescription('Podepnij istniejącą wiadomość (np. stary panel z reakcjami)')
+      .addStringOption((o) => o.setName('message').setDescription('Link do wiadomości albo jej ID (ID: z kanału, na którym wpisujesz)').setRequired(true)))
+    .addSubcommand((s) => s.setName('pokaz').setDescription('Ile jest reakcji TAK')),
+  async (i) => {
+    const sub = i.options.getSubcommand();
+    const g = guild(i.guildId);
+    if (sub === 'panel') {
+      const channel = i.options.getChannel('channel') ?? i.channel;
+      const msg = await channel.send(v2(czyLegitView(g)));
+      updateGuild(i.guildId, (x) => { x.settings.czyLegit = { channelId: channel.id, messageId: msg.id }; });
+      await addCzyLegitReactions(msg);
+      return replyV2(i, ok(`Panel „Czy legit” wysłany: ${msg.url}`));
+    }
+    if (sub === 'podepnij') {
+      const ref = parseMessageRef(i.options.getString('message'), i.channelId);
+      if (!ref) return replyV2(i, fail('Podaj link do wiadomości (Kopiuj link do wiadomości) albo jej ID.'));
+      const ch = await i.guild.channels.fetch(ref.channelId).catch(() => null);
+      const msg = ch?.messages ? await ch.messages.fetch(ref.messageId).catch(() => null) : null;
+      if (!msg) return replyV2(i, fail('Nie znalazłem tej wiadomości. Wpisz komendę na jej kanale albo podaj pełny link.'));
+      updateGuild(i.guildId, (x) => { x.settings.czyLegit = { channelId: ch.id, messageId: msg.id }; });
+      return replyV2(i, ok(`Podpięte: ${msg.url} — reakcje TAK: **${czyLegitCount(msg)}**. Od teraz reakcja NIE = przerwa 3 dni.`));
+    }
+    const cl = g.settings.czyLegit;
+    const ch = cl?.channelId ? await i.guild.channels.fetch(cl.channelId).catch(() => null) : null;
+    const msg = ch && cl.messageId ? await ch.messages.fetch(cl.messageId).catch(() => null) : null;
+    if (!msg) return replyV2(i, fail('Brak panelu — `/czylegit panel` albo `/czylegit podepnij`.'));
+    return replyV2(i, ok(`Reakcje TAK: **${czyLegitCount(msg)}** — ${msg.url}`));
   },
 );
 
@@ -810,8 +929,11 @@ async function onReady(c) {
 function start() {
   process.on('unhandledRejection', (e) => console.error('Nieobsłużony błąd:', e?.message ?? e));
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessageReactions],
+    // Partials: reakcje na starszych wiadomościach (np. podpiętym panelu sprzed restartu).
+    partials: [Partials.Message, Partials.Reaction, Partials.User],
   });
+  client.on(Events.MessageReactionAdd, (r, u) => onCzyLegitReaction(r, u).catch((e) => console.error('Czy legit:', e.message)));
   client.once(Events.ClientReady, onReady);
   client.on(Events.InteractionCreate, handleInteraction);
   client.on(Events.GuildMemberAdd, (m) => onMemberAdd(m).catch(console.error));
@@ -872,12 +994,21 @@ function selfTest() {
   const konkursEnd = { ...konkurs, ended: true, endedAt: now, winners: drawWinners(konkurs.participants, 2) };
   assert(konkursEnd.winners.length === 2 && new Set(konkursEnd.winners).size === 2, 'losowanie 2 różnych zwycięzców');
   const endText = JSON.stringify(konkursView(konkursEnd, g).toJSON());
-  for (const want of ['Wymagania:** status .gg/watershop', 'Zwycięzców:** `2`', 'Organizator:** <@9>', 'Zwycięzcy:**', 'Zakończony:**', 'KONKURS ZAKOŃCZONY']) {
+  for (const want of ['Wymagania:** status .gg/watershop', 'Zwycięzców:** `2`', 'Organizator:** <@9>', 'Zwycięzcy:**', 'Zakończony:**', 'Konkurs Zakończony']) {
     assert(endText.includes(want), `zakończony konkurs pokazuje: ${want}`);
   }
   const re = drawWinners(['1', '2', '3'], 1, ['1', '2']);
   assert(re[0] === '3', 'reroll losuje najpierw spośród tych, którzy nie wygrali');
   assert(parseDuration('1d12h') === 36 * 3_600_000 && parseDuration('30') === 1_800_000, 'parsowanie czasu');
+
+  // Czy legit: rozpoznawanie emotek Water Shop™, przerwa 3 dni, linki do wiadomości.
+  assert(isTakEmoji({ id: '1436422962680168622', name: 'watershopCHECKMARK' }) && isTakEmoji({ name: '✅' }) && !isTakEmoji({ id: '1479587846221463754', name: 'watershopNIE' }), 'reakcja TAK');
+  assert(isNieEmoji({ id: '1479587846221463754', name: 'watershopNIE' }) && isNieEmoji({ name: '❌' }) && !isNieEmoji({ name: 'watershopCHECKMARK' }) && !isNieEmoji({ name: 'mnie' }), 'reakcja NIE');
+  assert(CZY_LEGIT_TIMEOUT === 259_200_000, 'przerwa = 3 dni');
+  const cz = JSON.stringify(czyLegitView(g).toJSON());
+  assert(cz.includes('🌊 ・ Water Shop™ × Czy Jesteśmy Legit') && cz.includes(emojis.tak) && cz.includes(emojis.nie) && cz.includes('przerwą na 3 dni') && cz.includes('© '), 'panel Czy legit jak na screenie');
+  const pr = parseMessageRef('https://discord.com/channels/1/22/333', 'x');
+  assert(pr.channelId === '22' && pr.messageId === '333' && parseMessageRef('123456789012345678', 'c').channelId === 'c' && !parseMessageRef('abc', 'c'), 'link / ID wiadomości');
 
   // Panele: walidacja w discord.js i limit 4000 znaków.
   const fakeGuild = { id: '1', memberCount: 123, vanityURLCode: null };
@@ -885,7 +1016,7 @@ function selfTest() {
   const member = { id: 'b', user: fakeUser, guild: fakeGuild, toString: () => '<@b>' };
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
-    konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g),
+    konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
   for (const v of views) {

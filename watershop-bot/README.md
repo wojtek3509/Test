@@ -1,17 +1,17 @@
-# Watershop Bot: powitania, zaproszenia i konkursy
+# Water Shop™ Bot: powitania, zaproszenia, konkursy i Czy legit
 
-Bot na Discorda dla **Watershop**, cały w **Components V2**, w tym samym stylu co PLN Exchange:
+Bot na Discorda dla **Water Shop™**, cały w **Components V2**, w stylu Water Shop™ (tytuł `🌊 ・ Water Shop™ × …`, fala przed wierszami, stopka `© 2026 Water Shop™`):
 
 ```
-## ```👋 WATERSHOP × NOWA OSOBA```
+## ```🌊 ・ Water Shop™ × Nowa Osoba```
 ────────
-> 👋 × Hejka @osoba! Miło Cię widzieć na WATERSHOP…
+> 👋 × Hejka @osoba! Miło Cię widzieć na Water Shop™…
 -# 🔎 × Zostałeś zaproszony przez @ktoś, który posiada teraz `5` zaproszeń.
 > 📜 × Sprawdź nasz regulamin (#regulamin)
 ────────
 [baner]
 ────────
--# 💧    WATERSHOP ・ 2026
+-# 🌊 © 2026 Water Shop™
 ```
 
 ## Zasada zaproszeń
@@ -55,6 +55,15 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 | `/konkurs zakoncz [id]` | Zarządzanie wiadomościami | Kończy od razu (bez ID: ostatni aktywny) |
 | `/konkurs reroll [id]` | Zarządzanie wiadomościami | Losuje ponownie, najpierw spośród tych, którzy jeszcze nie wygrali |
 | `/konkurs lista` | Zarządzanie wiadomościami | Aktywne konkursy |
+| `/czylegit panel [channel]` | Zarządzanie serwerem | Wysyła panel „Czy Jesteśmy Legit”, bot dodaje reakcje TAK i NIE |
+| `/czylegit podepnij message` | Zarządzanie serwerem | Podpina istniejącą wiadomość (np. stary panel ze starego bota, z jego reakcjami). Link do wiadomości albo ID, gdy wpisujesz na tym samym kanale |
+| `/czylegit pokaz` | Zarządzanie serwerem | Ile jest reakcji TAK |
+
+## Czy legit
+
+Panel `🌊 ・ Water Shop™ × Czy Jesteśmy Legit` z reakcjami <a:watershopCHECKMARK> (TAK) i <a:watershopNIE> (NIE). Reakcja **NIE** = reakcja od razu znika i osoba dostaje **przerwę (timeout) na 3 dni** + wiadomość prywatną z czasem końca. Administracja (Zarządzanie wiadomościami / Administrator) przerwy nie dostaje. Inne reakcje na panelu bot usuwa. Bot potrzebuje uprawnienia **Moderowanie członków** (Administrator je ma), a jego rola musi być **wyżej** niż role osób, którym daje przerwę.
+
+Stary panel ze 118 reakcjami nie musi znikać: `/czylegit podepnij message:<link do wiadomości>` i bot pilnuje reakcji NIE na nim.
 
 ## Konkursy
 
@@ -62,11 +71,11 @@ Jak w PLN Exchange: panel `🎁 WATERSHOP × KONKURS` z nagrodą, liczbą zwyci�
 
 ## Banery
 
-Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
+Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
 
 ## Emoji
 
-Na górze `index.js`, w obiekcie `emojis`, możesz podmienić zwykłe emoji na własne (`'<:nazwa:id>'`).
+Na górze `index.js`, w obiekcie `emojis`. Są już emotki Water Shop™: `watershopARROWBLUE` (fala przed wierszami), `watershopCHECKMARK` (TAK), `watershopNIE` (NIE). Resztę (zwykłe emoji) podmienisz na własne: `'<:nazwa:id>'`, animowane `'<a:nazwa:id>'`. Bot musi być na serwerze, na którym są te emotki.
 
 ## Dane
 
