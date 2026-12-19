@@ -1416,7 +1416,8 @@ async function createTicket(dguild, user, tt, extra) {
   // Zakup: nazwa po serwerze (zakup-anarchia-lf), reszta po nicku (pomoc-nick) — jak na starych ticketach.
   const suffix = tt === 'zakup' && extra.tryb ? shortTryb(extra.tryb) : i.user.username;
   const name = `${TICKET_TYPES[tt].prefix}-${suffix}`.toLowerCase().slice(0, 90);
-  const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: typeCategory(g, tt) ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
+  const parent = tt === 'zakup' ? await zakupCategory(i.guild, extra.pln) : typeCategory(g, tt);
+  const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: parent ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return null;
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
@@ -1464,9 +1465,47 @@ const pscInfoView = (g) => panel({
 
 /** Kategoria ticketu danego typu (z /ustawienia tickety), inaczej domyślna. */
 const typeCategory = (g, type) => g.settings.ticketCategories?.[type] ?? g.settings.ticketCategoryId ?? null;
+
+// Zakupy: osobna kategoria na przedział kwoty. Bot sam ją tworzy (uprawnienia i miejsce jak kategoria ZAKUP).
+const ZAKUP_RANGES = [
+  { key: '0-49', max: 49.99 },
+  { key: '50-99', max: 99.99 },
+  { key: '100-199', max: 199.99 },
+  { key: '200-500', max: 500 },
+  { key: '500+', max: Infinity },
+];
+const zakupRange = (pln) => ZAKUP_RANGES.find((r) => (Number(pln) || 0) <= r.max).key;
+async function zakupCategory(dguild, pln) {
+  const g = guild(dguild.id);
+  const key = zakupRange(pln);
+  const saved = g.settings.zakupKategorie?.[key];
+  if (saved && dguild.channels.cache.get(saved)) return saved;
+  const base = dguild.channels.cache.get(typeCategory(g, 'zakup'));
+  // Kategoria o tej nazwie już jest (np. zrobiona ręcznie) — bierzemy ją.
+  const name = `💲× ZAKUP ${key} ×💲`;
+  const norm = (x) => x.replace(/\s+/g, '');
+  let cat = dguild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && /zakup/i.test(c.name) && norm(c.name).includes(norm(key)) && !(key === '0-49' && /\d0-49/.test(norm(c.name))));
+  if (!cat) {
+    const me = dguild.members.me;
+    cat = await dguild.channels.create({
+      name, type: ChannelType.GuildCategory, reason: `Kategoria zakupów ${key} PLN`,
+      permissionOverwrites: base ? [...base.permissionOverwrites.cache.values()].map((o) => ({ id: o.id, type: o.type, allow: o.allow.bitfield, deny: o.deny.bitfield }))
+        : [{ id: dguild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] }, ...(me ? [{ id: me.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ManageChannels] }] : [])],
+    }).catch((e) => { console.error('Kategoria zakupów:', e.message); return null; });
+    if (!cat) return typeCategory(g, 'zakup');
+    if (base) {
+      // Kolejność: zaraz pod kategorią ZAKUP, przedziały rosnąco.
+      const idx = ZAKUP_RANGES.findIndex((r) => r.key === key);
+      await cat.setPosition(base.position + 1 + idx).catch(() => {});
+    }
+  }
+  updateGuild(dguild.id, (x) => { x.settings.zakupKategorie = { ...(x.settings.zakupKategorie ?? {}), [key]: cat.id }; });
+  return cat.id;
+}
 /** Przenosi kanał ticketu: przejęty → „oczekujące”, odprzejęty → kategoria swojego typu. Uprawnienia kanału zostają. */
 async function moveTicket(channel, g, type, claimed) {
-  const target = claimed ? g.settings.ticketCategories?.oczekujace : typeCategory(g, type);
+  const target = claimed ? g.settings.ticketCategories?.oczekujace
+    : type === 'zakup' ? await zakupCategory(channel.guild, g.tickets[channel.id]?.pln) : typeCategory(g, type);
   if (!target || channel.parentId === target) return;
   await channel.setParent(target, { lockPermissions: false, reason: claimed ? 'Ticket przejęty' : 'Ticket odprzejęty' })
     .catch((e) => console.error('Przeniesienie ticketu (kategoria pełna? max 50 kanałów):', e.message));
@@ -3151,6 +3190,7 @@ command(
     const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { pln, fee, waluta: r.amount, plus50: r.plus50, unit: c.unit }));
     const nt = gg.tickets[i.channelId];
     await editTicketCard(i.channel, gg);
+    if (!gg.tickets[i.channelId].claimedBy) await moveTicket(i.channel, gg, 'zakup', false); // nowa kwota → kategoria przedziału
     return replyV2(i, panel({ title: 'Zmiana Kwoty', g: gg, blocks: [[
       `> **${emojis.arrow} × Kwota: ${code(`${fmtNum(before.pln)} PLN`)} → ${code(`${fmtNum(pln)} PLN`)}**`,
       fee ? `> **${emojis.arrow} × Prowizja: ${code(`${fmtNum(fee)} PLN`)}**` : null,
@@ -3585,6 +3625,7 @@ function selfTest() {
   assert(custom.includes('watershopSELLER') && custom.includes('watershopCOUNT') && custom.includes('watershopJOIN') && custom.includes('watershopYES'), 'własne emotki w LC / konkursach / komunikatach');
   Object.assign(E, EMOJI_DEFAULTS);
   quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
+  assert(zakupRange(10) === '0-49' && zakupRange(49) === '0-49' && zakupRange(50) === '50-99' && zakupRange(150) === '100-199' && zakupRange(200) === '200-500' && zakupRange(500) === '200-500' && zakupRange(501) === '500+', 'przedziały kategorii zakupów');
   assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
