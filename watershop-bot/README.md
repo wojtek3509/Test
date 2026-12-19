@@ -67,6 +67,10 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 | `/ustawienia tickety [kategoria] [realizator]` | Administrator | Kategoria na kanały ticketów i rola realizatorów |
 | `/ustawienia lc [kanal] [dzienne] [numer]` | Administrator | Kanał legit checków, kanał dzienne LC i numer ostatniego LC (bez numeru — bot bierze go z nazwy kanału, np. `legit·check→2891`) |
 | `/ustawienia pokaz` | Administrator | Wszystkie ustawienia |
+| `/limit nadaj osoba kwota` | ownerzy | Nadaje rangę realizatora i limit; nick zmienia się na `[ LIMIT 200 ] nick` (`0` = `[ NO LIMIT ]`) |
+| `/limit zabierz osoba` | ownerzy | Zabiera rangę realizatora, limit i tag z nicku |
+| `/limit lista` | Zarządzanie serwerem | Wszystkie limity |
+| `/zmien kwote kwota` | obsługa ticketów | W tickecie zakupu: nowa kwota — prowizja i „Klient otrzyma” przeliczają się z cennika, karta ticketu się odświeża. Zmienia ten, kto przejął, albo owner; nie ponad limit realizatora |
 
 ## Czy legit
 
@@ -85,16 +89,16 @@ Panel wysyłasz przez `/panel typ:Czy legit`. Stary panel ze 118 reakcjami nie m
 | **× ODBIÓR NAGRODY** — Kliknij, aby odebrać nagrodę. | **Za co chcesz odebrać nagrode?** (Przykład: za 10 zaproszeń) | ❌ ⚙️ |
 | **× PROBLEM/PYTANIE** — Kliknij, aby uzyskać pomoc. | **W jakiej sprawie robisz ticketa?** (Przykład: Chcialbym nawiazac wspolprace) | ❌ ⚙️ |
 
-Metody płatności i prowizje są w `index.js` w `PAYMENT_METHODS`: BLIK 0%, KOD BLIK 10% (min. 3 PLN), PAYSAFECARD Z PARAGONEM 15%, PAYSAFECARD BEZ PARAGONU 20%, PAYPAL 10% (min. 3 PLN), MYPSC 25% (min. 10 PLN), LTC 0%. Przy zakupie bot odejmuje prowizję od kwoty i z cennika liczy, **ile klient otrzyma** (od 50 PLN po stawce 50+).
+Metody płatności i prowizje są w `index.js` w `PAYMENT_METHODS`: BLIK 0%, KOD BLIK 10% (min. 3 PLN), PAYSAFECARD Z PARAGONEM 15%, PAYSAFECARD BEZ PARAGONU 20%, PAYPAL 10% (min. 3 PLN), MYPSC 25% (min. 10 PLN), LTC 0%. Przy zakupie bot odejmuje prowizję od kwoty i z cennika liczy, **ile klient otrzyma** (od 50 PLN po stawce 50+). Prowizja pokazuje się na karcie ticketu, gdy metoda ją ma (np. KOD BLIK 30 PLN → prowizja 3 PLN, klient otrzyma 27 × stawka).
 
 Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nick`, `❗〢pomoc-nick`) widzą klient, realizatorzy i ownerzy. Jeden otwarty ticket na osobę. Karta ticketu: **× Informacje o kliencie** (ping, nick, ID) i **× Informacje o tickecie** (dane z formularza), pod spodem przyciski:
-- **🔒 kłódka** (zakup, sprzedaż) — przejmij; drugie kliknięcie (🔓) — odprzejmij. Odprzejąć może ten, kto przejął, albo owner.
+- **🔒 kłódka** (zakup, sprzedaż) — przejmij; drugie kliknięcie (🔓) — odprzejmij. Odprzejąć może ten, kto przejął, albo owner. **Limit:** realizator z limitem (np. `[ LIMIT 200 ]`) nie przejmie zakupu za więcej niż jego limit; `NO LIMIT` i osoby bez limitu — bez ograniczeń. Limit jest brany z `/limit nadaj`, a gdy go nie ma — z nicku.
 - **❌** — zamknij. W **zakupie** wybór **Zrealizowane / Niezrealizowane** (jak w PLN Exchange); w sprzedaży, nagrodzie i pomocy — zamknięcie z **powodem**. Przejęty ticket zamyka ten, kto przejął, albo owner; nieprzejęty — każdy z obsługi.
 - **⚙️ ustawienia** — menu: **Dodaj osobę**, **Usuń osobę** (wybór z listy — dostęp do kanału), **Powiadom użytkownika** (DM „Jesteś wzywany!” z linkiem do ticketu, raz na minutę), **Zamknij**.
 
 Obsługa ticketów = rola realizatorów (`/ustawienia tickety`), ownerzy i osoby z „Zarządzanie serwerem”. Klient nie ma dostępu do przycisków.
 
-**Zrealizowane** (zakup) → okienko: **kwota (PLN), ile waluty kupił, serwer, metoda płatności** (uzupełnione z ticketu — poprawiasz, jeśli coś się zmieniło). Bot wysyła kartę **LEGIT CHECK #N** na kanał LC (sprzedawca, klient, kwota, kupiona waluta, serwer, metoda, przycisk „Zakup został potwierdzony”, ikona serwera), podbija licznik w nazwie kanału (`legit·check→2892`), odświeża **DZIENNE LC**, wysyła klientowi podziękowanie w DM i zamyka kanał po 10 s. **Niezrealizowane** / zamknięcie z powodem → kanał znika po 5 s.
+**Zrealizowane** (zakup) → bez okienka: kwota, prowizja, waluta, serwer i metoda są już policzone w tickecie (kwotę poprawisz wcześniej przez `/zmien kwote`). Bot wysyła kartę **LEGIT CHECK #N** na kanał LC (sprzedawca, klient, kwota, kupiona waluta, serwer, metoda, przycisk „Zakup został potwierdzony”, ikona serwera), podbija licznik w nazwie kanału (`legit·check→2892`), odświeża **DZIENNE LC**, wysyła klientowi podziękowanie w DM i zamyka kanał po 10 s. **Niezrealizowane** / zamknięcie z powodem → kanał znika po 5 s.
 
 ## Legit checki i dzienne LC
 

@@ -102,6 +102,7 @@ function defaultGuild() {
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
+    limits: {},   // userId -> limit PLN (0 = NO LIMIT)
     tickets: {},  // channelId -> { number, userId, tryb, pln, waluta, metoda, claimedBy, status, … }
     dailyLc: {},  // 'RRRR-MM-DD' -> { count, amount, messageId }
     counters: { ticket: 0, lc: 0 },
@@ -124,6 +125,7 @@ function guild(id) {
       g.konkursy = saved.konkursy ?? {};
       g.cenniki = saved.cenniki ?? {};
       g.tickets = saved.tickets ?? {};
+      g.limits = saved.limits ?? {};
       g.dailyLc = saved.dailyLc ?? {};
       g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
     } catch (e) {
@@ -1024,6 +1026,8 @@ const PAYMENT_METHODS = [
   { key: 'mypsc', label: 'MYPSC', emoji: '🔵', fee: 25, min: 10 },
   { key: 'ltc', label: 'LTC', emoji: '🪙', fee: 0, min: 0 },
 ];
+/** Zakup: prowizja metody od kwoty, reszta przeliczona po cenniku (od 50 PLN — stawka 50+). */
+const quoteZakup = (c, m, pln) => { const fee = feeFor(m, pln); return { fee, r: receiveFor(c, pln - fee) }; };
 const methodOf = (key) => PAYMENT_METHODS.find((m) => m.key === key) ?? null;
 const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PLN)` : ''}` : '0% prowizji');
 /** Prowizja w PLN od kwoty (z minimum, nie więcej niż kwota). */
@@ -1094,16 +1098,19 @@ function ticketOpenModal(g, type = 'zakup') {
 
 // Zakup / sprzedaż: ❌ zamknij · 🔒 przejmij / odprzejmij · ⚙️ ustawienia. Nagroda / pomoc: ❌ zamknij · ⚙️ ustawienia.
 const CLAIMABLE = new Set(['zakup', 'sprzedaz']);
+/** „310 500$”, „4 odłamki”, „1 100 000” — ile waluty dostaje klient. */
+const walutaOf = (t) => `${fmtNum(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`;
 
 function ticketCardView(t, g) {
   const type = t.type ?? 'zakup';
-  const row = (label, value) => `> ${emojis.arrow} × **${label}:** ${value}`;
+  const row = (label, value) => `> **${emojis.arrow} × ${label}: ${value}**`;
   const info = {
     zakup: () => [
       row('Za ile?', code(fmtNum(t.pln))),
       row('Serwer', code(t.tryb)),
       row('Metoda płatności', code(t.metoda)),
-      row('Klient otrzyma', code(`${fmtShort(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`)),
+      t.fee ? row('Prowizja', code(`${fmtNum(t.fee)} PLN (${methodOf(t.metodaKey)?.fee ?? '?'}%)`)) : null,
+      row('Klient otrzyma', code(walutaOf(t))),
     ],
     sprzedaz: () => [row('Co sprzedaje?', code(t.co)), row('Serwer', code(t.tryb)), row('Czym chce otrzymać pieniądze?', code(t.metoda))],
     nagroda: () => [row('Za co odbiera nagrodę?', code(t.zaCo))],
@@ -1121,12 +1128,12 @@ function ticketCardView(t, g) {
     title: `${TICKET_TYPES[type].title} #${t.number}`, g,
     blocks: [
       [
-        `- ${emojis.arrow} × **Informacje o kliencie:**`,
+        `## * ${emojis.arrow} × Informacje o kliencie:`,
         row('Ping', `<@${t.userId}>`),
         row('Nick', code(t.nick ?? t.userId)),
         row('ID', code(t.userId)),
       ],
-      [`- ${emojis.arrow} × **Informacje o tickecie:**`, ...info],
+      [`## * ${emojis.arrow} × Informacje o tickecie:`, ...info],
       status,
     ],
     rows: buttons,
@@ -1187,17 +1194,6 @@ function dailyLcView(day, d, iconUrl) {
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent(footerText('dzienne lc')));
   return c;
-}
-
-function doneModal(t) {
-  const input = (id, label, value, placeholder) => new LabelBuilder().setLabel(label).setTextInputComponent(
-    new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setValue(String(value ?? '').slice(0, 40)).setPlaceholder(placeholder).setMaxLength(40).setRequired(true));
-  return new ModalBuilder().setCustomId('tk:doneform').setTitle(`Zrealizowano zakup #${t.number}`).addLabelComponents(
-    input('pln', 'KWOTA (PLN):', String(t.pln).replace('.', ','), 'Np. 15'),
-    input('waluta', 'ILE WALUTY KUPIŁ:', fmtShort(t.waluta) + (t.unit ? ` ${t.unit}` : ''), 'Np. 165k albo 4 odłamki'),
-    input('tryb', 'SERWER / TRYB:', t.tryb, 'Np. Anarchia Lifesteal'),
-    input('metoda', 'METODA PŁATNOŚCI:', t.metoda, 'Np. KOD BLIK'),
-  );
 }
 
 function failModal(closeOnly = false) {
@@ -1270,9 +1266,8 @@ async function openTicket(i, type) {
     if (!c) return replyV2(i, fail('Wybierz serwer z listy.'));
     if (!m) return replyV2(i, fail('Wybierz metodę płatności.'));
     if (!pln || pln < 1) return replyV2(i, fail('Podaj kwotę w PLN, np. `150`.'));
-    const fee = feeFor(m, pln);
-    const r = receiveFor(c, pln - fee);
-    extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, waluta: r.amount, plus50: r.plus50 };
+    const { fee, r } = quoteZakup(c, m, pln);
+    extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, metodaKey: m.key, waluta: r.amount, plus50: r.plus50 };
   } else if (tt === 'sprzedaz') {
     const m = methodOf(sel('metoda'));
     if (!c) return replyV2(i, fail('Wybierz serwer z listy.'));
@@ -1315,11 +1310,10 @@ async function completeTicket(i) {
   const g = guild(i.guildId);
   const t = g.tickets[i.channelId];
   if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
-  const pln = parseAmount(i.fields.getTextInputValue('pln'));
-  if (!pln) return replyV2(i, fail('Podaj kwotę w PLN, np. `15`.'));
-  const walutaText = i.fields.getTextInputValue('waluta').trim().slice(0, 40);
-  const tryb = i.fields.getTextInputValue('tryb').trim().slice(0, 60);
-  const metoda = upper(i.fields.getTextInputValue('metoda').trim().slice(0, 30));
+  // Bez okienka: wszystko policzone przy tworzeniu ticketu (kwota, prowizja, waluta z cennika).
+  const { pln, tryb } = t;
+  const walutaText = walutaOf(t);
+  const metoda = upper(t.metoda);
   await i.deferReply({ flags: V2_EPHEMERAL });
   const sellerId = t.claimedBy ?? i.user.id;
   const day = warsawDay();
@@ -1398,6 +1392,8 @@ async function handleTicketInteraction(i) {
       return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> 🔓 <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
     }
     if (t.userId === i.user.id) return replyV2(i, fail('Nie możesz przejąć własnego ticketu.'));
+    const limit = limitOf(i.member, g);
+    if (type === 'zakup' && !withinLimit(limit, t.pln)) return replyV2(i, fail(`Twój limit to **${limit} PLN** — nie przejmiesz zamówienia za **${fmtNum(t.pln)} PLN**.`));
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
     await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
     return i.followUp(v2(panel({ title: 'Ticket Przejęty', g: gg, blocks: [[`> 🔒 <@${i.user.id}> przejął ticket i zaraz się odezwie, <@${t.userId}>.`]] }), { allowedMentions: { users: [t.userId] } }));
@@ -1434,7 +1430,7 @@ async function handleTicketInteraction(i) {
 
   if (action === 'close') return closeFlow(i, t, type, canClose, g);
   if (!canClose) return replyV2(i, fail('Zamknąć może tylko ten, kto przejął ticket, albo owner.'));
-  if (action === 'done') return i.showModal(doneModal(t));
+  if (action === 'done') return completeTicket(i);
   if (action === 'fail') return i.showModal(failModal());
   if (action === 'doneform') return completeTicket(i);
   if (action === 'failform') return failTicket(i);
@@ -1754,6 +1750,114 @@ command(
   },
 );
 
+// ─── Limity realizatorów ────────────────────────────────────────────────
+// /limit nadaj osoba kwota → rola realizatora + limit w nicku „[ LIMIT 200 ] nick” (0 = „[ NO LIMIT ]”).
+// Realizator przejmie tylko zamówienie do swojego limitu. Limit czytany też z nicku (np. ręcznie wpisany „[LIMIT 300]”).
+
+const LIMIT_RE = /^\s*\[\s*(?:LIMIT\s*(\d+)|NO\s*LIMIT)\s*\]\s*/i;
+const limitTag = (amount) => (amount > 0 ? `[ LIMIT ${amount} ]` : '[ NO LIMIT ]');
+const stripLimit = (nick) => String(nick ?? '').replace(LIMIT_RE, '').trim();
+
+/** Limit osoby: z bazy albo z nicku; null = brak limitu (bez ograniczeń), 0 = NO LIMIT. */
+function limitOf(member, g) {
+  const saved = g.limits?.[member.id];
+  if (saved != null) return saved;
+  const m = LIMIT_RE.exec(member.nickname ?? member.displayName ?? '');
+  if (!m) return null;
+  return m[1] ? Number(m[1]) : 0;
+}
+/** Czy osoba może przejąć zamówienie na tę kwotę. */
+const withinLimit = (limit, pln) => limit == null || limit === 0 || !(pln > limit);
+
+function limitsView(g, dg) {
+  const list = Object.entries(g.limits ?? {}).sort((a, b) => (b[1] || Infinity) - (a[1] || Infinity));
+  return panel({
+    title: 'Limity Realizatorów', g,
+    blocks: [list.length
+      ? list.map(([id, n]) => `> **${emojis.arrow} × <@${id}>: ${code(n > 0 ? `${n} PLN` : 'NO LIMIT')}**`).join('\n')
+      : '> *Nikt nie ma jeszcze limitu — `/limit nadaj`.*',
+    `-# ${emojis.arrow} Realizator przejmie tylko zamówienie do swojego limitu (kwota „Za ile?”).`],
+  });
+}
+
+command(
+  new SlashCommandBuilder()
+    .setName('limit').setDescription('Limity realizatorów').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((s) => s.setName('nadaj').setDescription('Nadaj rangę realizatora i limit (0 = bez limitu)')
+      .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true))
+      .addIntegerOption((o) => o.setName('kwota').setDescription('Limit w PLN, np. 200 (0 = NO LIMIT)').setRequired(true).setMinValue(0).setMaxValue(1_000_000)))
+    .addSubcommand((s) => s.setName('zabierz').setDescription('Zabierz rangę realizatora i limit')
+      .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true)))
+    .addSubcommand((s) => s.setName('lista').setDescription('Wszystkie limity')),
+  async (i) => {
+    const sub = i.options.getSubcommand();
+    const g = guild(i.guildId);
+    if (sub === 'lista') return replyV2(i, limitsView(g, i.guild));
+    if (!isOwner(i.member, g)) return replyV2(i, fail('Limity nadają tylko ownerzy.'));
+    const user = i.options.getUser('osoba');
+    const member = await i.guild.members.fetch(user.id).catch(() => null);
+    if (!member) return replyV2(i, fail('Tej osoby nie ma na serwerze.'));
+    const roleId = g.settings.sellerRoleId;
+    const base = stripLimit(member.nickname ?? member.user.globalName ?? member.user.username);
+    const notes = [];
+    if (sub === 'nadaj') {
+      const amount = i.options.getInteger('kwota');
+      updateGuild(i.guildId, (x) => { (x.limits ??= {})[user.id] = amount; });
+      if (roleId) await member.roles.add(roleId, `Limit ${amount} — nadał ${i.user.tag}`).catch(() => notes.push('nie mogę nadać rangi realizatora (rola bota za nisko)'));
+      else notes.push('ustaw rangę realizatora: `/ustawienia tickety realizator:@rola`');
+      await member.setNickname(`${limitTag(amount)} ${base}`.slice(0, 32), 'Limit realizatora').catch(() => notes.push('nie mogę zmienić nicku (właściciel serwera albo rola bota za nisko)'));
+      return replyV2(i, panel({ title: 'Limit Nadany', g: guild(i.guildId), blocks: [[
+        `> **${emojis.arrow} × Osoba: <@${user.id}>**`,
+        `> **${emojis.arrow} × Limit: ${code(amount > 0 ? `${amount} PLN` : 'NO LIMIT')}**`,
+        roleId ? `> **${emojis.arrow} × Ranga: <@&${roleId}>**` : null,
+      ], notes.length ? `-# ⚠️ ${notes.join(' · ')}` : null] }));
+    }
+    updateGuild(i.guildId, (x) => { delete (x.limits ??= {})[user.id]; });
+    if (roleId) await member.roles.remove(roleId, `Zabrał ${i.user.tag}`).catch(() => notes.push('nie mogę zabrać rangi'));
+    if (member.nickname && LIMIT_RE.test(member.nickname)) await member.setNickname(base.slice(0, 32) || null, 'Limit zabrany').catch(() => notes.push('nie mogę zmienić nicku'));
+    return replyV2(i, ok(`Zabrano limit i rangę realizatora <@${user.id}>.${notes.length ? `\n-# ⚠️ ${notes.join(' · ')}` : ''}`));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('zmien').setDescription('Zmiany w tickecie zakupu').setDMPermission(false)
+    .setDefaultMemberPermissions(null)
+    .addSubcommand((s) => s.setName('kwote').setDescription('Zmień kwotę zakupu — prowizja i waluta przeliczą się same')
+      .addStringOption((o) => o.setName('kwota').setDescription('Nowa kwota w PLN, np. 30').setRequired(true).setMaxLength(12))),
+  async (i) => {
+    const g = guild(i.guildId);
+    const t = g.tickets[i.channelId];
+    if (!t || t.status) return replyV2(i, fail('Wpisz tę komendę na kanale otwartego ticketu.'));
+    if ((t.type ?? 'zakup') !== 'zakup') return replyV2(i, fail('Kwotę zmienia się tylko w tickecie zakupu.'));
+    if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko obsługa ticketów może zmienić kwotę.'));
+    const boss = isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
+    if (t.claimedBy && t.claimedBy !== i.user.id && !boss) return replyV2(i, fail(`Kwotę zmienia ten, kto przejął ticket (<@${t.claimedBy}>), albo owner.`));
+    const pln = parseAmount(i.options.getString('kwota'));
+    if (!pln || pln < 1) return replyV2(i, fail('Podaj kwotę w PLN, np. `30`.'));
+    const c = g.cenniki[t.cennikKey];
+    if (!c) return replyV2(i, fail('Cennik tego serwera został usunięty — nie mogę przeliczyć.'));
+    // Limit realizatora, który przejął ticket.
+    if (t.claimedBy) {
+      const seller = await i.guild.members.fetch(t.claimedBy).catch(() => null);
+      const limit = seller ? limitOf(seller, g) : null;
+      if (!withinLimit(limit, pln) && !boss) return replyV2(i, fail(`Limit <@${t.claimedBy}> to **${limit} PLN** — nowa kwota go przekracza.`));
+    }
+    const before = { pln: t.pln, waluta: walutaOf(t) };
+    const { fee, r } = quoteZakup(c, methodOf(t.metodaKey) ?? PAYMENT_METHODS.find((x) => x.label === t.metoda), pln);
+    const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { pln, fee, waluta: r.amount, plus50: r.plus50, unit: c.unit }));
+    const nt = gg.tickets[i.channelId];
+    await editTicketCard(i.channel, gg);
+    return replyV2(i, panel({ title: 'Zmiana Kwoty', g: gg, blocks: [[
+      `> **${emojis.arrow} × Kwota: ${code(`${fmtNum(before.pln)} PLN`)} → ${code(`${fmtNum(pln)} PLN`)}**`,
+      fee ? `> **${emojis.arrow} × Prowizja: ${code(`${fmtNum(fee)} PLN`)}**` : null,
+      `> **${emojis.arrow} × Klient otrzyma: ${code(before.waluta)} → ${code(walutaOf(nt))}**`,
+      `-# Zmienił(a) <@${i.user.id}>`,
+    ]] }), false);
+  },
+);
+
 /** Przyciski konkursu: Dołącz (drugie kliknięcie = wypisz się) i Lista uczestników. */
 async function handleKonkursButton(i, action) {
   const g = guild(i.guildId);
@@ -2057,7 +2161,7 @@ function selfTest() {
     assert(chars <= 4000, `panel w limicie 4000 znaków (${chars})`);
   }
   for (const cmd of commands.values()) cmd.data.toJSON();
-  quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); doneModal(tk).toJSON(); failModal().toJSON();
+  quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
   assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11'), 'karta LC jak na screenie (z miniaturką)');
@@ -2072,9 +2176,22 @@ function selfTest() {
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
   const zc = card({ ...tk, nick: 'oporowieckusio', pln: 5, tryb: 'Minestar Skypvp', metoda: 'blik', waluta: 17, unit: '$' });
-  assert(zc.includes('Informacje o kliencie') && zc.includes('Ping:** <@5>') && zc.includes('Nick:** `oporowieckusio`') && zc.includes('Za ile?:** `5`') && zc.includes('Klient otrzyma:** `17$`') && zc.includes('tk:close') && zc.includes('tk:claim') && zc.includes('tk:settings'), 'karta zakupu: ❌ 🔒 ⚙️');
+  assert(zc.includes('Informacje o kliencie') && zc.includes('Ping: <@5>**') && zc.includes('Nick: `oporowieckusio`**') && zc.includes('Za ile?: `5`**') && zc.includes('Klient otrzyma: `17$`**') && zc.includes('tk:close') && zc.includes('tk:claim') && zc.includes('tk:settings'), 'karta zakupu: ❌ 🔒 ⚙️');
   const pc = card({ type: 'pomoc', number: 5, userId: '5', opis: 'x' });
   assert(pc.includes('tk:close') && pc.includes('tk:settings') && !pc.includes('tk:claim'), 'pomoc: tylko ❌ i ⚙️');
+  assert(limitOf({ id: 'a', nickname: '[ LIMIT 200 ] emerald_macias' }, g) === 200 && limitOf({ id: 'b', nickname: '[LIMIT 300] x' }, g) === 300 && limitOf({ id: 'c', nickname: '[ NO LIMIT ] 481248__' }, g) === 0 && limitOf({ id: 'd', nickname: 'zwykly' }, g) === null, 'limit z nicku');
+  g.limits = { e: 50 };
+  assert(limitOf({ id: 'e', nickname: '[ LIMIT 999 ] x' }, g) === 50, 'limit z bazy ma pierwszeństwo');
+  assert(withinLimit(200, 200) && !withinLimit(200, 201) && withinLimit(0, 99999) && withinLimit(null, 5000), 'limit: do kwoty włącznie, 0 / brak = bez limitu');
+  assert(limitTag(200) === '[ LIMIT 200 ]' && limitTag(0) === '[ NO LIMIT ]' && stripLimit('[ LIMIT 200 ] emerald_macias') === 'emerald_macias', 'tag limitu w nicku');
+  const kb = { ...tk, nick: 'itzz_janio_19', pln: 30, tryb: 'Anarchia LF', metoda: 'KOD BLIK', metodaKey: 'kodblik', fee: 3, waluta: 310500, unit: '$' };
+  const kc = JSON.stringify(ticketCardView(kb, g).toJSON());
+  assert(kc.includes('## * ') && kc.includes('Informacje o kliencie:') && kc.includes('Za ile?: `30`**') && kc.includes('Prowizja: `3 PLN (10%)`**') && kc.includes('Klient otrzyma: `310 500$`**'), 'karta w formacie użytkownika, z prowizją');
+  assert(!JSON.stringify(ticketCardView({ ...kb, fee: 0, metoda: 'BLIK' }, g).toJSON()).includes('Prowizja'), 'BLIK bez prowizji — bez wiersza');
+  const q = quoteZakup(ls, methodOf('kodblik'), 30);
+  assert(q.fee === 3 && q.r.amount === 283_500, 'zakup 30 PLN kodem BLIK: prowizja 3 PLN, 27 PLN × 10500');
+  const q2 = quoteZakup(ls, methodOf('mypsc'), 60);
+  assert(q2.fee === 15 && q2.r.amount === 472_500 && !q2.r.plus50, 'stawka 50+ od kwoty po prowizji');
   const om = JSON.stringify(ticketOpenModal(g, 'zakup').toJSON());
   assert(om.includes('Tworzenie ticketa') && om.includes('Za ile?') && om.includes('Przykład: 150') && om.includes('Na jakim serwerze?') && om.includes('Czym płacisz?') && om.includes('KOD BLIK - 10% prowizji (min. 3 PLN)') && om.includes('ANARCHIA LIFESTEAL'), 'okienko zakupu jak na screenie');
   const owner = (id, roles = []) => ({ id, guild: { ownerId: 'O' }, roles: { cache: new Set(roles) } });
