@@ -16,7 +16,7 @@ import {
   Client,
   Partials,
   ComponentType,
-  ContainerBuilder,
+  ContainerBuilder, SeparatorSpacingSize,
   Events,
   GatewayIntentBits,
   LabelBuilder,
@@ -1256,28 +1256,35 @@ function lcCardView(lc, g, iconUrl) {
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent([
     `**${E.SELLER} Sprzedawca**\n<@${lc.sellerId}>`,
-    `**${E.CLIENT} Klient**\n<@${lc.clientId}>`,
     `**${E.MONEY} Kwota**\n${fmtPln(lc.pln).replace(',', '.')}`,
-    `**${E.CURRENCY} Kupiona waluta**\n${lc.walutaText}`,
     `**${E.SERVER} Serwer**\n${upper(lc.tryb)}`,
     `**${E.METHOD} Metoda płatności**\n${lc.metoda}`,
   ].join('\n')));
-  c.addSeparatorComponents((sp) => sp.setDivider(true));
-  c.addTextDisplayComponents((t) => t.setContent(`${footerText()} ・ ${ts(lc.at, 'f')}`));
-  const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('lc:ok').setLabel('Zakup został potwierdzony').setStyle(ButtonStyle.Success).setDisabled(true));
+  // Przed potwierdzeniem: klient klika „Potwierdź zakup”; potem wyszarzone „Zakup został potwierdzony”.
+  const row = new ActionRowBuilder().addComponents(lc.confirmed === false
+    ? new ButtonBuilder().setCustomId(`lc:confirm:${lc.ticketId}`).setLabel('Potwierdź zakup').setStyle(ButtonStyle.Success)
+    : new ButtonBuilder().setCustomId('lc:ok').setLabel('Zakup został potwierdzony').setStyle(ButtonStyle.Success).setDisabled(true));
   return [c, row];
 }
 
 function dailyLcView(day, d, iconUrl) {
   const [y, m, dd] = day.split('-').map(Number);
-  const noon = Date.UTC(y, m - 1, dd, 11); // południe w Polsce — data bez przesunięć strefy
+  const noon = new Date(Date.UTC(y, m - 1, dd, 11)); // południe w Polsce — data bez przesunięć strefy
+  const dateText = noon.toLocaleDateString('pl-PL', { timeZone: 'Europe/Warsaw', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   const c = new ContainerBuilder().setAccentColor(ACCENT);
   titleWithThumb(c, 'Dzienne LC', [
-    `> ${E.COUNT} × **Łączna liczba legitchecków:** ${code(d.count)}`,
-    `> ${E.AMOUNT} × **Łączna kwota:** ${code(`${fmtNum(Math.round(d.amount * 100) / 100)} PLN`)}`,
-    `> ${E.DATE} × **Data:** ${ts(noon, 'D')}`,
+    `> ${E.DATE} **Podsumowanie dnia**`,
+    `> -# ${dateText}`,
   ], iconUrl);
-  c.addTextDisplayComponents((t) => t.setContent(`- ${E.HEART} × **Dziękujemy za zaufanie!**`));
+  c.addSeparatorComponents((sp) => sp.setDivider(true).setSpacing(SeparatorSpacingSize.Large));
+  c.addTextDisplayComponents((t) => t.setContent([
+    `### ${E.COUNT} × Legit checki`,
+    `> **${code(d.count)}** ${d.count === 1 ? 'zrealizowany zakup' : 'zrealizowanych zakupów'}`,
+    `### ${E.AMOUNT} × Łączna kwota`,
+    `> **${code(`${fmtNum(Math.round(d.amount * 100) / 100)} PLN`)}**`,
+  ].join('\n')));
+  c.addSeparatorComponents((sp) => sp.setDivider(true).setSpacing(SeparatorSpacingSize.Large));
+  c.addTextDisplayComponents((t) => t.setContent(`## ${E.HEART} × Dziękujemy za zaufanie!`));
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent(footerText('dzienne lc')));
   return c;
@@ -1311,33 +1318,33 @@ function bumpChannelCounter(channel, n, sep) {
 }
 
 /** Panel DZIENNE LC dla dzisiejszego dnia: tworzy (nowy dzień) albo odświeża. */
-async function refreshDailyLc(dg) {
+/** Dzień przed `day` (YYYY-MM-DD). */
+const prevDay = (day) => { const [y, m, d] = day.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10); };
+
+/** O 00:00 (czas polski) podsumowanie poprzedniego dnia na kanale dziennych LC; każdy dzień doliczany do nazwy kanału. */
+async function postDailyLc(dg) {
   const g = guild(dg.id);
   const chId = g.settings.dailyLcChannelId;
   if (!chId) return;
+  const day = prevDay(warsawDay());
+  if (!g.counters.dailyLcDay) return void updateGuild(dg.id, (x) => { x.counters.dailyLcDay = day; }); // świeżo ustawiony kanał — pierwszy panel o najbliższej północy
+  if (g.counters.dailyLcDay >= day) return;
   const ch = await dg.channels.fetch(chId).catch(() => null);
   if (!ch) return;
-  const day = warsawDay();
   const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
-  const view = dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null);
-  const old = d.messageId ? await ch.messages.fetch(d.messageId).catch(() => null) : null;
-  if (old) await old.edit(v2(view)).catch((e) => console.error('Dzienne LC (edycja):', e.message));
-  else {
-    const msg = await ch.send(v2(view)).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
-    if (msg) updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...(x.dailyLc[day] ?? { count: 0, amount: 0 }), messageId: msg.id }; });
-  }
-  bumpChannelCounter(ch, d.count, '•');
+  const msg = await ch.send(v2(dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null))).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
+  if (!msg) return;
+  const fromName = Number(/(\d+)\s*$/.exec(ch.name)?.[1] ?? 0) || 0;
+  const n = Math.max(g.counters?.dailyLc ?? 0, fromName) + 1;
+  updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...d, messageId: msg.id }; x.counters.dailyLc = n; x.counters.dailyLcDay = day; });
+  bumpChannelCounter(ch, n, '•');
 }
 
-/** O północy (czas polski) nowy panel DZIENNE LC; stare dni zostają z liczbami tamtego dnia. */
+/** Co 30 s sprawdza, czy minęła północ (Europe/Warsaw) — też po restarcie bota nadrabia wczorajszy panel. */
 function startDailyLcTimer(client) {
-  let lastDay = warsawDay();
-  setInterval(() => {
-    const day = warsawDay();
-    if (day === lastDay) return;
-    lastDay = day;
-    for (const dg of client.guilds.cache.values()) refreshDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message));
-  }, 30_000);
+  const tick = () => { for (const dg of client.guilds.cache.values()) postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message)); };
+  tick();
+  setInterval(tick, 30_000);
 }
 
 async function openTicket(i, type) {
@@ -1466,59 +1473,62 @@ async function completeTicket(i) {
   if (!t.claimedBy) return replyV2(i, fail(`Najpierw **przejmij** ticket ${E.LOCK} — dopiero przejęty można zamknąć jako zrealizowany.`));
   const lcCh = g.settings.lcChannelId ? await i.guild.channels.fetch(g.settings.lcChannelId).catch(() => null) : null;
   if (!lcCh) return replyV2(i, fail('Nie ma kanału legit checków — owner ustawia go: `/ustawienia lc kanal:#legit-check`.'));
-  if (t.awaitConfirm) return replyV2(i, fail('Już czeka na potwierdzenie klienta.'));
-  updateGuild(i.guildId, (x) => { x.tickets[i.channelId].awaitConfirm = Date.now(); });
+  if (t.awaitConfirm) return replyV2(i, fail('Legit check już czeka na potwierdzenie klienta.'));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  // Numer LC liczony dalej od tego, co jest w nazwie kanału (np. „legit·check→2893” → #2894).
+  const fromName = Number(/(\d+)\s*$/.exec(lcCh.name)?.[1] ?? 0) || 0;
+  const number = Math.max(g.counters?.lc ?? 0, fromName) + 1;
+  const lc = { number, ticketId: i.channelId, sellerId: t.claimedBy, clientId: t.userId, pln: t.pln, walutaText: walutaOf(t), tryb: t.tryb, metoda: upper(t.metoda), at: Date.now(), confirmed: false };
+  const msg = await lcCh.send({ components: lcCardView(lc, g, i.guild.iconURL({ size: 256 }) ?? null), flags: V2, allowedMentions: { parse: [] } }).catch((e) => { console.error('Legit check:', e.message); return null; });
+  if (!msg) return i.editReply(v2(fail(`Nie mogę wysłać legit checka na ${lcCh} — sprawdź uprawnienia bota.`)));
+  updateGuild(i.guildId, (x) => {
+    x.counters.lc = number;
+    Object.assign(x.tickets[i.channelId], { awaitConfirm: Date.now(), lcNumber: number, lcChannelId: lcCh.id, lcMessageId: msg.id });
+  });
   await i.channel.send(v2(panel({ title: 'Potwierdź Zakup', g, blocks: [[
-    `> ${emojis.arrow} <@${t.userId}>, realizator oznaczył **zakup #${t.number}** jako zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
-    `> ${emojis.arrow} **Otrzymałeś wszystko?** Kliknij **Potwierdzam** — wtedy legit check trafi na ${lcCh} i ticket się zamknie.`,
-  ]], rows: [[
-    new ButtonBuilder().setCustomId('tk:confirm').setLabel('Potwierdzam').setEmoji(em(emojis.tak)).setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('tk:noconfirm').setLabel('Nie otrzymałem').setEmoji(em(emojis.nie)).setStyle(ButtonStyle.Danger),
-  ]] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
-  return replyV2(i, ok('Czeka na **potwierdzenie klienta** — po kliknięciu „Potwierdzam” pójdzie legit check i ticket się zamknie.'));
+    `> ${emojis.arrow} <@${t.userId}>, zakup **#${t.number}** zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
+    `> ${emojis.arrow} **Potwierdź zakup** w legit checku **#${number}** — wtedy ticket się zamknie.`,
+  ]], rows: [[new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(msg.url).setLabel(`Legit check #${number}`).setEmoji(em(emojis.tak))]] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
+  return i.editReply(v2(ok(`Legit check **#${number}** wysłany — czeka na **potwierdzenie klienta**, potem ticket się zamknie.`)));
 }
 
-/** Klient potwierdza odbiór → legit check, dzienne LC, DM, log, zamknięcie. */
-async function finalizeTicket(i) {
+/** Klient klika „Potwierdź zakup” pod legit checkiem → przycisk wyszarzony, licznik kanału, dzienne LC, DM, log, zamknięcie ticketu. */
+async function confirmLc(i, ticketId) {
   const g = guild(i.guildId);
-  const t = g.tickets[i.channelId];
-  if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
+  const t = g.tickets[ticketId];
+  if (!t || t.status) return replyV2(i, fail('Ten zakup jest już potwierdzony albo ticket zamknięty.'));
+  if (i.user.id !== t.userId) return replyV2(i, fail('Zakup potwierdza tylko klient, który go złożył.'));
   const { pln, tryb } = t;
   const walutaText = walutaOf(t);
   const metoda = upper(t.metoda);
-  await i.deferReply({ flags: V2_EPHEMERAL });
-  i.message?.delete().catch(() => {}); // znika panel z przyciskami potwierdzenia
   const sellerId = t.claimedBy;
-  const closer = await i.client.users.fetch(sellerId).catch(() => i.user);
   const day = warsawDay();
   const gg = updateGuild(i.guildId, (x) => {
-    x.counters.lc = (x.counters.lc ?? 0) + 1;
-    const procent = procentFor(x, x.tickets[i.channelId]);
-    Object.assign(x.tickets[i.channelId], { status: 'done', closedAt: Date.now(), closedBy: sellerId, confirmedAt: Date.now(), pln, walutaText, tryb, metoda, sellerId, lcNumber: x.counters.lc, procent, dlaSklepu: procent == null ? 0 : Math.round(pln * procent) / 100 });
+    const procent = procentFor(x, x.tickets[ticketId]);
+    Object.assign(x.tickets[ticketId], { status: 'done', closedAt: Date.now(), closedBy: sellerId, confirmedAt: Date.now(), pln, walutaText, tryb, metoda, sellerId, procent, dlaSklepu: procent == null ? 0 : Math.round(pln * procent) / 100 });
     const d = (x.dailyLc[day] ??= { count: 0, amount: 0 });
     d.count += 1; d.amount += pln;
   });
-  const lc = { number: gg.counters.lc, sellerId, clientId: t.userId, pln, walutaText, tryb, metoda, at: Date.now() };
-  const icon = i.guild.iconURL({ size: 256 }) ?? null;
-  const lcCh = gg.settings.lcChannelId ? await i.guild.channels.fetch(gg.settings.lcChannelId).catch(() => null) : null;
-  if (lcCh) {
-    await lcCh.send({ components: lcCardView(lc, gg, icon), flags: V2, allowedMentions: { parse: [] } }).catch((e) => console.error('Legit check:', e.message));
-    bumpChannelCounter(lcCh, lc.number, '→');
-  }
-  await refreshDailyLc(i.guild).catch((e) => console.error('Dzienne LC:', e.message));
-  await editTicketCard(i.channel, gg);
-  await i.channel.send(v2(panel({ title: 'Zakup Zrealizowany', g: gg, blocks: [[
-    `> ${emojis.tak} **Dziękujemy za zakup!** Legit check #${lc.number} trafił na ${lcCh ? `${lcCh}` : 'kanał LC'}.`,
-    `> ${emojis.arrow} Ticket zamknie się za **10 sekund**.`,
-  ]] }))).catch(() => {});
-  const client = await i.client.users.fetch(t.userId).catch(() => null);
-  await client?.send(v2(panel({ title: 'Dziękujemy Za Zakup', g: gg, blocks: [[
+  const lc = { number: t.lcNumber, sellerId, clientId: t.userId, pln, walutaText, tryb, metoda, at: t.awaitConfirm };
+  await i.update({ components: lcCardView(lc, gg, i.guild.iconURL({ size: 256 }) ?? null), flags: V2, allowedMentions: { parse: [] } }).catch((e) => console.error('Legit check (potwierdzenie):', e.message));
+  // Każdy potwierdzony LC doliczany do nazwy kanału („legit·check→2894”).
+  const fromName = Number(/(\d+)\s*$/.exec(i.channel.name)?.[1] ?? 0) || 0;
+  bumpChannelCounter(i.channel, Math.max(fromName, lc.number), '→');
+  const ticketCh = await i.guild.channels.fetch(ticketId).catch(() => null);
+  const client = i.user;
+  await client.send(v2(panel({ title: 'Dziękujemy Za Zakup', g: gg, blocks: [[
     `> ${emojis.arrow} **Zakup #${t.number}** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
     `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
   ]] }))).catch(() => {});
-  await logTicket(i.channel, i.guildId, closer);
-  setTimeout(() => i.channel.delete('Ticket zrealizowany').catch(() => {}), 10_000);
-  return i.editReply(v2(ok(`Dziękujemy! Legit Check #${lc.number}.`)));
+  if (!ticketCh) return;
+  await editTicketCard(ticketCh, gg);
+  await ticketCh.send(v2(panel({ title: 'Zakup Zrealizowany', g: gg, blocks: [[
+    `> ${emojis.tak} **Dziękujemy za zakup!** Legit check #${lc.number} potwierdzony.`,
+    `> ${emojis.arrow} Ticket zamknie się za **10 sekund**.`,
+  ]] }))).catch(() => {});
+  const closer = await i.client.users.fetch(sellerId).catch(() => i.user);
+  await logTicket(ticketCh, i.guildId, closer);
+  setTimeout(() => ticketCh.delete('Ticket zrealizowany').catch(() => {}), 10_000);
 }
 
 async function failTicket(i, closeOnly = false) {
@@ -1733,15 +1743,6 @@ async function handleTicketInteraction(i) {
   const t = g.tickets[i.channelId];
   if (!t) return replyV2(i, fail('To nie jest kanał ticketu.'));
   if (t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
-  if (action === 'confirm' || action === 'noconfirm') {
-    if (i.user.id !== t.userId) return replyV2(i, fail('Potwierdza tylko klient tego ticketu.'));
-    if (!t.awaitConfirm) return replyV2(i, fail('Nic nie czeka na potwierdzenie.'));
-    if (action === 'confirm') return finalizeTicket(i);
-    updateGuild(i.guildId, (x) => { delete x.tickets[i.channelId].awaitConfirm; });
-    await i.deferUpdate().catch(() => {});
-    await i.message?.delete().catch(() => {});
-    return i.channel.send(v2(panel({ title: 'Zakup Niepotwierdzony', g, blocks: [[`> ${emojis.nie} <@${t.userId}> **nie otrzymał** zamówienia — <@${t.claimedBy}>, sprawdź i dokończ realizację.`]] }), { content: `<@${t.claimedBy}>`, allowedMentions: { users: [t.claimedBy] } }));
-  }
   if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko obsługa ticketów może to zrobić.'));
   const type = t.type ?? 'zakup';
   const boss = isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
@@ -2972,7 +2973,7 @@ command(
         if (dzienne) x.settings.dailyLcChannelId = dzienne.id;
         if (numer != null) x.counters.lc = numer; else if (Number.isFinite(fromName) && !x.counters.lc) x.counters.lc = fromName;
       });
-      if (dzienne) await refreshDailyLc(i.guild).catch(() => {});
+      if (dzienne) updateGuild(i.guildId, (x) => { x.counters.dailyLcDay = prevDay(warsawDay()); }); // pierwszy panel o północy
       return replyV2(i, settingsView(g));
     }
     const role = i.options.getRole('rola');
@@ -3129,6 +3130,13 @@ async function handleInteraction(i) {
   if ((i.isButton() || i.isModalSubmit() || i.isStringSelectMenu() || i.isUserSelectMenu()) && i.inGuild() && i.customId.startsWith('tk:')) {
     return handleTicketInteraction(i).catch(async (err) => {
       console.error('Ticket:', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
+  if (i.isButton() && i.inGuild() && i.customId.startsWith('lc:confirm:')) {
+    return confirmLc(i, i.customId.split(':')[2]).catch(async (err) => {
+      console.error('Legit check:', err);
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
@@ -3369,7 +3377,6 @@ async function onReady(c) {
   startKonkursTimer(c);
   startRozliczeniaTimer(c);
   startDailyLcTimer(c);
-  for (const dg of c.guilds.cache.values()) refreshDailyLc(dg).catch(() => {});
 }
 
 function start() {
@@ -3515,9 +3522,10 @@ function selfTest() {
   quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
-  assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11'), 'karta LC jak na screenie (z miniaturką)');
+  assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11') && !lcj.includes('Klient') && !lcj.includes('Kupiona waluta'), 'karta LC jak na screenie (z miniaturką)');
+  { const pj = JSON.stringify(lcCardView({ ...lcx, confirmed: false, ticketId: '55' }, g, null).map((x) => x.toJSON())); assert(pj.includes('lc:confirm:55') && pj.includes('Potwierdź zakup') && !pj.includes('"disabled":true'), 'LC przed potwierdzeniem: aktywny przycisk dla klienta'); }
   const dj = JSON.stringify(dailyLcView('2026-12-18', { count: 8, amount: 481 }, null).toJSON());
-  assert(dj.includes('legitchecków:** `8`') && dj.includes('`481 PLN`') && dj.includes('Dziękujemy za zaufanie'), 'dzienne LC');
+  assert(dj.includes('`8`') && dj.includes('`481 PLN`') && dj.includes('Dziękujemy za zaufanie') && dj.includes('18 grudnia 2026') && prevDay('2026-01-01') === '2025-12-31' && prevDay('2026-03-01') === '2026-02-28', 'dzienne LC');
   assert(fmtGame(receiveFor(ls, 15).amount, null) === tk.wantText, 'ticket liczy walutę z cennika');
   assert(feeFor(methodOf('blik'), 150) === 0 && feeFor(methodOf('kodblik'), 150) === 15 && feeFor(methodOf('kodblik'), 20) === 3 && feeFor(methodOf('mypsc'), 20) === 10 && feeFor(methodOf('mypsc'), 5) === 5, 'prowizje metod (z minimum)');
   const tp = JSON.stringify(ticketPanelView(g).toJSON());
