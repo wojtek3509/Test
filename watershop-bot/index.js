@@ -713,15 +713,10 @@ function payFor(c, want) {
 const isOwner = (member, g) => member.guild?.ownerId === member.id
   || (g.settings.ownerRoleIds ?? []).some((r) => member.roles?.cache?.has(r));
 
-const EXAMPLE_PLN = [10, 20, 50, 100];
 
 function cennikView(c, g) {
   const unit = c.unit ? ` ${c.unit}` : '';
   const bonus = c.rate50 > c.rate ? Math.round((c.rate50 / c.rate - 1) * 1000) / 10 : 0;
-  const examples = EXAMPLE_PLN.map((pln) => {
-    const r = receiveFor(c, pln);
-    return `> ${r.plus50 ? '💎' : '💧'} ${code(`${pln} PLN`)} ${emojis.arrow} **${fmtShort(r.amount)}${unit}**`;
-  });
   return panel({
     title: `Cennik ${c.name}`, g, banner: 'cenniki', bannerLast: true, footerExtra: `cennik ${c.name.toLowerCase()}`,
     blocks: [
@@ -730,7 +725,6 @@ function cennikView(c, g) {
         `> ${emojis.arrow} **Za 1 PLN otrzymasz:** ${code(`${rateText(c)}${unit}`)}`,
         `> ${emojis.arrow} **Za 1 PLN w zakupach od ${PROG_50} PLN:** ${code(`${rate50Text(c)}${unit}`)}${bonus ? ` · **+${String(bonus).replace('.', ',')}% więcej** 💎` : ''}`,
       ],
-      [`**${emojis.gift} Ile dostaniesz:**`, ...examples],
       `-# ${emojis.arrow} Cennik jest automatycznie odczytywany podczas tworzenia ticketa zakupu oraz przez kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
     ],
     rows: [
@@ -1335,10 +1329,7 @@ function claimView(g, sellerId, clientId, avatarUrl, limit) {
     `> ${emojis.arrow} **× Zrealizowane transakcje: \`${st.count}\`**`,
     `> ${emojis.arrow} **× Łączna kwota: \`${fmtNum(st.sum)} PLN\`**`,
   ];
-  if (limit != null) lines.push(`> ${emojis.arrow} **× Limit: \`${limit === 0 ? 'BRAK LIMITU' : `${fmtNum(limit)} PLN`}\`**`);
   titleWithThumb(c, 'Ticket Przejęty', ['', ...lines], avatarUrl);
-  c.addSeparatorComponents((sp) => sp.setDivider(true));
-  c.addTextDisplayComponents((x) => x.setContent(`<@${clientId}>, realizator zaraz poda Ci dane do płatności.\n-# Płać tylko danymi podanymi w tym tickecie przez realizatora.`));
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((x) => x.setContent(footerText()));
   return c;
@@ -1587,7 +1578,6 @@ function ticketLogView(t, { channelName, ownerName, closerName, fileName }, g) {
     row('Zamknięty przez', closerName ?? 'Automatycznie'),
     row('Kategoria', t.type ?? 'zakup'),
     t.type === 'zakup' || !t.type ? row('Kwota', `${fmtNum(t.pln ?? 0)} PLN`) : null,
-    t.type === 'sprzedaz' && t.co ? row('Sprzedaje', `${t.co}${t.tryb ? ` (${t.tryb})` : ''}`) : null,
     t.claimedBy ? `> \`➖\` × **Przejął:** <@${t.claimedBy}>` : null,
     row('Status', ticketStatusText(t)),
   ].filter(Boolean);
@@ -2522,7 +2512,7 @@ function selfTest() {
   assert(payFor({ rate: 1000, rate50: null }, 100_000).pln === 100, 'bez stawki 50+ liczy zwykłą');
   assert(fmtGame(210000, null) === '210 000 (210k)' && fmtGame(4, 'odłamki') === '4 odłamki', 'format wyniku');
   const cv = JSON.stringify(cennikView(ls, g).toJSON());
-  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal') && !cv.includes('calc:quick') && cv.includes('+4,8% więcej') && cv.includes('550k'), 'panel cennika');
+  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal') && !cv.includes('calc:quick') && cv.includes('+4,8% więcej') && !cv.includes('Ile dostaniesz'), 'panel cennika');
   const rv = JSON.stringify(calcResultView(g, ls, 'receive', 20).toJSON());
   assert(rv.includes('210 000 (210k)') && rv.includes('550 000 (550k)'), 'wynik kalkulatora z podpowiedzią 50+');
 
@@ -2574,7 +2564,7 @@ function selfTest() {
   const sg = { tickets: { a: { status: 'done', sellerId: '7', pln: 100 }, b: { status: 'done', sellerId: '7', pln: 132 }, c: { status: 'failed', sellerId: '7', pln: 50 }, d: { status: 'done', sellerId: '8', pln: 10 } } };
   assert(sellerStats(sg, '7').count === 2 && sellerStats(sg, '7').sum === 232, 'statystyki realizatora (tylko zrealizowane)');
   const clv = JSON.stringify(claimView(sg, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 0).toJSON());
-  assert(clv.includes('Ticket został przejęty przez <@7>') && clv.includes('`2`') && clv.includes('`232 PLN`') && clv.includes('BRAK LIMITU') && clv.includes('avatars/0.png'), 'karta Ticket Przejęty');
+  assert(clv.includes('Ticket został przejęty przez <@7>') && clv.includes('`2`') && clv.includes('`232 PLN`') && !clv.includes('Limit') && clv.includes('avatars/0.png'), 'karta Ticket Przejęty');
   const pv = JSON.stringify(pscInfoView(g).toJSON());
   assert(pv.includes('dopiero po przejęciu ticketa!') && pv.includes('NIGDY NIE PISZEMY DO CIEBIE NA PV') && PSC_METHODS.has('psc') && !PSC_METHODS.has('blik'), 'panel PSC');
   const zc = card({ ...tk, nick: 'oporowieckusio', pln: 5, tryb: 'Minestar Skypvp', metoda: 'blik', waluta: 17, unit: '$' });

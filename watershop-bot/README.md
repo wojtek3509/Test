@@ -93,7 +93,7 @@ Metody płatności i prowizje są w `index.js` w `PAYMENT_METHODS`: BLIK 0%, KOD
 
 Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nick`, `❗〢pomoc-nick`) widzą klient, realizatorzy i ownerzy. Jeden otwarty ticket na osobę. Karta ticketu: **× Informacje o kliencie** (ping, nick, ID) i **× Informacje o tickecie** (dane z formularza), pod spodem przyciski:
 - **🔒 kłódka** (zakup, sprzedaż) — przejmij; drugie kliknięcie (🔓) — odprzejmij. Odprzejąć może ten, kto przejął, albo owner. **Limit:** realizator z limitem (np. `[ LIMIT 200 ]`) nie przejmie zakupu za więcej niż jego limit; `NO LIMIT` i osoby bez limitu — bez ograniczeń. Limit jest brany z `/limit nadaj`, a gdy go nie ma — z nicku.
-  Po przejęciu bot wysyła kartę **Ticket Przejęty** z avatarem realizatora: kto przejął, ile zrealizował transakcji, na jaką łączną kwotę (PLN) i jaki ma limit. Statystyki liczą się z ticketów zrealizowanych przez tego bota.
+  Po przejęciu bot wysyła kartę **Ticket Przejęty** z avatarem realizatora: kto przejął, ile zrealizował transakcji, na jaką łączną kwotę (PLN). Statystyki liczą się z ticketów zrealizowanych przez tego bota.
 - **Kategorie:** każdy typ ticketu ma swoją kategorię, a przejęte tickety lądują w **OCZEKUJĄCE** (po odprzejęciu wracają do swojej kategorii). Ustawiasz to przez `/ustawienia tickety zakup:… sprzedaz:… nagroda:… pomoc:… oczekujace:…`. Typ bez własnej kategorii trafia do `kategoria:` (domyślnej). Kategoria na Discordzie mieści max 50 kanałów — jak jest pełna, ticket zostaje tam, gdzie był.
 - **Nazwy kanałów:** `||🛒•zakup-anarchia-lf` (po serwerze), `||💰•sprzedaz-nick`, `||🎁•nagroda-nick`, `||🚨•pomoc-nick`.
 - **Logi ticketów:** `/ustawienia tickety logi:#logi-ticketów` — po zamknięciu każdego ticketu bot wysyła panel **TRANSKRYPCJA TICKETA** (kanał, właściciel, kto zamknął, kategoria, kwota, status — np. „Zrealizowany — potwierdzony w legit checku #2892”) z plikiem HTML całej rozmowy (wygląda jak Discord).
@@ -131,7 +131,7 @@ Bot startuje z cennikami ze screenów (zmienisz je przyciskiem **Zmień cennik**
 
 Panele wysyłasz na kanały: `/cennik panel nazwa:Anarchia Lifesteal channel:#anarchia-lifesteal`.
 
-**Cennik** (panel `🌊 ・ Water Shop™ × Cennik Anarchia Lifesteal`): tryb, ile za 1 PLN, ile za 1 PLN od 50 PLN (z bonusem w %, np. **+4,8% więcej**), gotowa tabelka **Ile dostaniesz** (10 / 20 / 50 / 100 PLN, 💎 = stawka 50+) i data ostatniej aktualizacji.
+**Cennik** (panel `🌊 ・ Water Shop™ × Cennik Anarchia Lifesteal`): tryb, ile za 1 PLN, ile za 1 PLN od 50 PLN (z bonusem w %, np. **+4,8% więcej**) i data ostatniej aktualizacji.
 - Przyciski dla ownerów: **Zmień cennik** (nazwa, stawka, jednostka) i **Stawka 50+**. Discord pokazuje przyciski wszystkim, ale działają tylko dla **ownerów**: właściciela serwera i ról dodanych przez `/ustawienia owner` (sam Administrator nie wystarczy). Po zmianie panel na kanale odświeża się sam; przy starcie bot odświeża wszystkie panele cenników. Stawka wyświetla się tak, jak ją wpiszesz (`10500` albo `16k`).
 
 **Kalkulator** (panel `🌊 ・ Water Shop™ × Kalkulator`): przyciski **Ile otrzymam?** i **Ile muszę dać?** otwierają okienko z listą trybów (z cenników) i polem na kwotę. Wynik widzi tylko klikający.
