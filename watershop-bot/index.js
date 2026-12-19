@@ -1467,6 +1467,19 @@ async function moveTicket(channel, g, type, claimed) {
     .catch((e) => console.error('Przeniesienie ticketu (kategoria pełna? max 50 kanałów):', e.message));
 }
 
+/** Przejęty ticket widzi tylko ten realizator (i ownerzy); po odprzejęciu znów cała ranga realizatora. */
+async function sellerVisibility(channel, g, t, claimerId, claimed) {
+  const roleId = g.settings.sellerRoleId;
+  const allow = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true };
+  if (claimed) {
+    await channel.permissionOverwrites.edit(claimerId, allow, { reason: 'Ticket przejęty' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+    if (roleId) await channel.permissionOverwrites.edit(roleId, { ViewChannel: false }, { reason: 'Ticket przejęty — inni realizatorzy nie widzą' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+  } else {
+    if (roleId) await channel.permissionOverwrites.edit(roleId, allow, { reason: 'Ticket odprzejęty' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+    if (claimerId !== t.userId) await channel.permissionOverwrites.delete(claimerId, 'Ticket odprzejęty').catch(() => {});
+  }
+}
+
 const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
 
 async function editTicketCard(channel, g) {
@@ -1772,6 +1785,7 @@ async function handleTicketInteraction(i) {
       const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = null; });
       await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
       await moveTicket(i.channel, gg, type, false);
+      await sellerVisibility(i.channel, gg, t, t.claimedBy, false);
       return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> ${E.UNLOCK} <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
     }
     const maxClaims = przejeciaOf(g, i.user.id);
@@ -1782,6 +1796,7 @@ async function handleTicketInteraction(i) {
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
     await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
     await moveTicket(i.channel, gg, type, true);
+    await sellerVisibility(i.channel, gg, t, i.user.id, true);
     return i.followUp({ components: [claimView(gg, i.user.id, t.userId, i.member.displayAvatarURL({ size: 256 }), limit)], flags: V2, allowedMentions: { users: [t.userId] } });
   }
 
