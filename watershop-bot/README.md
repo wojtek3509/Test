@@ -120,7 +120,6 @@ Obsługa ticketów = rola realizatorów (`/ustawienia tickety`), ownerzy i osoby
 ## Cenniki i kalkulator walut
 
 **Cennik** (panel `🌊 ・ Water Shop™ × Cennik Anarchia Lifesteal`): tryb, ile za 1 PLN, ile za 1 PLN od 50 PLN (z bonusem w %, np. **+4,8% więcej**), gotowa tabelka **Ile dostaniesz** (10 / 20 / 50 / 100 PLN, 💎 = stawka 50+) i data ostatniej aktualizacji.
-- Przyciski dla klientów: **Ile otrzymam?** i **Ile muszę dać?** — okienko z samą kwotą dla tego trybu, wynik widzi tylko klikający.
 - Przyciski dla ownerów: **Zmień cennik** (nazwa, stawka, jednostka) i **Stawka 50+**. Discord pokazuje przyciski wszystkim, ale działają tylko dla **ownerów**: właściciela serwera i ról dodanych przez `/ustawienia owner` (sam Administrator nie wystarczy). Po zmianie panel na kanale odświeża się sam; przy starcie bot odświeża wszystkie panele cenników. Stawka wyświetla się tak, jak ją wpiszesz (`10500` albo `16k`).
 
 **Kalkulator** (panel `🌊 ・ Water Shop™ × Kalkulator`): przyciski **Ile otrzymam?** i **Ile muszę dać?** otwierają okienko z listą trybów (z cenników) i polem na kwotę. Wynik widzi tylko klikający.

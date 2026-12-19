@@ -716,13 +716,9 @@ function cennikView(c, g) {
         `> ${emojis.arrow} **Za 1 PLN w zakupach od ${PROG_50} PLN:** ${code(`${rate50Text(c)}${unit}`)}${bonus ? ` · **+${String(bonus).replace('.', ',')}% więcej** 💎` : ''}`,
       ],
       [`**${emojis.gift} Ile dostaniesz:**`, ...examples],
-      `-# ${emojis.arrow} Dokładnie policzysz przyciskiem poniżej — wynik widzisz tylko Ty. Cennik jest automatycznie odczytywany podczas tworzenia ticketa zakupu oraz przez kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
+      `-# ${emojis.arrow} Cennik jest automatycznie odczytywany podczas tworzenia ticketa zakupu oraz przez kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
     ],
     rows: [
-      [
-        new ButtonBuilder().setCustomId(`calc:quick:receive:${c.key}`).setLabel('Ile otrzymam?').setEmoji(emojis.arrow).setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`calc:quick:send:${c.key}`).setLabel('Ile muszę dać?').setEmoji(emojis.arrow).setStyle(ButtonStyle.Secondary),
-      ],
       [
         new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji('💵').setStyle(ButtonStyle.Secondary),
@@ -2511,7 +2507,7 @@ function selfTest() {
   assert(payFor({ rate: 1000, rate50: null }, 100_000).pln === 100, 'bez stawki 50+ liczy zwykłą');
   assert(fmtGame(210000, null) === '210 000 (210k)' && fmtGame(4, 'odłamki') === '4 odłamki', 'format wyniku');
   const cv = JSON.stringify(cennikView(ls, g).toJSON());
-  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal') && cv.includes('calc:quick:receive:anarchia-lifesteal') && cv.includes('+4,8% więcej') && cv.includes('550k'), 'panel cennika');
+  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal') && !cv.includes('calc:quick') && cv.includes('+4,8% więcej') && cv.includes('550k'), 'panel cennika');
   const rv = JSON.stringify(calcResultView(g, ls, 'receive', 20).toJSON());
   assert(rv.includes('210 000 (210k)') && rv.includes('550 000 (550k)'), 'wynik kalkulatora z podpowiedzią 50+');
 
