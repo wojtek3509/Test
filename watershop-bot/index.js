@@ -1655,7 +1655,7 @@ async function createTicket(dguild, user, tt, extra) {
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return null;
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null, sellerAccess: access };
-  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [...new Set([i.user.id, ...(access ?? []).slice(0, 25)])], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) && !access ? [g.settings.sellerRoleId] : [] } }));
+  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return channel;
@@ -1760,10 +1760,8 @@ async function sellerVisibility(channel, g, t, claimerId, claimed) {
   }
 }
 
-// Ping: klient + realizatorzy, którzy widzą ticket (przy limitach — tylko ci z limitem ≥ kwota).
-const ticketPing = (t, g) => [`<@${t.userId}>`, ...(!CLAIMABLE.has(t.type ?? 'zakup') ? []
-  : Array.isArray(t.sellerAccess) ? t.sellerAccess.filter((id) => id !== t.userId).slice(0, 25).map((id) => `<@${id}>`)
-    : g.settings.sellerRoleId ? [`<@&${g.settings.sellerRoleId}>`] : [])].join(' ');
+// Ping: klient + ranga realizatorów (powiadomienie dostaną tylko ci, którzy widzą kanał — limit ≥ kwota).
+const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId && CLAIMABLE.has(t.type ?? 'zakup') ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
 
 async function editTicketCard(channel, g) {
   const t = g.tickets[channel.id];
