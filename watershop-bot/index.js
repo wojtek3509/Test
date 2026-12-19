@@ -1267,6 +1267,8 @@ function lcCardView(lc, g, iconUrl) {
   ].join('\n')));
   // Przed potwierdzeniem: klient klika „Potwierdź zakup”; potem wyszarzone „Zakup został potwierdzony”.
   c.addActionRowComponents(lcButtonRow(lc.confirmed === false ? lc.ticketId : null)); // przycisk w środku karty
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((t) => t.setContent(`${footerText()} ・ ${ts(lc.at, 'f')}`));
   return [c];
 }
 
