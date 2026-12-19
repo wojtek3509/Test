@@ -1504,7 +1504,8 @@ async function createTicket(dguild, user, tt, extra) {
     { id: i.guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
     { id: i.user.id, allow },
     { id: me.id, allow: [...allow, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages] },
-    ...[g.settings.sellerRoleId, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
+    // Realizatorzy widzą tylko zakup i sprzedaż; nagroda i pomoc — tylko ownerzy.
+    ...[CLAIMABLE.has(tt) ? g.settings.sellerRoleId : null, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
   ];
   // Zakup: nazwa po serwerze (zakup-anarchia-lf), reszta po nicku (pomoc-nick) — jak na starych ticketach.
   const suffix = tt === 'zakup' && extra.tryb ? shortTryb(extra.tryb) : i.user.username;
@@ -1514,7 +1515,7 @@ async function createTicket(dguild, user, tt, extra) {
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return null;
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
-  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId ? [g.settings.sellerRoleId] : [] } }));
+  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return channel;
@@ -1617,7 +1618,7 @@ async function sellerVisibility(channel, g, t, claimerId, claimed) {
   }
 }
 
-const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
+const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId && CLAIMABLE.has(t.type ?? 'zakup') ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
 
 async function editTicketCard(channel, g) {
   const t = g.tickets[channel.id];
@@ -1935,6 +1936,7 @@ async function handleTicketInteraction(i) {
   if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko obsługa ticketów może to zrobić.'));
   const type = t.type ?? 'zakup';
   const boss = isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
+  if (!CLAIMABLE.has(type) && !boss) return replyV2(i, fail('Realizatorzy obsługują tylko tickety zakupu i sprzedaży.'));
   // Przejęty ticket zamyka ten, kto przejął (albo owner); nieprzejęty — każdy z obsługi.
   const canClose = !t.claimedBy || t.claimedBy === i.user.id || boss;
   const refreshCard = (gg) => i.message.edit({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
