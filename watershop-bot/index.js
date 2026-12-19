@@ -1455,7 +1455,8 @@ function failModal(closeOnly = false) {
 const renameQueue = new Map();
 function counterName(name, n, sep) {
   // Każda strzałka (→ ➔ ➜ ➡ …) albo kropka; zostaje znak, który już jest w nazwie. Sklejone liczniki („➔2894→2895”) naprawiane.
-  const re = sep === '→' ? /(?:([→➔➜➡⇒➝➞➙➛➤➧>])\s*\d+)+$/u : /(?:([•·])\s*\d+)+$/u;
+  // Dowolny znak przed liczbą na końcu (→ ➔ • · - | itd.) — zostaje ten, który już jest w nazwie.
+  const re = /(?:([^\p{L}\p{N}\s])\s*\d+)+$/u;
   const m = re.exec(name);
   return m ? `${name.slice(0, m.index)}${[...m[0]][0]}${n}` : `${name}${sep}${n}`; // pierwszy znak dopasowania = oryginalna strzałka
 }
@@ -1468,7 +1469,11 @@ function bumpChannelCounter(channel, n, sep) {
   const run = () => {
     q.timer = null; q.last = Date.now();
     const next = counterName(channel.name, q.n, sep);
-    if (next !== channel.name) channel.setName(next, 'Licznik').catch((e) => console.warn('Licznik w nazwie kanału:', e.message));
+    if (next !== channel.name) {
+      channel.setName(next, 'Licznik')
+        .then(() => console.log(`🔢 Licznik kanału: ${next}`))
+        .catch((e) => console.warn(`Licznik w nazwie kanału #${channel.name}: ${e.message} (bot potrzebuje uprawnienia Zarządzanie kanałami)`));
+    }
   };
   const wait = Math.max(0, q.last + 5 * 60_000 - Date.now());
   if (!wait) run(); else q.timer = setTimeout(run, wait);
@@ -1484,10 +1489,9 @@ async function postDailyLc(dg) {
   const chId = g.settings.dailyLcChannelId;
   if (!chId) return;
   const day = prevDay(warsawDay());
-  if (!g.counters.dailyLcDay) return void updateGuild(dg.id, (x) => { x.counters.dailyLcDay = day; }); // świeżo ustawiony kanał — pierwszy panel o najbliższej północy
-  if (g.counters.dailyLcDay >= day) return;
+  if (g.counters.dailyLcDay && g.counters.dailyLcDay >= day) return;
   const ch = await dg.channels.fetch(chId).catch(() => null);
-  if (!ch) return;
+  if (!ch) return console.warn(`Dzienne LC: kanał ${chId} nie istnieje albo bot go nie widzi.`);
   const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
   const msg = await ch.send(v2(dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null))).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
   if (!msg) return;
@@ -4122,6 +4126,7 @@ function selfTest() {
   assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
   assert(counterName('⭐・legit·check➔2894→2895', 2896, '→') === '⭐・legit·check➔2896' && counterName('⭐・legit·check➔2894', 2895, '→') === '⭐・legit·check➔2895' && counterName('dzienne-lc•4•5', 6, '•') === 'dzienne-lc•6', 'licznik: zachowana strzałka, naprawa sklejonych');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
+  assert(counterName('📅・dzienne·lc➔12', 13, '•') === '📅・dzienne·lc➔13', 'dzienne LC: strzałka zostaje');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
   assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11') && !lcj.includes('Klient') && !lcj.includes('Kupiona waluta'), 'karta LC jak na screenie (z miniaturką)');
   { const pj = JSON.stringify(lcCardView({ ...lcx, confirmed: false, ticketId: '55' }, g, null).map((x) => x.toJSON())); assert(pj.includes('lc:confirm:55') && pj.includes('Potwierdź zakup') && !pj.includes('"disabled":true'), 'LC przed potwierdzeniem: aktywny przycisk dla klienta'); }
