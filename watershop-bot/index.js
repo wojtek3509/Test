@@ -2104,6 +2104,17 @@ async function handleTicketInteraction(i) {
     await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
     await moveTicket(i.channel, gg, type, true);
     await sellerVisibility(i.channel, gg, t, i.user.id, true);
+    // Diagnostyka: kto z realizatorów dalej widzi przejęty ticket i dlaczego.
+    {
+      const role = gg.settings.sellerRoleId ? i.guild.roles.cache.get(gg.settings.sellerRoleId) : null;
+      const still = role ? [...role.members.values()].filter((m) => m.id !== i.user.id && m.id !== t.userId && i.channel.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel)) : [];
+      if (still.length) {
+        const why = (m) => m.permissions.has(PermissionFlagsBits.Administrator) ? 'ma Administratora'
+          : (gg.settings.ownerRoleIds ?? []).some((r) => m.roles.cache.has(r)) ? 'ma rolę ownera'
+            : 'inna rola/uprawnienie na kanale';
+        console.warn(`⚠️ Przejęty ticket #${i.channel.name} dalej widzą: ${still.map((m) => `${m.user.tag} (${why(m)})`).join(', ')}`);
+      }
+    }
     return i.followUp({ components: [claimView(gg, i.user.id, t.userId, i.member.displayAvatarURL({ size: 256 }), limit)], flags: V2, allowedMentions: { users: [t.userId] } });
   }
 
