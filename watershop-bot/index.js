@@ -3157,10 +3157,17 @@ command(
     const notes = [];
     if (sub === 'nadaj') {
       const amount = i.options.getInteger('kwota');
+      const prev = g.limits?.[user.id];
       updateGuild(i.guildId, (x) => { (x.limits ??= {})[user.id] = amount; });
       if (roleId) await member.roles.add(roleId, `Limit ${amount} — nadał ${i.user.tag}`).catch(() => notes.push('nie mogę nadać rangi realizatora (rola bota za nisko)'));
       else notes.push('ustaw rangę realizatora: `/ustawienia tickety realizator:@rola`');
       await member.setNickname(`${limitTag(amount)} ${base}`.slice(0, 32), 'Limit realizatora').catch(() => notes.push('nie mogę zmienić nicku (właściciel serwera albo rola bota za nisko)'));
+      await postZmiany(i.guild, memberCardView('Limit Nadany', user, [
+        ['Osoba', `<@${user.id}>`],
+        ['Limit', code(amount > 0 ? `${amount} PLN` : 'NO LIMIT')],
+        prev != null && prev !== amount ? ['Poprzedni limit', code(prev > 0 ? `${prev} PLN` : 'NO LIMIT')] : null,
+        ['Nadał', `<@${i.user.id}>`],
+      ]), user.id);
       return replyV2(i, panel({ title: 'Limit Nadany', g: guild(i.guildId), blocks: [[
         `> **${emojis.arrow} × Osoba: <@${user.id}>**`,
         `> **${emojis.arrow} × Limit: ${code(amount > 0 ? `${amount} PLN` : 'NO LIMIT')}**`,
