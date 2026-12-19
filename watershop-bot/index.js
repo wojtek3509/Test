@@ -63,7 +63,14 @@ const EMOJI_DEFAULTS = {
 };
 const E = { ...EMOJI_DEFAULTS };
 /** Emotki serwerów (z serwera Water Shop™ — bot musi na nim być). Reszta trybów i „INNE” — bez emotki. */
-const SERVER_EMOJI = { anarchia: '<:gg:1540157490115776652>', minestar: '<:Minestar_Logo_V2_ac79ccf6d3:1515662764780294195>' };
+const SERVER_EMOJI = {
+  anarchia: '<:gg:1540157490115776652>',
+  minestar: '<:Minestar_Logo_V2_ac79ccf6d3:1515662764780294195>',
+  pyk: '<:pyk:1558212113405714602>',
+  donut: '<:DONUT:1508798755258892470>',
+  strychamc: '<:strycha:1516956381104574609>',
+  strycha: '<:strycha:1516956381104574609>',
+};
 /** Stopka regulaminu sprzedawców. */
 const EXT_EMOJI = { footer: '<:watershop:1566078913455587380>' };
 const cennikEmoji = (c) => c.emoji || SERVER_EMOJI[String(c.key).split('-')[0]] || null;
@@ -3307,7 +3314,7 @@ async function syncEmojis(client) {
 async function mirrorExternalEmojis(client) {
   const slots = [
     [emojis, 'arrow'], [emojis, 'tak'], [emojis, 'nie'],
-    [SERVER_EMOJI, 'anarchia'], [SERVER_EMOJI, 'minestar'], [EXT_EMOJI, 'footer'],
+    ...Object.keys(SERVER_EMOJI).map((k) => [SERVER_EMOJI, k]), [EXT_EMOJI, 'footer'],
   ];
   const existing = await client.application.emojis.fetch().catch(() => null);
   if (!existing) return;
@@ -3541,7 +3548,7 @@ function selfTest() {
   const nv = JSON.stringify(nagrodyView({ ...g, cenniki: startCenniki() }).toJSON());
   assert(nv.includes('ANARCHIA LIFESTEAL') && nv.includes('5 zaproszeń - 80k') && nv.includes('2 lb + 32 odł') && nv.includes('<:gg:1540157490115776652>') && nv.includes('Minestar_Logo'), 'nagrody za zaproszenia');
   const ss = JSON.stringify(ticketOpenModal({ ...g, cenniki: startCenniki() }, 'zakup').toJSON());
-  assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && !/"label":"STRYCHAMC LIFESTEAL","value":"strychamc-lifesteal","emoji"/.test(ss), 'lista serwerów: emotki Anarchia/Minestar, INNE bez emotki');
+  assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && /"label":"STRYCHAMC LIFESTEAL","value":"strychamc-lifesteal","emoji"/.test(ss) && ss.includes('"name":"pyk"') && ss.includes('"name":"DONUT"') && !/"label":"INNE","value":"inne","emoji"/.test(ss), 'lista serwerów: emotki wszystkich serwerów, INNE bez emotki');
   assert(card({ ...tk, tryb: 'Rapy', inne: true, waluta: null, unit: null }).includes('Klient otrzyma: `Do ustalenia`') && card({ ...tk, tryb: 'Rapy', inne: true, waluta: null }).includes('Serwer: `Rapy`') && ss.includes('inne_srv'), 'zakup INNE: wpisany serwer, do ustalenia');
   { const pg2 = { procenty: {}, cenniki: startCenniki() }; assert(procentFor(pg2, { inne: true, tryb: 'Rapy' }) === 25 && procentFor(pg2, { inne: true, tryb: 'Tron' }) === 30, 'procent INNE: Rapy 25%, reszta 30%'); }
   const sc = startCenniki();
