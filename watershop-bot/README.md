@@ -1,4 +1,4 @@
-# Watershop Bot: powitania i zaproszenia
+# Watershop Bot: powitania, zaproszenia i konkursy
 
 Bot na Discorda dla **Watershop**, cały w **Components V2**, w tym samym stylu co PLN Exchange:
 
@@ -35,7 +35,7 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 ## Konfiguracja
 
 ```
-/powitania ustaw channel:#witamy goodbye:#pożegnania rules:#regulamin autorole:@Użytkownik
+/powitania ustaw channel:#witamy rules:#regulamin autorole:@Użytkownik
 /zaproszenia-admin kanal channel:#zaproszenia
 /powitania pokaz
 ```
@@ -44,17 +44,25 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 
 | Komenda | Kto | Co robi |
 | --- | --- | --- |
-| `/powitania ustaw / test / pokaz / wylacz` | Zarządzanie serwerem | Kanał powitań, pożegnań, regulamin, autorola. `test` pokazuje podgląd |
+| `/powitania ustaw / test / pokaz / wylacz` | Zarządzanie serwerem | Kanał powitań, regulamin, autorola. `test` pokazuje podgląd. Pożegnań nie ma |
 | `/zaproszenia sprawdz [user]` | wszyscy | Liczba zaproszeń (prawdziwe, wyszło, za młode konta, bonus) i ostatnio zaproszeni ze statusem |
 | `/zaproszenia ranking` | wszyscy | Top 25 zapraszających |
 | `/zaproszenia-admin kanal [channel]` | Zarządzanie serwerem | Kanał z info, kto kogo zaprosił, wiekiem konta i tym, czy zaproszenie się liczy |
 | `/zaproszenia-admin min-wiek dni` | Zarządzanie serwerem | Od ilu dni konta liczy się zaproszenie (domyślnie 30) |
 | `/zaproszenia-admin bonus user amount` | Zarządzanie serwerem | Bonusowe zaproszenia (ujemne odejmują) |
 | `/zaproszenia-admin reset [user]` | Zarządzanie serwerem | Zeruje jednej osobie albo wszystkim |
+| `/konkurs start prize duration [winners] [requirements] [channel]` | Zarządzanie wiadomościami | Panel konkursu z przyciskami **Dołącz** (drugie kliknięcie wypisuje) i **Lista uczestników**. Czas: `30m`, `2h`, `1d`, `1d12h` |
+| `/konkurs zakoncz [id]` | Zarządzanie wiadomościami | Kończy od razu (bez ID: ostatni aktywny) |
+| `/konkurs reroll [id]` | Zarządzanie wiadomościami | Losuje ponownie, najpierw spośród tych, którzy jeszcze nie wygrali |
+| `/konkurs lista` | Zarządzanie wiadomościami | Aktywne konkursy |
+
+## Konkursy
+
+Jak w PLN Exchange: panel `🎁 WATERSHOP × KONKURS` z nagrodą, liczbą zwycięzców, końcem, uczestnikami, **wymaganiami** i organizatorem. Po zakończeniu (samo po czasie albo `/konkurs zakoncz`) panel zmienia się na `KONKURS ZAKOŃCZONY` i **nic nie znika**: zostają wymagania, liczba zwycięzców, organizator i data zakończenia, a dochodzą zwycięzcy. Bot pinguje zwycięzców odpowiedzią pod panelem. Konkurs, który skończył się, gdy bot był wyłączony, kończy się zaraz po starcie.
 
 ## Banery
 
-Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `pozegnania.png` (pożegnanie), `zaproszenia.png` (info o zaproszeniu). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
+Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
 
 ## Emoji
 

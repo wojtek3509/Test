@@ -10,7 +10,7 @@ Bot na Discorda do exchange'u z ticketami na Components V2 znajdziesz w [`exchan
 
 ## Watershop bot
 
-Bot na Discorda z powitaniami i zaproszeniami (Components V2) dla Watershop znajdziesz w [`watershop-bot/`](watershop-bot/README.md). Zaproszenie liczy się tylko, gdy konto ma więcej niż miesiąc.
+Bot na Discorda z powitaniami, zaproszeniami i konkursami (Components V2) dla Watershop znajdziesz w [`watershop-bot/`](watershop-bot/README.md). Zaproszenie liczy się tylko, gdy konto ma więcej niż miesiąc.
 
 ## Claude Code plugins
 

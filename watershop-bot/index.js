@@ -1,4 +1,4 @@
-// Watershop Bot: powitania, pożegnania i zaproszenia (Components V2), w stylu PLN Exchange.
+// Watershop Bot: powitania, zaproszenia i konkursy (Components V2), w stylu PLN Exchange.
 // Zaproszenie liczy się tylko wtedy, gdy konto osoby, która weszła, ma więcej niż miesiąc (30 dni).
 // Uruchomienie: npm install && node index.js      (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
   Client,
   ComponentType,
@@ -47,6 +49,14 @@ const emojis = {
   yes: '✅',
   door: '🚪',
   person: '👤',
+  gift: '🎁',
+  trophy: '🏆',
+  timer: '⏰',
+  people: '👥',
+  pin: '📌',
+  confetti: '🎉',
+  list: '📋',
+  crown: '👑',
 };
 
 // Pasek po lewej we wszystkich panelach — wodny niebieski.
@@ -70,12 +80,13 @@ const inviteTotal = (s) => (s ? s.regular - s.left + s.bonus : 0);
 function defaultGuild() {
   return {
     settings: {
-      welcomeChannelId: null, leaveChannelId: null, invitesChannelId: null,
+      welcomeChannelId: null, invitesChannelId: null,
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
+    konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
 }
 
@@ -89,6 +100,7 @@ function guild(id) {
       Object.assign(g.settings, saved.settings ?? {});
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
+      g.konkursy = saved.konkursy ?? {};
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
       g.readOnly = true;
@@ -184,7 +196,10 @@ const daysPl = (n) => `${n} ${n === 1 ? 'dzień' : 'dni'}`;
 // Styl:   ## ```💧 WATERSHOP × NOWA OSOBA```
 //         > **➜ Etykieta:** `wartość`
 //         -# 💧    WATERSHOP ・ 2026
-const title = (text, emoji = brand.titleEmoji) => `## \`\`\`${emoji ? `${emoji} ` : ''}${NAME()} × ${upper(text)}\`\`\``;
+const title = (text, emoji = brand.titleEmoji, big = false) => {
+  const inner = `\`\`\`${emoji ? `${emoji} ` : ''}${NAME()} × ${upper(text)}\`\`\``;
+  return big ? `# **${inner}**` : `## ${inner}`;
+};
 const arrowRow = (label, value) => `> **${emojis.arrow} ${label}:** ${value}`;
 const line = (emoji, text) => `> ${emoji} × ${text}`;
 const footerText = () => `-# ${brand.titleEmoji}    ${NAME()} ・ ${new Date().getFullYear()}`;
@@ -223,14 +238,15 @@ function blockText(b) {
     .join('\n');
 }
 
-function panel({ title: t, emoji, blocks = [], g = null, banner = null }) {
+function panel({ title: t, emoji, big = false, blocks = [], g = null, banner = null, rows = [] }) {
   const c = new ContainerBuilder().setAccentColor(ACCENT);
-  if (t) c.addTextDisplayComponents((x) => x.setContent(title(t, emoji)));
+  if (t) c.addTextDisplayComponents((x) => x.setContent(title(t, emoji, big)));
   for (const b of blocks) {
     const text = blockText(b);
     if (text) c.addTextDisplayComponents((x) => x.setContent(text));
   }
   if (banner) addBanner(c, g, banner);
+  for (const r of rows) if (r?.length) c.addActionRowComponents((ar) => ar.setComponents(...r));
   addSeparators(c);
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((x) => x.setContent(footerText()));
@@ -243,10 +259,10 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 
 
 // ─── Banery (folder banery/ obok index.js) ─────────────────────────────
-// Pliki: witamy.png, pozegnania.png, zaproszenia.png (też .jpg/.webp/.gif).
+// Pliki: witamy.png, zaproszenia.png, konkurs.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'pozegnania', 'zaproszenia'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -292,7 +308,7 @@ function bannerReport() {
 }
 
 
-// ─── Powitanie / pożegnanie ────────────────────────────────────────────
+// ─── Powitanie ────────────────────────────────────────────
 
 function inviteInfo(g, member) {
   const entry = g.joins?.[member.id];
@@ -321,18 +337,6 @@ function welcomeView(member, g) {
         `> ${emojis.heart} × **Dzięki, że jesteś!** Zawitałeś do nas jako **\`${member.guild.memberCount}\` użytkownik!**`,
       ],
     ],
-  });
-}
-
-function leaveView(member, g) {
-  const entry = g.joins?.[member.id];
-  return panel({
-    title: 'Do zobaczenia', emoji: '🚪', g, banner: 'pozegnania',
-    blocks: [[
-      ['Użytkownik', `**${member.user.username}** opuścił(a) serwer`],
-      entry?.inviterId ? ['Zaprosił', `<@${entry.inviterId}>`] : null,
-      ['Zostało nas', code(member.guild.memberCount)],
-    ]],
   });
 }
 
@@ -405,7 +409,6 @@ function settingsView(g) {
     title: 'Ustawienia', emoji: '⚙️', g,
     blocks: [[
       ['Kanał powitań', chRef(s.welcomeChannelId)],
-      ['Kanał pożegnań', chRef(s.leaveChannelId)],
       ['Kanał zaproszeń', chRef(s.invitesChannelId)],
       ['Regulamin', s.rulesChannelId ? chRef(s.rulesChannelId) : (isUrl(s.rulesUrl) ? `[link](${s.rulesUrl})` : '`brak`')],
       ['Autorola', roleRef(s.autoroleId)],
@@ -413,6 +416,109 @@ function settingsView(g) {
       ['Banery', code(BANNER_KEYS.filter((k) => findBannerFile(k)).join(', ') || 'brak')],
     ], '-# Podgląd powitania: `/powitania test`'],
   });
+}
+
+
+// ─── Konkursy (jak w PLN Exchange) ─────────────────────────────────────
+// Po zakończeniu panel pokazuje dalej wszystko: nagrodę, liczbę zwycięzców, wymagania, organizatora i datę końca.
+
+function konkursView(k, g) {
+  const n = k.participants.length;
+  const winnersList = k.winners?.length ? k.winners.map((id) => `<@${id}>`).join(', ') : '`brak uczestników`';
+  const rows = [
+    line(emojis.gift, `**Nagroda:** ${code(k.prize)}`),
+    k.ended ? line(emojis.trophy, `**Zwycięzcy:** ${winnersList}`) : null,
+    line(emojis.crown, `**Zwycięzców:** ${code(k.liczba)}`),
+    k.ended
+      ? line(emojis.timer, `**Zakończony:** ${ts(k.endedAt ?? k.endsAt, 'R')} (${ts(k.endedAt ?? k.endsAt, 'f')})`)
+      : line(emojis.timer, `**Koniec:** ${ts(k.endsAt, 'R')} (${ts(k.endsAt, 'f')})`),
+    line(emojis.people, `**Uczestnicy:** ${code(n)}`),
+    k.wymagania ? line(emojis.pin, `**Wymagania:** ${k.wymagania}`) : null,
+    k.by ? line(emojis.person, `**Organizator:** <@${k.by}>`) : null,
+  ];
+  const listBtn = new ButtonBuilder().setCustomId('konkurs:list').setLabel('Lista uczestników').setEmoji(emojis.list).setStyle(ButtonStyle.Secondary);
+  const main = k.ended
+    ? new ButtonBuilder().setCustomId('konkurs:done').setLabel('Zakończony').setEmoji(emojis.trophy).setStyle(ButtonStyle.Secondary).setDisabled(true)
+    : new ButtonBuilder().setCustomId('konkurs:join').setLabel(`Dołącz · ${n}`).setEmoji(emojis.confetti).setStyle(ButtonStyle.Secondary);
+  return panel({
+    title: k.ended ? 'Konkurs zakończony' : 'Konkurs', emoji: '🎁', big: true, g, banner: 'konkurs',
+    blocks: [rows], rows: [[main, listBtn]],
+  });
+}
+
+function konkursParticipantsView(k, g) {
+  const list = k.participants;
+  return panel({
+    title: 'Uczestnicy', emoji: '📋', g,
+    blocks: [
+      [line(emojis.gift, `**Nagroda:** ${code(k.prize)}`), line(emojis.people, `**Uczestnicy:** ${code(list.length)}`)],
+      list.length
+        ? list.slice(0, 90).map((id) => `<@${id}>`).join(', ') + (list.length > 90 ? `\n-# …i ${list.length - 90} więcej` : '')
+        : '> *Nikt jeszcze nie dołączył.*',
+    ],
+  });
+}
+
+function parseDuration(str) {
+  const units = { d: DAY_MS, h: 3_600_000, m: 60_000, s: 1000 };
+  let ms = 0;
+  for (const m of String(str).matchAll(/(\d+)\s*([dhms])/gi)) ms += Number(m[1]) * units[m[2].toLowerCase()];
+  if (!ms && /^\s*\d+\s*$/.test(String(str))) ms = Number(str) * 60_000;
+  return ms;
+}
+
+/** Losuje zwycięzców. Przy rerollu najpierw spośród tych, którzy jeszcze nie wygrali. */
+function drawWinners(pool, count, exclude = []) {
+  let candidates = pool.filter((id) => !exclude.includes(id));
+  if (candidates.length < Math.min(count, pool.length)) candidates = [...pool];
+  const out = [];
+  while (out.length < count && candidates.length) out.push(candidates.splice(Math.floor(Math.random() * candidates.length), 1)[0]);
+  return out;
+}
+
+const finishing = new Set();
+/** Kończy konkurs: losuje, zmienia panel na „zakończony” (z wymaganiami itd.), pinguje zwycięzców. */
+async function finishKonkurs(client, guildId, messageId, reroll = false) {
+  const key = `${guildId}:${messageId}`;
+  if (finishing.has(key)) return guild(guildId).konkursy[messageId] ?? null;
+  finishing.add(key);
+  try {
+    const k = guild(guildId).konkursy[messageId];
+    if (!k) return null;
+    const winners = drawWinners(k.participants, k.liczba, reroll ? (k.winners ?? []) : []);
+    const g = updateGuild(guildId, (x) => {
+      Object.assign(x.konkursy[messageId], { ended: true, winners, endedAt: reroll ? (k.endedAt ?? Date.now()) : Date.now() });
+    });
+    const kk = g.konkursy[messageId];
+    const ch = await client.channels.fetch(kk.channelId).catch(() => null);
+    const msg = ch ? await ch.messages.fetch(messageId).catch(() => null) : null;
+    await msg?.edit({ ...v2(konkursView(kk, g)), attachments: [] }).catch((e) => console.error('Konkurs (edycja panelu):', e.message));
+    if (ch && winners.length) {
+      await ch.send({
+        content: `${emojis.confetti} ${reroll ? 'Nowe losowanie! ' : ''}Gratulacje ${winners.map((id) => `<@${id}>`).join(', ')}! ${winners.length === 1 ? 'Wygrywasz' : 'Wygrywacie'} **${kk.prize}**`,
+        reply: msg ? { messageReference: messageId, failIfNotExists: false } : undefined,
+        allowedMentions: { users: winners },
+      }).catch(() => {});
+    }
+    return kk;
+  } finally {
+    finishing.delete(key);
+  }
+}
+
+function latestKonkurs(g, ended) {
+  return Object.entries(g.konkursy).filter(([, k]) => Boolean(k.ended) === ended).sort((a, b) => b[1].endsAt - a[1].endsAt)[0]?.[0] ?? null;
+}
+
+/** Co 15 s kończy konkursy, którym minął czas (też te, które minęły, gdy bot był wyłączony). */
+function startKonkursTimer(client) {
+  setInterval(() => {
+    for (const [guildId, g] of store) {
+      for (const [msgId, k] of Object.entries(g.konkursy ?? {})) {
+        if (!k.ended && k.endsAt <= Date.now()) finishKonkurs(client, guildId, msgId).catch((e) => console.error('Konkurs:', e.message));
+      }
+    }
+  }, 15_000);
 }
 
 
@@ -425,19 +531,18 @@ const replyV2 = (i, container, ephemeral = true) => i.reply(v2(container, { ephe
 command(
   new SlashCommandBuilder()
     .setName('powitania')
-    .setDescription('Powitania i pożegnania nowych osób')
+    .setDescription('Powitania nowych osób')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .setDMPermission(false)
     .addSubcommand((s) =>
       s.setName('ustaw').setDescription('Włącz powitania na kanale')
         .addChannelOption((o) => o.setName('channel').setDescription('Kanał powitań').addChannelTypes(ChannelType.GuildText).setRequired(true))
-        .addChannelOption((o) => o.setName('goodbye').setDescription('Kanał pożegnań').addChannelTypes(ChannelType.GuildText))
         .addChannelOption((o) => o.setName('rules').setDescription('Kanał #regulamin (link w powitaniu)').addChannelTypes(ChannelType.GuildText))
         .addStringOption((o) => o.setName('rules-link').setDescription('Albo link do regulaminu'))
         .addRoleOption((o) => o.setName('autorole').setDescription('Rola nadawana nowym osobom')))
     .addSubcommand((s) => s.setName('test').setDescription('Podgląd powitania'))
     .addSubcommand((s) => s.setName('pokaz').setDescription('Aktualne ustawienia'))
-    .addSubcommand((s) => s.setName('wylacz').setDescription('Wyłącz powitania i pożegnania')),
+    .addSubcommand((s) => s.setName('wylacz').setDescription('Wyłącz powitania')),
   async (i) => {
     const sub = i.options.getSubcommand();
     if (sub === 'test') {
@@ -445,15 +550,13 @@ command(
     }
     if (sub === 'pokaz') return replyV2(i, settingsView(guild(i.guildId)));
     if (sub === 'wylacz') {
-      const g = updateGuild(i.guildId, (x) => Object.assign(x.settings, { welcomeChannelId: null, leaveChannelId: null, autoroleId: null }));
+      const g = updateGuild(i.guildId, (x) => Object.assign(x.settings, { welcomeChannelId: null, autoroleId: null }));
       return replyV2(i, settingsView(g));
     }
     const rulesLink = i.options.getString('rules-link');
     if (rulesLink && !isUrl(rulesLink)) return replyV2(i, fail('Link do regulaminu musi zaczynać się od http(s)://'));
     const g = updateGuild(i.guildId, (x) => {
       x.settings.welcomeChannelId = i.options.getChannel('channel').id;
-      const gb = i.options.getChannel('goodbye');
-      if (gb) x.settings.leaveChannelId = gb.id;
       const rc = i.options.getChannel('rules');
       if (rc) x.settings.rulesChannelId = rc.id;
       if (rulesLink) x.settings.rulesUrl = rulesLink;
@@ -515,7 +618,80 @@ command(
   },
 );
 
+command(
+  new SlashCommandBuilder()
+    .setName('konkurs').setDescription('Konkursy').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addSubcommand((s) => s.setName('start').setDescription('Rozpocznij konkurs')
+      .addStringOption((o) => o.setName('prize').setDescription('Nagroda, np. 2x 10zł').setRequired(true).setMaxLength(100))
+      .addStringOption((o) => o.setName('duration').setDescription('Czas, np. 30m, 2h, 1d, 1d12h').setRequired(true))
+      .addIntegerOption((o) => o.setName('winners').setDescription('Liczba zwycięzców (domyślnie 1)').setMinValue(1).setMaxValue(20))
+      .addStringOption((o) => o.setName('requirements').setDescription('Wymagania, np. status .gg/watershop').setMaxLength(300))
+      .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('zakoncz').setDescription('Zakończ teraz').addStringOption((o) => o.setName('id').setDescription('ID wiadomości (puste = ostatni aktywny)')))
+    .addSubcommand((s) => s.setName('reroll').setDescription('Wylosuj ponownie').addStringOption((o) => o.setName('id').setDescription('ID wiadomości (puste = ostatni zakończony)')))
+    .addSubcommand((s) => s.setName('lista').setDescription('Aktywne konkursy')),
+  async (i) => {
+    const sub = i.options.getSubcommand();
+    const g = guild(i.guildId);
+    if (sub === 'start') {
+      const ms = parseDuration(i.options.getString('duration'));
+      if (!ms || ms < 60_000) return replyV2(i, fail('Podaj czas, np. `30m`, `2h`, `1d`.'));
+      const channel = i.options.getChannel('channel') ?? i.channel;
+      const k = {
+        prize: i.options.getString('prize'), liczba: i.options.getInteger('winners') ?? 1,
+        wymagania: i.options.getString('requirements'), endsAt: Date.now() + ms,
+        participants: [], winners: [], by: i.user.id, channelId: channel.id, ended: false,
+      };
+      const msg = await channel.send(v2(konkursView(k, g), { allowedMentions: { parse: [] } }));
+      updateGuild(i.guildId, (x) => { x.konkursy[msg.id] = k; });
+      return replyV2(i, ok(`Konkurs wystartował: ${msg.url}`));
+    }
+    if (sub === 'lista') {
+      const active = Object.entries(g.konkursy).filter(([, k]) => !k.ended);
+      return replyV2(i, panel({
+        title: 'Aktywne konkursy', emoji: '🎁', g,
+        blocks: [active.length
+          ? active.map(([id, k]) => `> ${emojis.gift} × \`${k.prize}\` — ${emojis.timer} koniec ${ts(k.endsAt, 'R')} • ${emojis.people} ${k.participants.length} uczestników • \`${id}\``).join('\n')
+          : '> *Brak aktywnych konkursów.*'],
+      }));
+    }
+    const reroll = sub === 'reroll';
+    const id = i.options.getString('id') ?? latestKonkurs(g, reroll);
+    if (!id || !g.konkursy[id]) return replyV2(i, fail('Nie znalazłem konkursu.'));
+    if (reroll && !g.konkursy[id].ended) return replyV2(i, fail('Ten konkurs jeszcze trwa — użyj `/konkurs zakoncz`.'));
+    if (!reroll && g.konkursy[id].ended) return replyV2(i, fail('Ten konkurs już się zakończył — nowe losowanie: `/konkurs reroll`.'));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const kk = await finishKonkurs(i.client, i.guildId, id, reroll);
+    return i.editReply(v2(konkursView(kk, guild(i.guildId)), { allowedMentions: { parse: [] } }));
+  },
+);
+
+/** Przyciski konkursu: Dołącz (drugie kliknięcie = wypisz się) i Lista uczestników. */
+async function handleKonkursButton(i, action) {
+  const g = guild(i.guildId);
+  const k = g.konkursy[i.message.id];
+  if (!k) return replyV2(i, fail('Nie znalazłem tego konkursu.'));
+  if (action === 'list') return replyV2(i, konkursParticipantsView(k, g));
+  if (action !== 'join') return;
+  if (k.ended || k.endsAt <= Date.now()) return replyV2(i, fail('Ten konkurs już się zakończył.'));
+  const joined = k.participants.includes(i.user.id);
+  const gg = updateGuild(i.guildId, (x) => {
+    const p = x.konkursy[i.message.id].participants;
+    if (joined) p.splice(p.indexOf(i.user.id), 1); else p.push(i.user.id);
+  });
+  await i.update({ ...v2(konkursView(gg.konkursy[i.message.id], gg), { allowedMentions: { parse: [] } }), attachments: [] });
+  await i.followUp(v2(ok(joined ? 'Wypisałeś się z konkursu.' : 'Dołączyłeś do konkursu — powodzenia!'), { ephemeral: true })).catch(() => {});
+}
+
 async function handleInteraction(i) {
+  if (i.isButton() && i.inGuild() && i.customId.startsWith('konkurs:')) {
+    return handleKonkursButton(i, i.customId.split(':')[1]).catch(async (err) => {
+      console.error('Konkurs (przycisk):', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
   if (!i.isChatInputCommand() || !i.inGuild()) return;
   const cmd = commands.get(i.commandName);
   if (!cmd) return;
@@ -597,8 +773,8 @@ async function onMemberAdd(member) {
 
 async function onMemberRemove(member) {
   if (member.user.bot) return;
-  const g = updateGuild(member.guild.id, (x) => applyLeave(x, member.id));
-  await sendTo(member.guild, g.settings.leaveChannelId, v2(leaveView(member, g), { allowedMentions: { parse: [] } }), 'Pożegnanie');
+  // Bez pożegnań — wyjście tylko odejmuje zaproszenie.
+  updateGuild(member.guild.id, (x) => applyLeave(x, member.id));
 }
 
 
@@ -612,6 +788,7 @@ async function onReady(c) {
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
   for (const dg of c.guilds.cache.values()) {
+    guild(dg.id); // wczytuje bazę serwera (konkursy kończą się też po restarcie)
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
   }
   const body = [...commands.values()].map((cmd) => cmd.data.toJSON());
@@ -627,6 +804,7 @@ async function onReady(c) {
   } catch (err) {
     console.error('Rejestracja komend nie powiodła się:', err.message);
   }
+  startKonkursTimer(c);
 }
 
 function start() {
@@ -689,12 +867,25 @@ function selfTest() {
   assert(inviteTotal(g.invites.Z) === 1, 'min-wiek 0 = liczy się każde konto');
   g.settings.minAccountDays = 30;
 
+  // Konkurs: zakończony panel nadal pokazuje wymagania, liczbę zwycięzców i organizatora.
+  const konkurs = { prize: '2x 10zł', liczba: 2, wymagania: 'status .gg/watershop', endsAt: now + 3_600_000, participants: ['1', '2', '3'], winners: [], by: '9', channelId: 'k', ended: false };
+  const konkursEnd = { ...konkurs, ended: true, endedAt: now, winners: drawWinners(konkurs.participants, 2) };
+  assert(konkursEnd.winners.length === 2 && new Set(konkursEnd.winners).size === 2, 'losowanie 2 różnych zwycięzców');
+  const endText = JSON.stringify(konkursView(konkursEnd, g).toJSON());
+  for (const want of ['Wymagania:** status .gg/watershop', 'Zwycięzców:** `2`', 'Organizator:** <@9>', 'Zwycięzcy:**', 'Zakończony:**', 'KONKURS ZAKOŃCZONY']) {
+    assert(endText.includes(want), `zakończony konkurs pokazuje: ${want}`);
+  }
+  const re = drawWinners(['1', '2', '3'], 1, ['1', '2']);
+  assert(re[0] === '3', 'reroll losuje najpierw spośród tych, którzy nie wygrali');
+  assert(parseDuration('1d12h') === 36 * 3_600_000 && parseDuration('30') === 1_800_000, 'parsowanie czasu');
+
   // Panele: walidacja w discord.js i limit 4000 znaków.
   const fakeGuild = { id: '1', memberCount: 123, vanityURLCode: null };
   const fakeUser = { id: 'b', username: 'tester', tag: 'tester', createdTimestamp: young, toString: () => '<@b>' };
   const member = { id: 'b', user: fakeUser, guild: fakeGuild, toString: () => '<@b>' };
   const views = [
-    welcomeView(member, g), leaveView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
+    welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
+    konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
   for (const v of views) {
