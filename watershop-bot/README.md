@@ -1,4 +1,4 @@
-# Water Shop™ Bot: powitania, zaproszenia, konkursy, Czy legit, cenniki i kalkulator
+# Water Shop™ Bot: powitania, zaproszenia, konkursy, Czy legit, cenniki, kalkulator, regulamin i weryfikacja
 
 Bot na Discorda dla **Water Shop™**, cały w **Components V2**, w stylu Water Shop™ (tytuł `🌊 ・ Water Shop™ × …`, fala przed wierszami, stopka `© 2026 Water Shop™`):
 
@@ -55,24 +55,36 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 | `/konkurs zakoncz [id]` | Zarządzanie wiadomościami | Kończy od razu (bez ID: ostatni aktywny) |
 | `/konkurs reroll [id]` | Zarządzanie wiadomościami | Losuje ponownie, najpierw spośród tych, którzy jeszcze nie wygrali |
 | `/konkurs lista` | Zarządzanie wiadomościami | Aktywne konkursy |
-| `/czylegit panel [channel]` | Zarządzanie serwerem | Wysyła panel „Czy Jesteśmy Legit”, bot dodaje reakcje TAK i NIE |
 | `/czylegit podepnij message` | Zarządzanie serwerem | Podpina istniejącą wiadomość (np. stary panel ze starego bota, z jego reakcjami). Link do wiadomości albo ID, gdy wpisujesz na tym samym kanale |
 | `/czylegit pokaz` | Zarządzanie serwerem | Ile jest reakcji TAK |
-| `/cennik dodaj nazwa stawka [stawka50] [jednostka] [channel]` | Zarządzanie serwerem | Dodaje tryb i wysyła panel cennika. Stawka = ile waluty za 1 PLN (`10500`, `16k`, `3.5`), `stawka50` = ile za 1 PLN od 50 PLN, `jednostka` np. `odłamki` |
-| `/cennik panel nazwa [channel]` | Zarządzanie serwerem | Wysyła panel cennika jeszcze raz (np. na inny kanał) |
-| `/cennik usun nazwa` | Zarządzanie serwerem | Usuwa tryb |
+| `/cennik dodaj nazwa stawka [stawka50] [jednostka] [channel]` | ownerzy | Dodaje tryb i wysyła panel cennika. Stawka = ile waluty za 1 PLN (`10500`, `16k`, `3.5`), `stawka50` = ile za 1 PLN od 50 PLN, `jednostka` np. `odłamki` |
+| `/cennik panel nazwa [channel]` | ownerzy | Wysyła panel cennika jeszcze raz (np. na inny kanał) |
+| `/cennik usun nazwa` | ownerzy | Usuwa tryb |
 | `/cennik lista` | Zarządzanie serwerem | Wszystkie cenniki |
-| `/cennik kalkulator [channel]` | Zarządzanie serwerem | Wysyła panel kalkulatora |
+| `/panel typ [channel]` | Zarządzanie serwerem | Wysyła panel: **Regulamin**, **Weryfikacja**, **Kalkulator walut**, **Czy legit** (bot dodaje reakcje), **Cenniki (wszystkie tryby)** |
+| `/ustawienia owner rola` | tylko właściciel serwera | Dodaje rolę ownera (drugi raz — zabiera). Ownerzy zmieniają cenniki |
+| `/ustawienia weryfikacja rola` | Administrator | Rola nadawana przyciskiem weryfikacji |
+| `/ustawienia pokaz` | Administrator | Wszystkie ustawienia |
 
 ## Czy legit
 
 Panel `🌊 ・ Water Shop™ × Czy Jesteśmy Legit` z reakcjami <a:watershopCHECKMARK> (TAK) i <a:watershopNIE> (NIE). Reakcja **NIE** = reakcja od razu znika i osoba dostaje **przerwę (timeout) na 3 dni** + wiadomość prywatną z czasem końca. Administracja (Zarządzanie wiadomościami / Administrator) przerwy nie dostaje. Inne reakcje na panelu bot usuwa. Bot potrzebuje uprawnienia **Moderowanie członków** (Administrator je ma), a jego rola musi być **wyżej** niż role osób, którym daje przerwę.
 
-Stary panel ze 118 reakcjami nie musi znikać: `/czylegit podepnij message:<link do wiadomości>` i bot pilnuje reakcji NIE na nim.
+Panel wysyłasz przez `/panel typ:Czy legit`. Stary panel ze 118 reakcjami nie musi znikać: `/czylegit podepnij message:<link do wiadomości>` i bot pilnuje reakcji NIE na nim.
+
+## Regulamin
+
+`/panel typ:Regulamin` — panel z listą działów (1. Ogólny, 2. Zamówień, 3. Płatności, 4. Zasady korzystania z serwera, 5. Ubezpieczenia) i menu wyboru. Wybrany dział pokazuje się tylko osobie, która go wybrała. Treść zmieniasz w `index.js` w tablicy `REGULAMIN`.
+
+## Weryfikacja
+
+`/ustawienia weryfikacja rola:@Zweryfikowany`, potem `/panel typ:Weryfikacja`. Przycisk **Zweryfikuj się** nadaje rolę (rola bota musi być wyżej niż ta rola).
 
 ## Cenniki i kalkulator walut
 
-**Cennik** (panel `🌊 ・ Water Shop™ × Cennik Anarchia Lifesteal`): tryb, ile za 1 PLN i ile za 1 PLN w zakupach od 50 PLN. Przyciski **Zmień cennik** (nazwa, stawka, jednostka) i **Stawka 50+** otwierają okienko, ale działają tylko dla administracji (Zarządzanie serwerem). Po zmianie panel na kanale odświeża się sam. Stawka wyświetla się tak, jak ją wpiszesz (`10500` albo `16k`).
+**Cennik** (panel `🌊 ・ Water Shop™ × Cennik Anarchia Lifesteal`): tryb, ile za 1 PLN, ile za 1 PLN od 50 PLN (z bonusem w %, np. **+4,8% więcej**), gotowa tabelka **Ile dostaniesz** (10 / 20 / 50 / 100 PLN, 💎 = stawka 50+) i data ostatniej aktualizacji.
+- Przyciski dla klientów: **Ile otrzymam?** i **Ile muszę dać?** — okienko z samą kwotą dla tego trybu, wynik widzi tylko klikający.
+- Przyciski dla ownerów: **Zmień cennik** (nazwa, stawka, jednostka) i **Stawka 50+**. Discord pokazuje przyciski wszystkim, ale działają tylko dla **ownerów**: właściciela serwera i ról dodanych przez `/ustawienia owner` (sam Administrator nie wystarczy). Po zmianie panel na kanale odświeża się sam; przy starcie bot odświeża wszystkie panele cenników. Stawka wyświetla się tak, jak ją wpiszesz (`10500` albo `16k`).
 
 **Kalkulator** (panel `🌊 ・ Water Shop™ × Kalkulator`): przyciski **Ile otrzymam?** i **Ile muszę dać?** otwierają okienko z listą trybów (z cenników) i polem na kwotę. Wynik widzi tylko klikający.
 - *Ile otrzymam?* — podajesz PLN, np. `20` → `210 000 (210k)`. Od 50 PLN liczy stawkę 50+; poniżej 50 PLN podpowiada, ile dostałbyś za 50 PLN.
@@ -84,7 +96,7 @@ Przykład z obecnych cenników:
 /cennik dodaj nazwa:Anarchia BoxPvP stawka:16k stawka50:17k
 /cennik dodaj nazwa:Minestar SkyPvP stawka:3.5 stawka50:4 jednostka:odłamki
 /cennik dodaj nazwa:Minestar Lifesteal stawka:4500 stawka50:5000
-/cennik kalkulator
+/panel typ:Kalkulator walut channel:#oblicz-ile-otrzymasz
 ```
 
 ## Konkursy
@@ -93,7 +105,7 @@ Jak w PLN Exchange: panel `🎁 WATERSHOP × KONKURS` z nagrodą, liczbą zwyci�
 
 ## Banery
 
-Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit), `cenniki.png` (panele cenników), `kalkulator.png` (kalkulator). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
+Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit), `cenniki.png` (panele cenników), `kalkulator.png` (kalkulator), `regulamin.png`, `weryfikacja.png`. Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
 
 ## Emoji
 

@@ -93,6 +93,7 @@ function defaultGuild() {
       welcomeChannelId: null, invitesChannelId: null,
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
+      ownerRoleIds: [], verifyRoleId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
@@ -275,10 +276,10 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 
 
 // ─── Banery (folder banery/ obok index.js) ─────────────────────────────
-// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png (też .jpg/.webp/.gif).
+// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png, regulamin.png, weryfikacja.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -428,6 +429,8 @@ function settingsView(g) {
       ['Kanał zaproszeń', chRef(s.invitesChannelId)],
       ['Regulamin', s.rulesChannelId ? chRef(s.rulesChannelId) : (isUrl(s.rulesUrl) ? `[link](${s.rulesUrl})` : '`brak`')],
       ['Autorola', roleRef(s.autoroleId)],
+      ['Rola weryfikacji', roleRef(s.verifyRoleId)],
+      ['Ownerzy (cenniki)', ['właściciel serwera', ...(s.ownerRoleIds ?? []).map((r) => `<@&${r}>`)].join(', ')],
       ['Min. wiek konta', code(daysPl(s.minAccountDays))],
       ['Czy legit', s.czyLegit?.messageId ? `<#${s.czyLegit.channelId}> \`${s.czyLegit.messageId}\`` : '`brak`'],
       ['Banery', code(BANNER_KEYS.filter((k) => findBannerFile(k)).join(', ') || 'brak')],
@@ -667,32 +670,65 @@ function payFor(c, want) {
   return options.sort((a, b) => a.pln - b.pln)[0];
 }
 
+/** Owner = właściciel serwera albo osoba z rolą ownera (`/ustawienia owner`). Tylko oni zmieniają cenniki. */
+const isOwner = (member, g) => member.guild?.ownerId === member.id
+  || (g.settings.ownerRoleIds ?? []).some((r) => member.roles?.cache?.has(r));
+
+const EXAMPLE_PLN = [10, 20, 50, 100];
+
 function cennikView(c, g) {
   const unit = c.unit ? ` ${c.unit}` : '';
+  const bonus = c.rate50 > c.rate ? Math.round((c.rate50 / c.rate - 1) * 1000) / 10 : 0;
+  const examples = EXAMPLE_PLN.map((pln) => {
+    const r = receiveFor(c, pln);
+    return `> ${r.plus50 ? '💎' : '💧'} ${code(`${pln} PLN`)} ${emojis.arrow} **${fmtShort(r.amount)}${unit}**`;
+  });
   return panel({
     title: `Cennik ${c.name}`, g, banner: 'cenniki', bannerLast: true, footerExtra: `cennik ${c.name.toLowerCase()}`,
     blocks: [
       [
         `> ${emojis.arrow} **Tryb:** ${c.name}`,
         `> ${emojis.arrow} **Za 1 PLN otrzymasz:** ${code(`${rateText(c)}${unit}`)}`,
-        `> ${emojis.arrow} **Za 1 PLN w zakupach powyżej ${PROG_50} PLN otrzymasz:** ${code(`${rate50Text(c)}${unit}`)}`,
+        `> ${emojis.arrow} **Za 1 PLN w zakupach od ${PROG_50} PLN:** ${code(`${rate50Text(c)}${unit}`)}${bonus ? ` · **+${String(bonus).replace('.', ',')}% więcej** 💎` : ''}`,
       ],
-      `> ${emojis.arrow} Cennik jest automatycznie odczytywany przez kalkulator walut.`,
+      [`**${emojis.gift} Ile dostaniesz:**`, ...examples],
+      `-# ${emojis.arrow} Dokładnie policzysz przyciskiem poniżej — wynik widzisz tylko Ty. Cennik czyta też kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
     ],
-    rows: [[
-      new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji('💵').setStyle(ButtonStyle.Secondary),
-    ]],
+    rows: [
+      [
+        new ButtonBuilder().setCustomId(`calc:quick:receive:${c.key}`).setLabel('Ile otrzymam?').setEmoji(emojis.arrow).setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`calc:quick:send:${c.key}`).setLabel('Ile muszę dać?').setEmoji(emojis.arrow).setStyle(ButtonStyle.Secondary),
+      ],
+      [
+        new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji('💵').setStyle(ButtonStyle.Secondary),
+      ],
+    ],
   });
+}
+
+/** Okienko z samą kwotą dla jednego trybu (przyciski na panelu cennika). */
+function quickCalcModal(c, kind) {
+  return new ModalBuilder().setCustomId(`calc:qform:${kind}:${c.key}`).setTitle(`${kind === 'send' ? 'Ile muszę dać?' : 'Ile otrzymam?'} — ${c.name}`.slice(0, 45)).addLabelComponents(
+    new LabelBuilder().setLabel(kind === 'send' ? 'ILE WALUTY CHCESZ OTRZYMAĆ:' : 'ILE PLN CHCESZ WYDAĆ:')
+      .setDescription(kind === 'send' ? 'Np. 200k, 1.5m, 4 (k = tysiąc, m = milion)' : 'Np. 20 albo 12,50')
+      .setTextInputComponent(new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short).setPlaceholder(kind === 'send' ? '200k' : '20').setMaxLength(20).setRequired(true)),
+  );
 }
 
 function cennikListView(g) {
   const list = Object.values(g.cenniki);
   return panel({
-    title: 'Cenniki', g,
-    blocks: [list.length
-      ? list.map((c) => `> ${emojis.arrow} **${c.name}** — 1 PLN = ${code(`${rateText(c)}${c.unit ? ` ${c.unit}` : ''}`)} · ${PROG_50}+: ${code(rate50Text(c))}${c.panel ? ` · <#${c.panel.channelId}>` : ''}`).join('\n')
-      : '> *Brak cenników — `/cennik dodaj`.*'],
+    title: 'Cenniki', g, banner: 'cenniki',
+    blocks: [
+      list.length
+        ? list.map((c) => {
+          const unit = c.unit ? ` ${c.unit}` : '';
+          return `> ${emojis.arrow} **${c.name}**${c.panel ? ` · <#${c.panel.channelId}>` : ''}\n> -# 1 PLN = ${code(`${rateText(c)}${unit}`)} · od ${PROG_50} PLN: ${code(`${rate50Text(c)}${unit}`)}`;
+        }).join('\n')
+        : '> *Brak cenników — `/cennik dodaj`.*',
+      `-# ${emojis.arrow} Policz dokładnie na kanale kalkulatora albo przyciskiem pod cennikiem trybu.`,
+    ],
   });
 }
 
@@ -785,7 +821,6 @@ async function refreshCennikPanel(dg, g, c) {
   await msg.edit({ ...v2(cennikView(c, g)), attachments: [] }).catch((e) => console.error('Cennik (odświeżenie panelu):', e.message));
 }
 
-const canManage = (member) => member.permissions.has(PermissionFlagsBits.ManageGuild);
 
 /** Przyciski i okienka kalkulatora / cenników. Zwraca true, gdy obsłużone. */
 async function handleCennikInteraction(i) {
@@ -793,6 +828,20 @@ async function handleCennikInteraction(i) {
   if (ns !== 'calc' && ns !== 'cennik') return false;
   const g = guild(i.guildId);
 
+  if (ns === 'calc' && action === 'quick' && i.isButton()) {
+    const [, , kind, ckey] = i.customId.split(':');
+    const c = g.cenniki[ckey];
+    if (!c) return void (await replyV2(i, fail('Ten cennik już nie istnieje.')));
+    return void (await i.showModal(quickCalcModal(c, kind === 'send' ? 'send' : 'receive')));
+  }
+  if (ns === 'calc' && action === 'qform' && i.isModalSubmit()) {
+    const [, , kind, ckey] = i.customId.split(':');
+    const c = g.cenniki[ckey];
+    if (!c) return void (await replyV2(i, fail('Ten cennik już nie istnieje.')));
+    const amount = parseAmount(i.fields.getTextInputValue('amount'));
+    if (!amount) return void (await replyV2(i, fail(kind === 'send' ? 'Podaj ilość, np. `200k`, `1.5m`, `4`.' : 'Podaj kwotę w PLN, np. `20`.')));
+    return void (await replyV2(i, calcResultView(g, c, kind === 'send' ? 'send' : 'receive', amount)));
+  }
   if (ns === 'calc' && i.isButton()) {
     if (!Object.keys(g.cenniki).length) return void (await replyV2(i, fail('Nie ma jeszcze żadnego cennika.')));
     return void (await i.showModal(calcModal(g, action === 'send' ? 'send' : 'receive')));
@@ -806,27 +855,152 @@ async function handleCennikInteraction(i) {
     return void (await replyV2(i, calcResultView(g, c, kind, amount)));
   }
 
-  // Cennik: Zmień cennik / Stawka 50+ — tylko zarząd (Zarządzanie serwerem).
+  // Cennik: Zmień cennik / Stawka 50+ — tylko ownerzy (właściciel serwera + role z /ustawienia owner).
   const c = g.cenniki[key];
   if (!c) return void (await replyV2(i, fail('Nie znalazłem tego cennika.')));
-  if (!canManage(i.member)) return void (await replyV2(i, fail('Cennik może zmieniać tylko administracja.')));
+  if (!isOwner(i.member, g)) return void (await replyV2(i, fail('Cennik mogą zmieniać tylko ownerzy.')));
   if (i.isButton()) return void (await i.showModal(cennikEditModal(c, action === 'plus50')));
   if (!i.isModalSubmit()) return true;
   const field = (id) => i.fields.getTextInputValue(id)?.trim() ?? '';
   if (action === 'form50') {
     const rate50 = parseAmount(field('rate50'));
     if (!rate50) return void (await replyV2(i, fail('Podaj stawkę, np. `11000` albo `17k`.')));
-    const gg = updateGuild(i.guildId, (x) => { Object.assign(x.cenniki[key], { rate50, rate50Text: field('rate50').slice(0, 20) }); });
+    const gg = updateGuild(i.guildId, (x) => { Object.assign(x.cenniki[key], { rate50, rate50Text: field('rate50').slice(0, 20), updatedAt: Date.now() }); });
     await refreshCennikPanel(i.guild, gg, gg.cenniki[key]);
     return void (await replyV2(i, ok(`Stawka ${PROG_50}+ dla **${c.name}**: 1 PLN = \`${fmtShort(rate50)}\`.`)));
   }
   const rate = parseAmount(field('rate'));
   const name = field('name').slice(0, 60);
   if (!rate || !name) return void (await replyV2(i, fail('Podaj nazwę i stawkę, np. `10500` albo `16k`.')));
-  const gg = updateGuild(i.guildId, (x) => Object.assign(x.cenniki[key], { name, rate, rateText: field('rate').slice(0, 20), unit: field('unit').slice(0, 20) || null }));
+  const gg = updateGuild(i.guildId, (x) => Object.assign(x.cenniki[key], { name, rate, rateText: field('rate').slice(0, 20), unit: field('unit').slice(0, 20) || null, updatedAt: Date.now() }));
   await refreshCennikPanel(i.guild, gg, gg.cenniki[key]);
   return void (await replyV2(i, ok(`Cennik **${name}**: 1 PLN = \`${fmtShort(rate)}\`.`)));
 }
+
+
+// ─── Regulamin (panel z listą działów) ─────────────────────────────────
+// Treść działów — zmieniasz tutaj. Każdy dział mieści się w jednej wiadomości (limit 4000 znaków).
+
+const REGULAMIN = [
+  { id: 'ogolny', emoji: '📘', title: '1. Regulamin ogólny', body: [
+    '**1.1** Dołączając na serwer akceptujesz regulamin ogólny.',
+    '**1.2** Dokonując zakupu akceptujesz regulamin zamówień oraz regulamin płatności.',
+    '**1.3** Nieznajomość regulaminu nie zwalnia użytkownika z obowiązku jego przestrzegania.',
+    '**1.4** Regulamin może ulec zmianie w każdej chwili.',
+    '**1.5** Zachowuj kulturę osobistą i szanuj innych użytkowników serwera.',
+    '**1.6** Wszelkie formy obrażania, hejtowania czy nieodpowiedniego zachowania będą karane.',
+    '**1.7** Staraj się pisać zgodnie z zasadami ortografii i gramatyki języka polskiego.',
+    '**1.8** Zakaz reklamowania swoich usług w jakikolwiek sposób.',
+  ] },
+  { id: 'zamowienia', emoji: '📦', title: '2. Regulamin zamówień', body: [
+    '**2.1** Po wysłaniu pieniędzy nie ma możliwości otrzymania zwrotu.',
+    '**2.2** Nie odpowiadamy za to, jeżeli po zakupie lub wymianie dostaniesz bana.',
+    '**2.3** Nie odpowiadamy za wysłanie kodu PSC przed przejęciem ticketu.',
+    '**2.4** Zostawienie legit checka po zakupie jest obowiązkowe.',
+    '**2.5** W przypadku braku jakiejkolwiek pisemnej komunikacji ze strony klienta przez 3 dni, sprzedający zastrzega sobie prawo do uznania zamówienia za anulowane.',
+  ] },
+  { id: 'platnosci', emoji: '💳', title: '3. Regulamin płatności', body: [
+    '**3.1** Płatności i prowizje zobaczysz na kanale prowizji.',
+    '**3.2** W przypadku płatności PayPal wymagamy opcji Rodzina i Znajomi **[F&F]**.',
+    '**3.3** W przypadku płatności kodem paysafecard wymagamy paragonu potwierdzającego zakup.',
+    '**3.4** Próby oszustwa lub płacenie kradzionymi pieniędzmi = brak produktu lub ban.',
+    '**3.5** W przypadku wysłania pieniędzy na zły numer lub adres nie zwracamy środków.',
+  ] },
+  { id: 'zasady', emoji: '📋', title: '4. Zasady korzystania z serwera', body: [
+    ['Strefa handlu', 'wszelkie rozmowy o zakupach i sprzedaży prowadzimy tylko przez system ticketów. Nie pisz o tym na czacie ogólnym.'],
+    ['Zakaz poganiania', 'szanuj czas sprzedawców. Spamowanie pytaniami „kiedy?” czy „halo?” na ticketach i w DM tylko spowalnia proces.'],
+    ['Poufność', 'treść ticketów jest prywatna. Udostępnianie rozmów osobom trzecim lub publiczne narzekanie na czas odpowiedzi jest zabronione.'],
+    ['Spam pingami', 'nieuzasadnione oznaczanie administracji jest karalne i wydłuża Twój czas oczekiwania.'],
+    ['Ryzyko w grze', 'nie odpowiadamy za sytuacje losowe: śmierć w grze, bany, utratę itemów. Nie przewidujemy za to rekompensat.'],
+    ['Czas realizacji', 'na sfinalizowanie transakcji mamy 3-5 dni roboczych. Prosimy o zachowanie spokoju.'],
+    ['Brak zwrotów', 'po przekazaniu waluty lub przedmiotów nie ma możliwości cofnięcia transakcji. Ustalenia końcowe są wiążące.'],
+    ['Kultura', 'obrażanie administracji skutkuje utratą zakupów lub pieniędzy, nawet jeśli transakcja była już opłacona.'],
+    ['Poważne podejście', 'robienie żartów z ticketów, granie na zwłokę lub wprowadzanie w błąd skutkuje permanentnym banem.'],
+    ['Działanie na szkodę', `wobec wszelkich prób szkodzenia marce ${brand.name} lub serwerowi będą wyciągane surowe konsekwencje.`],
+    ['Cierpliwość', 'natarczywe naciskanie nie przyspieszy Twojej sprawy. Może jedynie przesunąć Twoje zgłoszenie na sam koniec.'],
+    ['Przelicznik', 'zastrzegamy prawo do wydawania waluty serwerowej zamiast konkretnych przedmiotów, po doliczeniu prowizji.'],
+    ['Prowizje', 'sprzedawca nie musi informować o prowizji przed wpłatą. Brak zapytania o nią przed transakcją oznacza akceptację warunków.'],
+  ] },
+  { id: 'ubezpieczenia', emoji: '🛡️', title: '5. Ubezpieczenia', body: [
+    '**5.1** Przy zakupie posiadasz pełne ubezpieczenie do wysokości limitu realizatora przypisanego przy jego nicku.',
+    '',
+    '» Zgłoszenie w sprawie ubezpieczenia musisz utworzyć w ciągu **24 godzin**.',
+    '» Maksymalna kwota ubezpieczenia: **300 PLN**.',
+    '',
+    '⚠️ **NIE UBEZPIECZAMY TRANSAKCJI WYKONANYCH W WIADOMOŚCIACH PRYWATNYCH.**',
+    'Robisz transakcję = tworzysz ticket. Realizator musi go przejąć i dopiero wtedy możecie realizować transakcję.',
+    '',
+    'Nie ubezpieczamy kwot większych niż limit sprzedawcy. Jeżeli sprzedawca ma limit 50 zł, a kupisz lub sprzedasz mu coś za 60 zł, to w razie oszustwa nie ubezpieczamy tej transakcji.',
+  ] },
+];
+
+const regulaminLine = (x) => (Array.isArray(x) ? `> ${emojis.arrow} **${x[0]}** — ${x[1]}` : x === '' ? '' : `> ${x}`);
+
+function regulaminView(g) {
+  return panel({
+    title: 'Regulamin', g, banner: 'regulamin',
+    blocks: [
+      [
+        `> ${emojis.arrow} **Witaj na ${brand.name}!** Zanim zaczniesz zakupy — **przeczytaj regulamin**.`,
+        `> ${emojis.arrow} Dołączając na serwer i robiąc zakupy **akceptujesz** wszystkie działy poniżej.`,
+      ],
+      REGULAMIN.map((s) => `> ${s.emoji} × **${s.title}**`),
+      `-# ${emojis.arrow} Wybierz dział z listy, aby przeczytać jego treść — widzisz ją tylko Ty.`,
+    ],
+    rows: [[
+      new StringSelectMenuBuilder().setCustomId('regulamin:pick').setPlaceholder('📜 Wybierz dział regulaminu…')
+        .addOptions(REGULAMIN.map((s) => ({ label: s.title, value: s.id, emoji: s.emoji }))),
+    ]],
+  });
+}
+
+function regulaminSectionView(g, s) {
+  // Zasady (4) są dłuższe — dzielimy na dwa bloki, żeby czytało się lepiej.
+  const lines = s.body.map(regulaminLine);
+  const half = s.id === 'zasady' ? Math.ceil(lines.length / 2) : lines.length;
+  return panel({
+    title: s.title, g,
+    blocks: [lines.slice(0, half), lines.slice(half)].filter((b) => b.length),
+  });
+}
+
+
+// ─── Weryfikacja (przycisk = rola) ─────────────────────────────────────
+
+function weryfikacjaView(g) {
+  return panel({
+    title: 'Weryfikacja', g, banner: 'weryfikacja',
+    blocks: [
+      [
+        `> ${emojis.arrow} **Kliknij przycisk poniżej**, aby się zweryfikować i uzyskać dostęp do serwera.`,
+        `> ${emojis.arrow} Weryfikując się **akceptujesz regulamin** ${brand.name}.`,
+      ],
+    ],
+    rows: [[new ButtonBuilder().setCustomId('weryf:go').setLabel('Zweryfikuj się').setEmoji(emojis.tak).setStyle(ButtonStyle.Success)]],
+  });
+}
+
+async function handleWeryfikacja(i) {
+  const g = guild(i.guildId);
+  const roleId = g.settings.verifyRoleId;
+  if (!roleId) return replyV2(i, fail('Weryfikacja nie jest jeszcze ustawiona — administracja: `/ustawienia weryfikacja`.'));
+  if (i.member.roles.cache.has(roleId)) return replyV2(i, ok('Jesteś już zweryfikowany/a.'));
+  const done = await i.member.roles.add(roleId, 'Weryfikacja (przycisk)').then(() => true)
+    .catch((e) => { console.error('Weryfikacja:', e.message); return false; });
+  if (!done) return replyV2(i, fail('Nie mogę nadać roli — rola bota musi być wyżej niż rola weryfikacji.'));
+  return replyV2(i, ok(`Zweryfikowano! Masz rolę <@&${roleId}> — miłych zakupów.`));
+}
+
+
+// ─── /panel — wysyłanie paneli ─────────────────────────────────────────
+
+const PANELS = {
+  regulamin: { name: 'Regulamin', view: regulaminView },
+  weryfikacja: { name: 'Weryfikacja', view: weryfikacjaView },
+  kalkulator: { name: 'Kalkulator walut', view: kalkulatorView },
+  czylegit: { name: 'Czy legit', view: czyLegitView },
+  cenniki: { name: 'Cenniki (wszystkie tryby)', view: (g) => cennikListView(g) },
+};
 
 
 // ═══ KOMENDY SLASH ═════════════════════════════════════════════════════
@@ -978,21 +1152,12 @@ command(
   new SlashCommandBuilder()
     .setName('czylegit').setDescription('Panel „Czy jesteśmy legit”').setDMPermission(false)
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addSubcommand((s) => s.setName('panel').setDescription('Wyślij nowy panel (bot doda reakcje)')
-      .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
     .addSubcommand((s) => s.setName('podepnij').setDescription('Podepnij istniejącą wiadomość (np. stary panel z reakcjami)')
       .addStringOption((o) => o.setName('message').setDescription('Link do wiadomości albo jej ID (ID: z kanału, na którym wpisujesz)').setRequired(true)))
     .addSubcommand((s) => s.setName('pokaz').setDescription('Ile jest reakcji TAK')),
   async (i) => {
     const sub = i.options.getSubcommand();
     const g = guild(i.guildId);
-    if (sub === 'panel') {
-      const channel = i.options.getChannel('channel') ?? i.channel;
-      const msg = await channel.send(v2(czyLegitView(g)));
-      updateGuild(i.guildId, (x) => { x.settings.czyLegit = { channelId: channel.id, messageId: msg.id }; });
-      await addCzyLegitReactions(msg);
-      return replyV2(i, ok(`Panel „Czy legit” wysłany: ${msg.url}`));
-    }
     if (sub === 'podepnij') {
       const ref = parseMessageRef(i.options.getString('message'), i.channelId);
       if (!ref) return replyV2(i, fail('Podaj link do wiadomości (Kopiuj link do wiadomości) albo jej ID.'));
@@ -1005,7 +1170,7 @@ command(
     const cl = g.settings.czyLegit;
     const ch = cl?.channelId ? await i.guild.channels.fetch(cl.channelId).catch(() => null) : null;
     const msg = ch && cl.messageId ? await ch.messages.fetch(cl.messageId).catch(() => null) : null;
-    if (!msg) return replyV2(i, fail('Brak panelu — `/czylegit panel` albo `/czylegit podepnij`.'));
+    if (!msg) return replyV2(i, fail('Brak panelu — `/panel typ:Czy legit` albo `/czylegit podepnij`.'));
     return replyV2(i, ok(`Reakcje TAK: **${czyLegitCount(msg)}** — ${msg.url}`));
   },
 );
@@ -1025,18 +1190,13 @@ command(
       .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
     .addSubcommand((s) => s.setName('usun').setDescription('Usuń tryb')
       .addStringOption((o) => o.setName('nazwa').setDescription('Tryb').setRequired(true).setAutocomplete(true)))
-    .addSubcommand((s) => s.setName('lista').setDescription('Wszystkie cenniki'))
-    .addSubcommand((s) => s.setName('kalkulator').setDescription('Wyślij panel kalkulatora')
-      .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText))),
+    .addSubcommand((s) => s.setName('lista').setDescription('Wszystkie cenniki')),
   async (i) => {
     const sub = i.options.getSubcommand();
     const g = guild(i.guildId);
     const channel = i.options.getChannel('channel') ?? i.channel;
     if (sub === 'lista') return replyV2(i, cennikListView(g));
-    if (sub === 'kalkulator') {
-      const msg = await channel.send(v2(kalkulatorView(g)));
-      return replyV2(i, ok(`Kalkulator wysłany: ${msg.url}`));
-    }
+    if (!isOwner(i.member, g)) return replyV2(i, fail('Cenniki mogą dodawać i zmieniać tylko ownerzy.'));
     if (sub === 'dodaj') {
       const name = i.options.getString('nazwa').trim();
       const key = cennikKey(name);
@@ -1045,7 +1205,7 @@ command(
       const rate50 = s50 ? parseAmount(s50) : null;
       if (!rate || (s50 && !rate50)) return replyV2(i, fail('Stawka to liczba, np. `10500`, `16k`, `3.5`.'));
       if (!g.cenniki[key] && Object.keys(g.cenniki).length >= MAX_CENNIKI) return replyV2(i, fail(`Najwyżej ${MAX_CENNIKI} cenników (limit listy w kalkulatorze).`));
-      const c = { key, name, rate, rateText: i.options.getString('stawka').trim().slice(0, 20), rate50, rate50Text: rate50 ? s50.trim().slice(0, 20) : null, unit: i.options.getString('jednostka')?.trim() || null, panel: g.cenniki[key]?.panel ?? null };
+      const c = { key, name, rate, rateText: i.options.getString('stawka').trim().slice(0, 20), rate50, rate50Text: rate50 ? s50.trim().slice(0, 20) : null, unit: i.options.getString('jednostka')?.trim() || null, updatedAt: Date.now(), panel: g.cenniki[key]?.panel ?? null };
       const msg = await channel.send(v2(cennikView(c, g)));
       updateGuild(i.guildId, (x) => { x.cenniki[key] = { ...c, panel: { channelId: channel.id, messageId: msg.id } }; });
       return replyV2(i, ok(`Cennik **${name}** gotowy: ${msg.url}`));
@@ -1060,6 +1220,51 @@ command(
     const msg = await channel.send(v2(cennikView(c, g)));
     updateGuild(i.guildId, (x) => { x.cenniki[c.key].panel = { channelId: channel.id, messageId: msg.id }; });
     return replyV2(i, ok(`Panel wysłany: ${msg.url}`));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('panel').setDescription('Wyślij panel na kanał').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addStringOption((o) => o.setName('typ').setDescription('Który panel').setRequired(true)
+      .addChoices(...Object.entries(PANELS).map(([value, p]) => ({ name: p.name, value }))))
+    .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)),
+  async (i) => {
+    const typ = i.options.getString('typ');
+    const channel = i.options.getChannel('channel') ?? i.channel;
+    const g = guild(i.guildId);
+    if (typ === 'weryfikacja' && !g.settings.verifyRoleId) return replyV2(i, fail('Najpierw ustaw rolę: `/ustawienia weryfikacja rola:@Zweryfikowany`.'));
+    if (typ === 'kalkulator' && !Object.keys(g.cenniki).length) return replyV2(i, fail('Najpierw dodaj cennik: `/cennik dodaj`.'));
+    const msg = await channel.send(v2(PANELS[typ].view(g), { allowedMentions: { parse: [] } }));
+    if (typ === 'czylegit') {
+      updateGuild(i.guildId, (x) => { x.settings.czyLegit = { channelId: channel.id, messageId: msg.id }; });
+      await addCzyLegitReactions(msg);
+    }
+    return replyV2(i, ok(`Panel **${PANELS[typ].name}** wysłany: ${msg.url}`));
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('ustawienia').setDescription('Ustawienia bota').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand((s) => s.setName('owner').setDescription('Dodaj / zabierz rolę ownera (zmienia cenniki) — tylko właściciel serwera')
+      .addRoleOption((o) => o.setName('rola').setDescription('Rola (drugi raz = usuń)').setRequired(true)))
+    .addSubcommand((s) => s.setName('weryfikacja').setDescription('Rola nadawana przyciskiem weryfikacji')
+      .addRoleOption((o) => o.setName('rola').setDescription('Rola po weryfikacji').setRequired(true)))
+    .addSubcommand((s) => s.setName('pokaz').setDescription('Wszystkie ustawienia')),
+  async (i) => {
+    const sub = i.options.getSubcommand();
+    if (sub === 'pokaz') return replyV2(i, settingsView(guild(i.guildId)));
+    const role = i.options.getRole('rola');
+    if (sub === 'weryfikacja') return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.verifyRoleId = role.id; })));
+    if (i.guild.ownerId !== i.user.id) return replyV2(i, fail('Role ownera ustawia tylko właściciel serwera.'));
+    const g = updateGuild(i.guildId, (x) => {
+      const list = (x.settings.ownerRoleIds ??= []);
+      if (list.includes(role.id)) list.splice(list.indexOf(role.id), 1); else list.push(role.id);
+    });
+    return replyV2(i, settingsView(g));
   },
 );
 
@@ -1094,6 +1299,16 @@ async function handleInteraction(i) {
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
+  }
+  if (i.isButton() && i.inGuild() && i.customId === 'weryf:go') {
+    return handleWeryfikacja(i).catch((e) => console.error('Weryfikacja:', e.message));
+  }
+  if (i.isStringSelectMenu() && i.inGuild() && i.customId === 'regulamin:pick') {
+    const sec = REGULAMIN.find((x) => x.id === i.values[0]);
+    if (!sec) return;
+    await replyV2(i, regulaminSectionView(guild(i.guildId), sec)).catch((e) => console.error('Regulamin:', e.message));
+    // Lista wraca do „Wybierz dział…”, żeby dało się wybrać ten sam dział ponownie.
+    return void i.message.edit({ ...v2(regulaminView(guild(i.guildId))), attachments: [] }).catch(() => {});
   }
   if (i.isAutocomplete() && i.inGuild() && i.commandName === 'cennik') {
     const q = String(i.options.getFocused() ?? '').toLowerCase();
@@ -1196,7 +1411,8 @@ async function onReady(c) {
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
   for (const dg of c.guilds.cache.values()) {
-    guild(dg.id); // wczytuje bazę serwera (konkursy kończą się też po restarcie)
+    const gd = guild(dg.id); // wczytuje bazę serwera (konkursy kończą się też po restarcie)
+    for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
   }
   const body = [...commands.values()].map((cmd) => cmd.data.toJSON());
@@ -1316,7 +1532,7 @@ function selfTest() {
   assert(payFor({ rate: 1000, rate50: null }, 100_000).pln === 100, 'bez stawki 50+ liczy zwykłą');
   assert(fmtGame(210000, null) === '210 000 (210k)' && fmtGame(4, 'odłamki') === '4 odłamki', 'format wyniku');
   const cv = JSON.stringify(cennikView(ls, g).toJSON());
-  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal'), 'panel cennika');
+  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal') && cv.includes('calc:quick:receive:anarchia-lifesteal') && cv.includes('+4,8% więcej') && cv.includes('550k'), 'panel cennika');
   const rv = JSON.stringify(calcResultView(g, ls, 'receive', 20).toJSON());
   assert(rv.includes('210 000 (210k)') && rv.includes('550 000 (550k)'), 'wynik kalkulatora z podpowiedzią 50+');
 
@@ -1327,7 +1543,7 @@ function selfTest() {
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
+    cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
   for (const v of views) {
@@ -1336,6 +1552,13 @@ function selfTest() {
     assert(chars <= 4000, `panel w limicie 4000 znaków (${chars})`);
   }
   for (const cmd of commands.values()) cmd.data.toJSON();
+  quickCalcModal(ls, 'send').toJSON();
+  const owner = (id, roles = []) => ({ id, guild: { ownerId: 'O' }, roles: { cache: new Set(roles) } });
+  g.settings.ownerRoleIds = ['R'];
+  assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
+  const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
+  assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
+  assert(Object.keys(PANELS).length === 5, '/panel: 5 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
