@@ -540,7 +540,7 @@ function settingsView(g) {
       ...ZAKUP_RANGES.map((r) => [`Zakupy ${r.key} zł`, chRef(s.zakupKategorie?.[r.key])]),
       ['Urlopy (kanał / logi)', `${chRef(s.urlopyChannelId)} / ${chRef(s.urlopyLogChannelId)}`],
       ['Rola urlop', roleRef(s.urlopRoleId)],
-      ['Rangi bonusów', BONUS_TIERS.map((b) => `${b.name} ${roleRef(s.bonusRoles?.[b.name])}`).join(' · ')],
+      ['Rangi bonusów', BONUS_TIERS.map((b) => `${b.name} ${roleRef(s.bonusRoles?.[b.name] ?? DEFAULT_BONUS_ROLES[b.name])}`).join(' · ')],
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
       ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
@@ -1132,6 +1132,14 @@ const BONUS_TIERS = [
   { name: '5000+', min: 5000, bonus: 500 },
 ];
 const BONUS_CENNIK = 'anarchia-lifesteal';
+// Rangi poziomów na serwerze Water Shop™ (można zmienić: /ustawienia bonusy).
+const DEFAULT_BONUS_ROLES = {
+  '250+': '1568953043783913622',
+  '500+': '1568957642842312734',
+  '1000+': '1568958084175630376',
+  '2500+': '1568958285762273330',
+  '5000+': '1568958538242588772',
+};
 const clientSpent = (g, userId) => Math.round(Object.values(g.tickets ?? {}).filter((t) => t.userId === userId && t.status === 'done' && (t.type ?? 'zakup') === 'zakup').reduce((a, t) => a + (Number(t.pln) || 0), 0) * 100) / 100;
 const bonusTier = (spent) => [...BONUS_TIERS].reverse().find((b) => spent >= b.min) ?? null;
 /** Waluta z bonusem poziomu (tylko Anarchia LifeSteal): + bonus za każde zapłacone 1 zł (po prowizji). */
@@ -1144,7 +1152,7 @@ function withBonus(g, userId, c, fee, pln, r) {
 /** Ranga poziomu: z ustawień albo po nazwie, a gdy jej nie ma — bot ją tworzy („💎 Bonus 250+”). */
 async function bonusRole(dg, tier) {
   const g = guild(dg.id);
-  const saved = g.settings.bonusRoles?.[tier.name];
+  const saved = g.settings.bonusRoles?.[tier.name] ?? (dg.roles.cache.get(DEFAULT_BONUS_ROLES[tier.name]) ? DEFAULT_BONUS_ROLES[tier.name] : null);
   if (saved && dg.roles.cache.get(saved)) return dg.roles.cache.get(saved);
   const name = `💎 Bonus ${tier.name}`;
   const role = dg.roles.cache.find((r) => r.name === name)
@@ -1160,7 +1168,7 @@ async function syncBonusRole(dg, userId) {
   if (!member || !tier) return;
   const role = await bonusRole(dg, tier);
   if (role && !member.roles.cache.has(role.id)) await member.roles.add(role.id, `Wydatki ${clientSpent(g, userId)} zł`).catch((e) => console.error('Ranga bonusu:', e.message));
-  for (const [name, id] of Object.entries(guild(dg.id).settings.bonusRoles ?? {})) {
+  for (const [name, id] of Object.entries({ ...DEFAULT_BONUS_ROLES, ...(guild(dg.id).settings.bonusRoles ?? {}) })) {
     if (name !== tier.name && member.roles.cache.has(id)) await member.roles.remove(id, 'Wyższy poziom bonusu').catch(() => {});
   }
 }
