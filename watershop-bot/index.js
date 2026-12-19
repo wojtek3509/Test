@@ -1396,6 +1396,11 @@ async function openTicket(i, type) {
 }
 
 /** Tworzy kanał ticketu z kartą (też automatycznie — np. wygrana w kole fortuny / dropie). */
+/** Krótka nazwa serwera do nazwy kanału: Anarchia Lifesteal → anarchia-lf, Minestar Skypvp → minestar-sky, Anarchia Boxpvp → anarchia-box. */
+const shortTryb = (tryb) => tryb.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/gi, 'l').toLowerCase()
+  .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  .replace(/lifesteal/g, 'lf').replace(/skypvp/g, 'sky').replace(/boxpvp/g, 'box');
+
 async function createTicket(dguild, user, tt, extra) {
   const g = guild(dguild.id);
   const i = { guild: dguild, user, guildId: dguild.id };
@@ -1409,7 +1414,7 @@ async function createTicket(dguild, user, tt, extra) {
     ...[g.settings.sellerRoleId, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
   ];
   // Zakup: nazwa po serwerze (zakup-anarchia-lf), reszta po nicku (pomoc-nick) — jak na starych ticketach.
-  const suffix = tt === 'zakup' && extra.tryb ? extra.tryb.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/gi, 'l').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') : i.user.username;
+  const suffix = tt === 'zakup' && extra.tryb ? shortTryb(extra.tryb) : i.user.username;
   const name = `${TICKET_TYPES[tt].prefix}-${suffix}`.toLowerCase().slice(0, 90);
   const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: typeCategory(g, tt) ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
@@ -3580,6 +3585,7 @@ function selfTest() {
   assert(custom.includes('watershopSELLER') && custom.includes('watershopCOUNT') && custom.includes('watershopJOIN') && custom.includes('watershopYES'), 'własne emotki w LC / konkursach / komunikatach');
   Object.assign(E, EMOJI_DEFAULTS);
   quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
+  assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
   assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11') && !lcj.includes('Klient') && !lcj.includes('Kupiona waluta'), 'karta LC jak na screenie (z miniaturką)');
