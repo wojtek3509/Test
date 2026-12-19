@@ -1594,6 +1594,20 @@ async function eligibleSellers(dg, g, t) {
   const ok = all.filter((m) => withinLimit(limitOf(m, g), t.pln));
   return ok.length === all.length ? null : ok.map((m) => m.id).slice(0, 90);
 }
+/** Zmiana limitu / rangi realizatora → nieprzejęte tickety zakupu dostają nową widoczność (z opóźnieniem 3 s, raz na serię zmian). */
+const accessRefresh = new Map();
+function refreshTicketAccess(dg) {
+  clearTimeout(accessRefresh.get(dg.id));
+  accessRefresh.set(dg.id, setTimeout(async () => {
+    accessRefresh.delete(dg.id);
+    const g = guild(dg.id);
+    for (const [chId, t] of Object.entries(g.tickets ?? {})) {
+      if (t.status || t.claimedBy || (t.type ?? 'zakup') !== 'zakup') continue;
+      const ch = dg.channels.cache.get(chId);
+      if (ch) await applySellerAccess(ch, dg.id).catch((e) => console.error('Widoczność ticketu:', e.message));
+    }
+  }, 3000));
+}
 const SELLER_ALLOW = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true };
 
 /** Ustawia widoczność nieprzejętego ticketu wg limitów (po odprzejęciu i po zmianie kwoty). */
@@ -1641,7 +1655,7 @@ async function createTicket(dguild, user, tt, extra) {
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return null;
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null, sellerAccess: access };
-  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id, ...(access ?? []).slice(0, 25)], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) && !access ? [g.settings.sellerRoleId] : [] } }));
+  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [...new Set([i.user.id, ...(access ?? []).slice(0, 25)])], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) && !access ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return channel;
@@ -1748,7 +1762,7 @@ async function sellerVisibility(channel, g, t, claimerId, claimed) {
 
 // Ping: klient + realizatorzy, którzy widzą ticket (przy limitach — tylko ci z limitem ≥ kwota).
 const ticketPing = (t, g) => [`<@${t.userId}>`, ...(!CLAIMABLE.has(t.type ?? 'zakup') ? []
-  : Array.isArray(t.sellerAccess) ? t.sellerAccess.slice(0, 25).map((id) => `<@${id}>`)
+  : Array.isArray(t.sellerAccess) ? t.sellerAccess.filter((id) => id !== t.userId).slice(0, 25).map((id) => `<@${id}>`)
     : g.settings.sellerRoleId ? [`<@&${g.settings.sellerRoleId}>`] : [])].join(' ');
 
 async function editTicketCard(channel, g) {
@@ -3625,6 +3639,7 @@ command(
     const roleId = g.settings.sellerRoleId;
     const base = stripLimit(member.nickname ?? member.user.globalName ?? member.user.username);
     const notes = [];
+    refreshTicketAccess(i.guild); // nowy limit → widoczność otwartych ticketów
     if (sub === 'nadaj') {
       const amount = i.options.getInteger('kwota');
       const prev = g.limits?.[user.id];
@@ -4078,6 +4093,12 @@ function start() {
   client.on(Events.InteractionCreate, handleInteraction);
   client.on(Events.GuildMemberAdd, (m) => onMemberAdd(m).catch(console.error));
   client.on(Events.GuildMemberRemove, (m) => onMemberRemove(m).catch(console.error));
+  // Limit w nicku albo ranga realizatora zmienione ręcznie → odśwież widoczność ticketów.
+  client.on(Events.GuildMemberUpdate, (before, after) => {
+    const roleId = guild(after.guild.id).settings.sellerRoleId;
+    if (!roleId) return;
+    if (before.nickname !== after.nickname || before.roles.cache.has(roleId) !== after.roles.cache.has(roleId)) refreshTicketAccess(after.guild);
+  });
   client.on(Events.InviteCreate, (inv) => inviteCache.get(inv.guild?.id)?.set(inv.code, { uses: inv.uses ?? 0, inviterId: inv.inviter?.id ?? null }));
   client.on(Events.InviteDelete, (inv) => {
     // Nie kasujemy od razu: jednorazowy link znika w chwili wejścia, a autor jest potrzebny w findUsedInvite.
