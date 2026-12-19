@@ -134,6 +134,7 @@ function defaultGuild() {
     cenniki: startCenniki(),  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     panels: {},   // typ panelu -> { channelId, messageId, url } (gdzie wysłano /panel — do przycisków-linków)
     skup: { min: 20, procent: '40-70%', oferty: [] },
+    prowizje: {},    // metoda -> { fee, min } (zmiany z panelu administracji)
     warns: {},       // userId -> [{ id, by, reason, at }] (3/3 = utrata rang)
     upomnienia: {},  // userId -> [{ id, by, reason, at }]
     kolo: { used: {} },  // koło fortuny: userId -> wykorzystane obroty
@@ -178,6 +179,8 @@ function guild(id) {
       g.skup = { ...g.skup, ...(saved.skup ?? {}) };
       g.kolo = { used: {}, ...(saved.kolo ?? {}) };
       g.warns = saved.warns ?? {};
+      g.prowizje = saved.prowizje ?? {};
+      applyProwizje(g);
       g.upomnienia = saved.upomnienia ?? {};
       g.drop = { last: {}, ...(saved.drop ?? {}) };
     } catch (e) {
@@ -761,12 +764,6 @@ function cennikView(c, g) {
       ],
       `-# ${emojis.arrow} Cennik jest automatycznie odczytywany podczas tworzenia ticketa zakupu oraz przez kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
     ],
-    rows: [
-      [
-        new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji(em(E.EDIT)).setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji(em(E.PLUS50)).setStyle(ButtonStyle.Secondary),
-      ],
-    ],
   });
 }
 
@@ -877,6 +874,7 @@ function cennikEditModal(c, plus50 = false) {
 
 /** Odświeża panel cennika na kanale (po zmianie stawki). */
 async function refreshCennikPanel(dg, g, c) {
+  if (dg.client) refreshPanel(dg.client, dg.id, 'admincenniki').catch(() => {});
   if (!c.panel) return;
   const ch = await dg.channels.fetch(c.panel.channelId).catch(() => null);
   const msg = ch ? await ch.messages.fetch(c.panel.messageId).catch(() => null) : null;
@@ -1073,6 +1071,13 @@ const PAYMENT_METHODS = [
   { key: 'mypsc', label: 'MYPSC', get emoji() { return E.MYPSC; }, fee: 25, min: 10 },
   { key: 'ltc', label: 'LTC', get emoji() { return E.LTC; }, fee: 0, min: 0 },
 ];
+/** Prowizje zmienione w panelu administracji nadpisują domyślne. */
+function applyProwizje(g) {
+  for (const m of PAYMENT_METHODS) {
+    const o = g.prowizje?.[m.key];
+    if (o) Object.assign(m, { fee: o.fee, min: o.min });
+  }
+}
 /** Zakup: prowizja metody od kwoty, reszta przeliczona po cenniku (od 50 PLN — stawka 50+). */
 const quoteZakup = (c, m, pln) => { const fee = feeFor(m, pln); return { fee, r: receiveFor(c, pln - fee) }; };
 const methodOf = (key) => PAYMENT_METHODS.find((m) => m.key === key) ?? null;
@@ -1960,6 +1965,90 @@ async function stripSellerRanks(dg, userId) {
   updateGuild(dg.id, (x) => { delete x.limits[userId]; });
 }
 
+// ─── CENNIKI — PANEL ADMINISTRACJI (stawki, skup, prowizje + zmiana) ──
+const fmtUnit = (v, unit) => `${v}${unit ? `${unit === '$' ? '' : ' '}${unit}` : ''}`;
+function adminCennikView(g) {
+  const skup = g.skup?.oferty ?? [];
+  const servers = Object.values(g.cenniki).map((c) => [
+    `> **${c.name}** — od 0 zł: ${code(fmtUnit(rateText(c), c.unit))} | od ${PROG_50} zł: ${code(fmtUnit(rate50Text(c), c.unit))} (za 1 zł)`,
+    ...skup.filter((o) => o.serwer.toLowerCase() === c.name.toLowerCase()).map((o) => `> ﹂ skup: ${code(o.cena)} za ${code(o.co)}`),
+  ].join('\n'));
+  return panel({
+    title: 'Cenniki', g,
+    blocks: [
+      [`## ${emojis.arrow} Cennik serwerów`, servers.length ? servers.join('\n') : '> *Brak cenników — `/cennik dodaj`.*'],
+      [`## ${emojis.arrow} Prowizje`, PAYMENT_METHODS.map((m) => `> **${m.label}** — ${code(`${m.fee}%`)}${m.min ? `, min. ${code(`${m.min} zł`)}` : ''}`).join('\n')],
+    ],
+    rows: [[
+      new ButtonBuilder().setCustomId('adm:cenniki').setLabel('Zmień cenniki').setEmoji(em(E.MONEY)).setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('adm:prowizje').setLabel('Zmień prowizje').setEmoji(em(E.AMOUNT)).setStyle(ButtonStyle.Secondary),
+    ]],
+  });
+}
+
+async function handleAdminCenniki(i) {
+  const [, action, key] = i.customId.split(':');
+  const g = guild(i.guildId);
+  if (!isOwner(i.member, g)) return replyV2(i, fail('Cenniki i prowizje mogą zmieniać tylko ownerzy.'));
+  const input = (id, label, value, placeholder, required = true) => new LabelBuilder().setLabel(label).setTextInputComponent(
+    new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setValue(String(value ?? '')).setPlaceholder(placeholder).setMaxLength(40).setRequired(required));
+  if (action === 'cenniki') {
+    if (!Object.keys(g.cenniki).length) return replyV2(i, fail('Nie ma cenników — `/cennik dodaj`.'));
+    return replyV2(i, notice(`### ${emojis.arrow} × Który cennik zmienić?`).addActionRowComponents((r) => r.setComponents(
+      new StringSelectMenuBuilder().setCustomId('adm:cpick').setPlaceholder('Wybierz serwer…')
+        .addOptions(Object.values(g.cenniki).slice(0, 25).map((c) => ({ label: c.name.slice(0, 100), value: c.key, ...(cennikEmoji(c) ? { emoji: parseEmoji(cennikEmoji(c)) } : {}) }))))));
+  }
+  if (action === 'prowizje') {
+    return replyV2(i, notice(`### ${emojis.arrow} × Którą prowizję zmienić?`).addActionRowComponents((r) => r.setComponents(
+      new StringSelectMenuBuilder().setCustomId('adm:ppick').setPlaceholder('Wybierz metodę…')
+        .addOptions(PAYMENT_METHODS.map((m) => ({ label: `${m.label} — ${m.fee}%${m.min ? `, min. ${m.min} zł` : ''}`.slice(0, 100), value: m.key, emoji: em(m.emoji) }))))));
+  }
+  if (action === 'cpick') {
+    const c = g.cenniki[i.values[0]];
+    if (!c) return replyV2(i, fail('Ten cennik już nie istnieje.'));
+    return i.showModal(new ModalBuilder().setCustomId(`adm:cform:${c.key}`).setTitle(`Cennik — ${c.name}`.slice(0, 45)).addLabelComponents(
+      input('name', 'NAZWA SERWERA:', c.name, 'Np. Anarchia Lifesteal'),
+      input('rate', 'ZA 1 ZŁ (OD 0 ZŁ):', rateText(c), 'Np. 10500 albo 16k'),
+      input('rate50', `ZA 1 ZŁ (OD ${PROG_50} ZŁ) — PUSTE = TAK SAMO:`.slice(0, 45), c.rate50 > 0 ? rate50Text(c) : '', 'Np. 11000 albo 17k', false),
+      input('unit', 'JEDNOSTKA (OPCJONALNIE):', c.unit ?? '', 'Np. $ albo odłamki — puste = bez', false),
+    ));
+  }
+  if (action === 'ppick') {
+    const m = methodOf(i.values[0]);
+    if (!m) return replyV2(i, fail('Nie ma takiej metody.'));
+    return i.showModal(new ModalBuilder().setCustomId(`adm:pform:${m.key}`).setTitle(`Prowizja — ${m.label}`.slice(0, 45)).addLabelComponents(
+      input('fee', 'PROWIZJA W %:', m.fee, 'Np. 10 (0 = bez prowizji)'),
+      input('min', 'MINIMALNA PROWIZJA W ZŁ:', m.min, 'Np. 3 (0 = bez minimum)'),
+    ));
+  }
+  const field = (id) => i.fields.getTextInputValue(id)?.trim() ?? '';
+  if (action === 'cform') {
+    const c = g.cenniki[key];
+    if (!c) return replyV2(i, fail('Ten cennik już nie istnieje.'));
+    const rate = parseAmount(field('rate'));
+    const rate50 = field('rate50') ? parseAmount(field('rate50')) : null;
+    const name = field('name').slice(0, 60);
+    if (!rate || !name || (field('rate50') && !rate50)) return replyV2(i, fail('Stawka to liczba, np. `10500`, `16k`, `3.5`.'));
+    const gg = updateGuild(i.guildId, (x) => Object.assign(x.cenniki[key], {
+      name, rate, rateText: field('rate').slice(0, 20), rate50, rate50Text: rate50 ? field('rate50').slice(0, 20) : null, unit: field('unit').slice(0, 20) || null, updatedAt: Date.now(),
+    }));
+    await refreshCennikPanel(i.guild, gg, gg.cenniki[key]);
+    return replyV2(i, ok(`Cennik **${name}** zmieniony.`));
+  }
+  if (action === 'pform') {
+    const m = methodOf(key);
+    const fee = Number(field('fee').replace(',', '.').replace('%', ''));
+    const min = Number(field('min').replace(',', '.').replace(/zł|zl/i, '').trim());
+    if (!m || !Number.isFinite(fee) || fee < 0 || fee > 100 || !Number.isFinite(min) || min < 0) return replyV2(i, fail('Podaj liczby, np. prowizja `10`, minimum `3`.'));
+    const gg = updateGuild(i.guildId, (x) => { x.prowizje[m.key] = { fee, min }; });
+    applyProwizje(gg);
+    await refreshPanel(i.client, i.guildId, 'admincenniki');
+    await refreshPanel(i.client, i.guildId, 'metody');
+    await refreshPanel(i.client, i.guildId, 'tickety');
+    return replyV2(i, ok(`Prowizja **${m.label}**: ${fee}%${min ? `, min. ${min} zł` : ''}.`));
+  }
+}
+
 /** Przycisk-link do kanału z panelem (wysłanym przez /panel). Brak panelu → brak przycisku. */
 const panelLink = (g, typ, label, emoji) => (g.panels?.[typ]?.url
   ? new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(g.panels[typ].url).setLabel(label).setEmoji(em(emoji))
@@ -2033,6 +2122,7 @@ const PANELS = {
   drop: { name: 'Drop (wylosuj nagrodę)', view: dropView },
   nagrody: { name: 'Nagrody za zaproszenia', view: nagrodyView },
   regsprzedawcow: { name: 'Regulamin sprzedawców', view: regulaminSprzedawcowView },
+  admincenniki: { name: 'Cenniki — administracja', view: adminCennikView },
 };
 
 
@@ -2244,6 +2334,7 @@ command(
       const c = { key, name, rate, rateText: i.options.getString('stawka').trim().slice(0, 20), rate50, rate50Text: rate50 ? s50.trim().slice(0, 20) : null, unit: i.options.getString('jednostka')?.trim() || null, emoji: i.options.getString('emoji')?.trim() || g.cenniki[key]?.emoji || null, updatedAt: Date.now(), panel: g.cenniki[key]?.panel ?? null };
       const msg = await channel.send(v2(cennikView(c, g)));
       updateGuild(i.guildId, (x) => { x.cenniki[key] = { ...c, panel: { channelId: channel.id, messageId: msg.id } }; });
+      refreshPanel(i.client, i.guildId, 'admincenniki').catch(() => {});
       return replyV2(i, ok(`Cennik **${name}** gotowy: ${msg.url}`));
     }
     const key = i.options.getString('nazwa');
@@ -2251,6 +2342,7 @@ command(
     if (!c) return replyV2(i, fail('Nie ma takiego trybu — `/cennik lista`.'));
     if (sub === 'usun') {
       updateGuild(i.guildId, (x) => { delete x.cenniki[c.key]; });
+      refreshPanel(i.client, i.guildId, 'admincenniki').catch(() => {});
       return replyV2(i, ok(`Usunięto cennik **${c.name}** (panel na kanale usuń ręcznie).`));
     }
     const msg = await channel.send(v2(cennikView(c, g)));
@@ -2324,6 +2416,7 @@ command(
       msg = 'Zasady skupu zapisane.';
     }
     await refreshPanel(i.client, i.guildId, 'sprzedaj');
+    refreshPanel(i.client, i.guildId, 'admincenniki').catch(() => {});
     const gg = guild(i.guildId);
     return replyV2(i, ok(`${msg}${gg.panels?.sprzedaj ? ` Panel odświeżony: ${gg.panels.sprzedaj.url}` : ' Wyślij panel: `/panel typ:Sprzedaj itemy`.'}`));
   },
@@ -2609,6 +2702,13 @@ async function handleInteraction(i) {
   if ((i.isButton() || i.isModalSubmit() || i.isStringSelectMenu() || i.isUserSelectMenu()) && i.inGuild() && i.customId.startsWith('tk:')) {
     return handleTicketInteraction(i).catch(async (err) => {
       console.error('Ticket:', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
+  if ((i.isButton() || i.isStringSelectMenu() || i.isModalSubmit()) && i.inGuild() && i.customId.startsWith('adm:')) {
+    return handleAdminCenniki(i).catch(async (err) => {
+      console.error('Cenniki (administracja):', err);
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
@@ -2906,7 +3006,7 @@ function selfTest() {
   assert(payFor({ rate: 1000, rate50: null }, 100_000).pln === 100, 'bez stawki 50+ liczy zwykłą');
   assert(fmtGame(210000, null) === '210 000 (210k)' && fmtGame(4, 'odłamki') === '4 odłamki', 'format wyniku');
   const cv = JSON.stringify(cennikView(ls, g).toJSON());
-  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal') && !cv.includes('calc:quick') && cv.includes('+4,8% więcej') && !cv.includes('Ile dostaniesz'), 'panel cennika');
+  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && !cv.includes('calc:quick') && !cv.includes('cennik:edit') && cv.includes('+4,8% więcej') && !cv.includes('Ile dostaniesz'), 'panel cennika');
   const rv = JSON.stringify(calcResultView(g, ls, 'receive', 20).toJSON());
   assert(rv.includes('210 000 (210k)') && rv.includes('550 000 (550k)'), 'wynik kalkulatora z podpowiedzią 50+');
 
@@ -2920,7 +3020,7 @@ function selfTest() {
   const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -2953,6 +3053,9 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const av = JSON.stringify(adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }).toJSON());
+  assert(av.includes('Cennik serwerów') && av.includes('**Anarchia Lifesteal** — od 0 zł: `10500` | od 50 zł: `11000` (za 1 zł)') && av.includes('skup: `6 zł` za `100 000$`') && av.includes('**KOD BLIK** — `10%`, min. `3 zł`') && av.includes('**BLIK** — `0%`') && av.includes('adm:cenniki') && av.includes('adm:prowizje'), 'panel cenników dla administracji');
+  { const kb = methodOf('kodblik'); const before = { fee: kb.fee, min: kb.min }; applyProwizje({ prowizje: { kodblik: { fee: 12, min: 4 } } }); assert(feeFor(kb, 100) === 12 && feeFor(kb, 20) === 4, 'zmiana prowizji działa w ticketach'); Object.assign(kb, before); }
   const kg = { kolo: { used: { A: 1 } }, joins: {
     j1: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 10 * DAY_MS }, j2: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 100 * DAY_MS },
     j3: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 150 * DAY_MS }, j4: { inviterId: 'A', left: true, at: 200 * DAY_MS, accountAt: 0 },
@@ -3008,7 +3111,7 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 12, '/panel: 12 typów');
+  assert(Object.keys(PANELS).length === 13, '/panel: 13 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
