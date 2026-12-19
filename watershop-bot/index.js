@@ -2651,14 +2651,14 @@ function urlopPanelView(g) {
     title: 'Urlop', g,
     blocks: [[
       `> ${E.CALENDAR} **Wybierz z listy,** co chcesz zrobić z **urlopem:**`,
-      `> ${emojis.arrow} **Sprawdź urlop** — czy możesz wziąć urlop w tym miesiącu.`,
-      `> ${emojis.arrow} **Zgłoś urlop** — ile dni (max **${URLOP_MAX_DNI}**) i powód.`,
-      `> ${emojis.arrow} **Zakończ urlop** — wracasz wcześniej, ranga realizatora wraca.`,
+      `> ${E.LIST} **Sprawdź urlop** — czy możesz wziąć urlop w tym miesiącu.`,
+      `> ${E.TIMER} **Zgłoś urlop** — ile dni (max **${URLOP_MAX_DNI}**) i powód.`,
+      `> ${E.UNLOCK} **Zakończ urlop** — wracasz wcześniej, ranga realizatora wraca.`,
     ], `-# ${E.ALERT} × Urlop **raz w miesiącu**, max **${URLOP_MAX_DNI} dni**, zgłaszany **tylko w poniedziałki**.`],
     rows: [[new StringSelectMenuBuilder().setCustomId('urlop:menu').setPlaceholder('❌ | Nie wybrałeś żadnej opcji...').addOptions(
-      { label: 'Sprawdź urlop', value: 'info', emoji: '🔎' },
-      { label: 'Zgłoś urlop', value: 'start', emoji: '🏖️' },
-      { label: 'Zakończ urlop', value: 'end', emoji: '🔓' },
+      { label: 'Sprawdź urlop', value: 'info', emoji: em(E.LIST) },
+      { label: 'Zgłoś urlop', value: 'start', emoji: em(E.TIMER) },
+      { label: 'Zakończ urlop', value: 'end', emoji: em(E.UNLOCK) },
     )]],
   });
 }
@@ -2686,9 +2686,9 @@ async function handleUrlop(i) {
     const block = urlopBlock(g, i.user.id);
     const taken = urlopThisMonth(g, i.user.id);
     return replyV2(i, panel({ title: 'Twój Urlop', g, blocks: [[
-      `> ${emojis.arrow} **Status:** ${cur && cur.to > Date.now() ? `na urlopie do ${ts(cur.to, 'f')} (${ts(cur.to, 'R')})` : code('nie jesteś na urlopie')}`,
-      `> ${emojis.arrow} **W tym miesiącu:** ${taken ? `wzięty (${dniTxt(taken.dni)}, od ${ts(taken.from, 'd')})` : code('jeszcze nie wzięty')}`,
-      `> ${emojis.arrow} **Możesz zgłosić teraz:** ${block ? `${code('nie')} — ${block}` : code('tak')}`,
+      `> ${E.CALENDAR} **Status:** ${cur && cur.to > Date.now() ? `na urlopie do ${ts(cur.to, 'f')} (${ts(cur.to, 'R')})` : code('nie jesteś na urlopie')}`,
+      `> ${E.DATE} **W tym miesiącu:** ${taken ? `wzięty (${dniTxt(taken.dni)}, od ${ts(taken.from, 'd')})` : code('jeszcze nie wzięty')}`,
+      `> ${E.TIMER} **Możesz zgłosić teraz:** ${block ? `${code('nie')} — ${block}` : code('tak')}`,
     ]] }));
   }
   if (action === 'start') {
