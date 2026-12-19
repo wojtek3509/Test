@@ -3867,7 +3867,7 @@ async function onMemberAdd(member) {
 }
 
 /** Po starcie: kto wyszedł / wrócił, gdy bot był offline — zaproszenia zgodne z tym, kto naprawdę jest na serwerze. */
-async function syncInviteMembers(dg) {
+async function syncInviteMembers(dg, quiet = false) {
   const members = await dg.members.fetch().catch((e) => { console.warn(`Zaproszenia (członkowie ${dg.name}):`, e.message); return null; });
   if (!members) return;
   let changed = 0;
@@ -3878,7 +3878,7 @@ async function syncInviteMembers(dg) {
     }
     recountInvites(x);
   });
-  console.log(`📩 ${dg.name}: zaproszenia przeliczone${changed ? ` (poprawiono ${changed} wejść/wyjść)` : ''}`);
+  if (!quiet || changed) console.log(`📩 ${dg.name}: zaproszenia przeliczone${changed ? ` (poprawiono ${changed} wejść/wyjść)` : ''}`);
 }
 
 async function onMemberRemove(member) {
@@ -3976,6 +3976,8 @@ async function onReady(c) {
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
     await syncInviteMembers(dg);
   }
+  // Co 5 min: kto wyszedł / wrócił (też gdy Discord nie wysłał zdarzenia wyjścia).
+  setInterval(() => { for (const dg of c.guilds.cache.values()) syncInviteMembers(dg, true).catch((e) => console.error('Zaproszenia (sync):', e.message)); }, 5 * 60_000);
   const body = [...commands.values()].map((cmd) => cmd.data.toJSON());
   const rest = new REST().setToken(DISCORD_TOKEN);
   try {
