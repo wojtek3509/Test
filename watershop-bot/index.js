@@ -529,6 +529,7 @@ function settingsView(g) {
       ['Kategoria ticketów (domyślna)', chRef(s.ticketCategoryId)],
       ...Object.entries(TICKET_TYPES).map(([k, tt]) => [`Kategoria ${tt.title}`, chRef(s.ticketCategories?.[k] ?? s.ticketCategoryId)]),
       ['Kategoria oczekujące (przejęte)', chRef(s.ticketCategories?.oczekujace)],
+      ...ZAKUP_RANGES.map((r) => [`Zakupy ${r.key} zł`, chRef(s.zakupKategorie?.[r.key])]),
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
       ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
@@ -1484,7 +1485,7 @@ async function zakupCategory(dguild, pln) {
   // Kategoria o tej nazwie już jest (np. zrobiona ręcznie) — bierzemy ją.
   const name = `💲× ZAKUP ${key} ×💲`;
   const norm = (x) => x.replace(/\s+/g, '');
-  let cat = dguild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && /zakup/i.test(c.name) && norm(c.name).includes(norm(key)) && !(key === '0-49' && /\d0-49/.test(norm(c.name))));
+  let cat = dguild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && norm(c.name).includes(norm(key)) && !(key === '0-49' && /\d0-49/.test(norm(c.name))));
   if (!cat) {
     const me = dguild.members.me;
     cat = await dguild.channels.create({
@@ -3012,6 +3013,12 @@ command(
       .addChannelOption((o) => o.setName('oczekujace').setDescription('Kategoria OCZEKUJĄCE — tu trafiają przejęte tickety').addChannelTypes(ChannelType.GuildCategory))
       .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)'))
       .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów ticketów (transkrypcje)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('zakupy').setDescription('Kategorie ticketów zakupu według kwoty')
+      .addChannelOption((o) => o.setName('od0').setDescription('Kategoria 0-49 zł').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('od50').setDescription('Kategoria 50-99 zł').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('od100').setDescription('Kategoria 100-199 zł').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('od200').setDescription('Kategoria 200-500 zł').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('od500').setDescription('Kategoria 500+ zł').addChannelTypes(ChannelType.GuildCategory)))
     .addSubcommand((s) => s.setName('lc').setDescription('Legit checki i dzienne LC')
       .addChannelOption((o) => o.setName('kanal').setDescription('Kanał legit checków (np. #legit-check→2891)').addChannelTypes(ChannelType.GuildText))
       .addChannelOption((o) => o.setName('dzienne').setDescription('Kanał dzienne LC').addChannelTypes(ChannelType.GuildText))
@@ -3028,6 +3035,12 @@ command(
         const logi = i.options.getChannel('logi'); if (logi) x.settings.ticketLogsChannelId = logi.id;
         x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
       })));
+    }
+    if (sub === 'zakupy') {
+      const map = { od0: '0-49', od50: '50-99', od100: '100-199', od200: '200-500', od500: '500+' };
+      const set = Object.fromEntries(Object.entries(map).map(([opt, key]) => [key, i.options.getChannel(opt)?.id]).filter(([, v]) => v));
+      if (!Object.keys(set).length) return replyV2(i, fail('Wybierz przynajmniej jedną kategorię.'));
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.zakupKategorie = { ...(x.settings.zakupKategorie ?? {}), ...set }; })));
     }
     if (sub === 'rozliczenia') {
       const kanal = i.options.getChannel('kanal'); const logi = i.options.getChannel('logi');
