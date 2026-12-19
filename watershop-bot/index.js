@@ -1606,6 +1606,12 @@ async function confirmLc(i, ticketId) {
     `> ${emojis.arrow} **Zakup** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
     `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
   ]] }))).catch(() => {});
+  // Ping klienta na kanale „Czy legit” (znika po chwili — panel zostaje czysty).
+  const legitCh = gg.settings.czyLegit?.channelId ? await i.guild.channels.fetch(gg.settings.czyLegit.channelId).catch(() => null) : null;
+  if (legitCh) {
+    const ping = await legitCh.send({ content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } }).catch((e) => { console.error('Ping czy legit:', e.message); return null; });
+    if (ping) setTimeout(() => ping.delete().catch(() => {}), 5_000);
+  }
   if (!ticketCh) return;
   await editTicketCard(ticketCh, gg);
   await ticketCh.send(v2(panel({ title: 'Zakup Zrealizowany', g: gg, blocks: [[
