@@ -3239,7 +3239,42 @@ async function handleKonkursButton(i, action) {
   await i.followUp(v2(ok(joined ? 'Wypisałeś się z konkursu.' : 'Dołączyłeś do konkursu — powodzenia!'), { ephemeral: true })).catch(() => {});
 }
 
+/**
+ * Discord daje 3 s na odpowiedź („Unknown interaction” po czasie — np. gdy hosting albo Discord zwolni).
+ * Po 2 s bez odpowiedzi bot sam robi „myśli…”, a późniejsze reply/update/defer trafiają już w tę odpowiedź.
+ */
+function autoDefer(i) {
+  if (!i.isRepliable?.() || i.isAutocomplete?.()) return;
+  const timer = setTimeout(() => {
+    if (i.replied || i.deferred || i.__modal) return;
+    i.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
+  }, 2000);
+  const done = () => clearTimeout(timer);
+  const orig = { reply: i.reply.bind(i), deferReply: i.deferReply.bind(i), deferUpdate: i.deferUpdate?.bind(i), update: i.update?.bind(i), showModal: i.showModal?.bind(i) };
+  const noEph = (o) => ({ ...o, flags: o?.flags != null ? (Number(o.flags) & ~MessageFlags.Ephemeral) : undefined });
+  const isEph = (o) => Boolean(o?.ephemeral || (Number(o?.flags ?? 0) & MessageFlags.Ephemeral));
+  i.reply = async (o) => {
+    done();
+    if (i.deferred && !i.replied) {
+      if (isEph(o)) return i.editReply(noEph(o));
+      const m = await i.followUp(o); await i.deleteReply().catch(() => {}); return m;
+    }
+    return orig.reply(o);
+  };
+  i.deferReply = async (o) => { done(); return i.deferred || i.replied ? null : orig.deferReply(o); };
+  if (orig.deferUpdate) i.deferUpdate = async (o) => { done(); return i.deferred || i.replied ? null : orig.deferUpdate(o); };
+  if (orig.update) {
+    i.update = async (o) => {
+      done();
+      if (i.deferred && !i.replied) { await i.message?.edit(noEph(o)); return i.deleteReply().catch(() => {}); }
+      return orig.update(o);
+    };
+  }
+  if (orig.showModal) i.showModal = async (m) => { done(); i.__modal = true; return orig.showModal(m); };
+}
+
 async function handleInteraction(i) {
+  autoDefer(i);
   if (i.isButton() && i.inGuild() && i.customId.startsWith('konkurs:')) {
     return handleKonkursButton(i, i.customId.split(':')[1]).catch(async (err) => {
       console.error('Konkurs (przycisk):', err);
