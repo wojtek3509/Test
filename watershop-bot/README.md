@@ -198,3 +198,18 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
 - `/unwarn osoba [numer]` — usuwa warna (bez numeru — ostatniego). Rangi nie wracają same.
 - `/upomnienie osoba powod` — upomnienie z licznikiem.
 - Karta (z avatarem) idzie na kanał zmian `/ustawienia zmiany kanal:#zmiany` i do osoby w DM. Komendy: ownerzy i osoby z „Zarządzanie serwerem”.
+
+## Panel cenników dla administracji
+- `/panel typ:Cenniki (administracja)` — lista serwerów z kursami (1 zł / od 50 zł) i prowizje metod płatności. Przyciski **Zmień cenniki** / **Zmień prowizje** (tylko ownerzy). Publiczne cenniki nie mają przycisków.
+
+## Procenty i rozliczenia
+- `/panel typ:Procenty` — ile % od zakupu oddaje sprzedawca na danym serwerze (Anarchia Lifesteal 5%, Anarchia Boxpvp 20%, Minestar Skypvp 5%, Minestar Lifesteal 10%, Rapy 25%, Tron i inne FFA 30%, Donut 30%, PykMC 20%). Przycisk ✍️ — zmiana / dodanie (0 albo puste = usuń).
+- `/ustawienia rozliczenia kanal: logi: zawieszony:@rola` — kanał listy rozliczeń, logi wpłat i rola **Zawieszony**.
+  - Rolę Zawieszony utwórz sama. Odbierz jej wgląd w kategorie ticketów i kanał z panelem ticketów, jeśli nie chcesz, żeby je widziała.
+- `/rozliczenia wyslij adres:<adres LTC>` — każdy sprzedawca (bez ownerów) dostaje w DM kwotę w zł i w **LTC** (kurs z CoinGecko/CryptoCompare).
+  - Do czasu zapłaty: rola Zawieszony, zabrana ranga realizatora i limit, nie może tworzyć ticketów.
+- Sprzedawca klika **Wysłane** i wpisuje **TXID**. Bot sprawdza transakcję na blockchainie (litecoinspace.org, zapasowo BlockCypher): czy poszła na podany adres, czy kwota się zgadza (2% luzu) i czy TXID nie był już użyty.
+  - Po potwierdzeniu: ✅ na liście, rola Zawieszony zdjęta, ranga i limit wracają.
+  - Niepotwierdzone transakcje bot sprawdza co 2 minuty.
+  - Owner może też ręcznie kliknąć **Akceptuj** w logach.
+- `/rozliczenia stan` — ile kto ma do oddania.
