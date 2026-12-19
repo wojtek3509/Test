@@ -72,7 +72,7 @@ const SERVER_EMOJI = {
   strycha: '<:strycha:1516956381104574609>',
 };
 /** Stopka regulaminu sprzedawców. */
-const EXT_EMOJI = { footer: '<:watershop:1566078913455587380>' };
+const EXT_EMOJI = { footer: '<:watershop:1566078913455587380>', ana: '<:ana:1558212129960759346>' };
 const cennikEmoji = (c) => c.emoji || SERVER_EMOJI[String(c.key).split('-')[0]] || null;
 /** Emoji do przycisku / opcji listy (własne '<:n:id>' → obiekt). */
 const em = (x) => (String(x).startsWith('<') ? parseEmoji(x) : x);
@@ -1121,6 +1121,44 @@ function applyProwizje(g) {
   }
 }
 /** Zakup: prowizja metody od kwoty, reszta przeliczona po cenniku (od 50 PLN — stawka 50+). */
+// ─── BONUSY (poziomy za wydatki) ────────────────────────────────────
+// Suma zrealizowanych zakupów klienta → poziom → dodatkowa waluta za każde 1 zł przy zakupach na Anarchia LifeSteal.
+const BONUS_TIERS = [
+  { name: '250+', min: 500, bonus: 50 },
+  { name: '500+', min: 1000, bonus: 100 },
+  { name: '1000+', min: 2000, bonus: 155 },
+  { name: '2500+', min: 3000, bonus: 300 },
+  { name: '5000+', min: 5000, bonus: 500 },
+];
+const BONUS_CENNIK = 'anarchia-lifesteal';
+const clientSpent = (g, userId) => Math.round(Object.values(g.tickets ?? {}).filter((t) => t.userId === userId && t.status === 'done' && (t.type ?? 'zakup') === 'zakup').reduce((a, t) => a + (Number(t.pln) || 0), 0) * 100) / 100;
+const bonusTier = (spent) => [...BONUS_TIERS].reverse().find((b) => spent >= b.min) ?? null;
+/** Waluta z bonusem poziomu (tylko Anarchia LifeSteal): + bonus za każde zapłacone 1 zł (po prowizji). */
+function withBonus(g, userId, c, fee, pln, r) {
+  const tier = c?.key === BONUS_CENNIK ? bonusTier(clientSpent(g, userId)) : null;
+  const extra = tier ? Math.floor((pln - fee) * tier.bonus) : 0;
+  return { waluta: r.amount + extra, bonus: extra, bonusTier: tier?.name ?? null };
+}
+
+function bonusyView(g) {
+  return panel({
+    title: 'Bonusy', g,
+    blocks: [
+      BONUS_TIERS.map((b) => [
+        `### ${E.DIAMOND} × ${b.name}`,
+        `> ${emojis.arrow} **Wymagane wydatki:** ${code(`${b.min} zł`)}`,
+        `> ${emojis.arrow} ${EXT_EMOJI.ana} **LifeSteal:** ${code(`+${b.bonus}$`)} / 1 zł`,
+      ].join('\n')).join('\n'),
+      [
+        `### ${E.QUESTION} × Jak to działa?`,
+        `> ${E.ZAKUP} Po każdym **zrealizowanym zakupie** kwota zamówienia dolicza się do Twoich **wydatków**.`,
+        `> ${E.DIAMOND} Po przekroczeniu progu **automatycznie** otrzymujesz wyższy poziom bonusu.`,
+        `> ${E.CURRENCY} Poziom daje **dodatkową walutę** za każde 1 zł przy kolejnych zakupach na **LifeSteal**.`,
+      ].join('\n'),
+    ],
+  });
+}
+
 const quoteZakup = (c, m, pln) => { const fee = feeFor(m, pln); return { fee, r: receiveFor(c, pln - fee) }; };
 const methodOf = (key) => PAYMENT_METHODS.find((m) => m.key === key) ?? null;
 const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PLN)` : ''}` : '0% prowizji');
@@ -1214,6 +1252,7 @@ function ticketCardView(t, g) {
       row('Serwer', code(t.tryb)),
       row('Metoda płatności', code(t.metoda)),
       t.fee ? row('Prowizja', code(`${fmtNum(t.fee)} PLN (${methodOf(t.metodaKey)?.fee ?? '?'}%)`)) : null,
+      t.bonus ? row(`Bonus (poziom ${t.bonusTier})`, code(`+${fmtNum(t.bonus)}${t.unit && t.unit !== '$' ? ` ${t.unit}` : '$'}`)) : null,
       row('Klient otrzyma', code(walutaOf(t))),
     ],
     sprzedaz: () => [row('Co sprzedaje?', code(t.co)), row('Serwer', code(t.tryb)), row('Czym chce otrzymać pieniądze?', code(t.metoda))],
@@ -1391,7 +1430,8 @@ async function openTicket(i, type) {
     if (inne) extra = { cennikKey: null, inne: true, tryb: inneSrv, unit: null, pln, fee: feeFor(m, pln), metoda: m.label, metodaKey: m.key, waluta: null, plus50: false };
     else {
       const { fee, r } = quoteZakup(c, m, pln);
-      extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, metodaKey: m.key, waluta: r.amount, plus50: r.plus50 };
+      const b = withBonus(g, i.user.id, c, fee, pln, r);
+      extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, metodaKey: m.key, waluta: b.waluta, bonus: b.bonus, bonusTier: b.bonusTier, plus50: r.plus50 };
     }
   } else if (tt === 'sprzedaz') {
     const m = methodOf(sel('metoda'));
@@ -2792,6 +2832,7 @@ const PANELS = {
   admincenniki: { name: 'Cenniki — administracja', view: adminCennikView },
   procenty: { name: 'Procenty (rozliczenia)', view: procentyView },
   urlop: { name: 'Zgłoś urlop', view: urlopPanelView },
+  bonus: { name: 'Bonusy', view: bonusyView },
 };
 
 
@@ -3438,7 +3479,8 @@ command(
     }
     const before = { pln: t.pln, waluta: walutaOf(t) };
     const { fee, r } = quoteZakup(c, methodOf(t.metodaKey) ?? PAYMENT_METHODS.find((x) => x.label === t.metoda), pln);
-    const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { pln, fee, waluta: r.amount, plus50: r.plus50, unit: c.unit }));
+    const b = withBonus(g, t.userId, c, fee, pln, r);
+    const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { pln, fee, waluta: b.waluta, bonus: b.bonus, bonusTier: b.bonusTier, plus50: r.plus50, unit: c.unit }));
     const nt = gg.tickets[i.channelId];
     await editTicketCard(i.channel, gg);
     if (!gg.tickets[i.channelId].claimedBy) await moveTicket(i.channel, gg, 'zakup', false); // nowa kwota → kategoria przedziału
@@ -3726,7 +3768,7 @@ async function syncEmojis(client) {
 async function mirrorExternalEmojis(client) {
   const slots = [
     [emojis, 'arrow'], [emojis, 'tak'], [emojis, 'nie'],
-    ...Object.keys(SERVER_EMOJI).map((k) => [SERVER_EMOJI, k]), [EXT_EMOJI, 'footer'],
+    ...Object.keys(SERVER_EMOJI).map((k) => [SERVER_EMOJI, k]), [EXT_EMOJI, 'footer'], [EXT_EMOJI, 'ana'],
   ];
   const existing = await client.application.emojis.fetch().catch(() => null);
   if (!existing) return;
@@ -3906,7 +3948,7 @@ function selfTest() {
   const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), zarobkiView(g, Array.from({ length: 25 }, (_, n) => ({ id: String(n + 1), obrot: n, count: n % 2, amount: n ? 10 : 0 })), 1), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), bonusyView(g), zarobkiView(g, Array.from({ length: 25 }, (_, n) => ({ id: String(n + 1), obrot: n, count: n % 2, amount: n ? 10 : 0 })), 1), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -3929,6 +3971,10 @@ function selfTest() {
   assert(zakupRange(10) === '0-49' && zakupRange(49) === '0-49' && zakupRange(50) === '50-99' && zakupRange(150) === '100-199' && zakupRange(200) === '200-500' && zakupRange(500) === '200-500' && zakupRange(501) === '500+', 'przedziały kategorii zakupów');
   { const ug = { urlopy: {}, urlopyHist: { u: [{ from: Date.UTC(2026, 11, 7, 10), dni: 3 }] } };
     assert(isWarsawMonday(Date.UTC(2026, 11, 21, 10)) && !isWarsawMonday(Date.UTC(2026, 11, 22, 10)) && urlopBlock(ug, 'u', Date.UTC(2026, 11, 21, 10))?.includes('W tym miesiącu') && urlopBlock(ug, 'u', Date.UTC(2027, 0, 4, 10)) === null && urlopBlock(ug, 'x', Date.UTC(2026, 11, 22, 10))?.includes('poniedziałki'), 'urlop: raz w miesiącu, tylko poniedziałek'); }
+  { const bg = { tickets: { a: { userId: 'k', status: 'done', pln: 600 }, b: { userId: 'k', status: 'done', pln: 500 }, c: { userId: 'k', status: 'failed', pln: 999 } } };
+    const ls = startCenniki()['anarchia-lifesteal'];
+    const w = withBonus(bg, 'k', ls, 0, 10, { amount: 105000 });
+    assert(clientSpent(bg, 'k') === 1100 && bonusTier(1100).name === '500+' && bonusTier(499) === null && bonusTier(5000).name === '5000+' && w.bonus === 1000 && w.waluta === 106000 && withBonus(bg, 'k', startCenniki()['anarchia-boxpvp'], 0, 10, { amount: 90000 }).bonus === 0, 'bonusy za wydatki'); }
   assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
   assert(counterName('⭐・legit·check➔2894→2895', 2896, '→') === '⭐・legit·check➔2896' && counterName('⭐・legit·check➔2894', 2895, '→') === '⭐・legit·check➔2895' && counterName('dzienne-lc•4•5', 6, '•') === 'dzienne-lc•6', 'licznik: zachowana strzałka, naprawa sklejonych');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
@@ -4011,7 +4057,7 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 15, '/panel: 15 typów');
+  assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
