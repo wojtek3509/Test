@@ -1212,7 +1212,7 @@ function ticketCardView(t, g) {
     btn('tk:settings', E.SETTINGS),
   ]];
   return panel({
-    title: `${TICKET_TYPES[type].title} #${t.number}`, g,
+    title: TICKET_TYPES[type].title, g,
     blocks: [
       [
         `## * ${emojis.arrow} × Informacje o kliencie:`,
@@ -1489,7 +1489,7 @@ async function completeTicket(i) {
     Object.assign(x.tickets[i.channelId], { awaitConfirm: Date.now(), lcNumber: number, lcChannelId: lcCh.id, lcMessageId: msg.id });
   });
   await i.channel.send(v2(panel({ title: 'Potwierdź Zakup', g, blocks: [[
-    `> ${emojis.arrow} <@${t.userId}>, zakup **#${t.number}** zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
+    `> ${emojis.arrow} <@${t.userId}>, zakup zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
     `> ${emojis.arrow} Kliknij **Potwierdź zakup** — tutaj albo pod legit checkiem **#${number}** na ${lcCh}. Wtedy ticket się zamknie.`,
   ]], rows: [lcButtonRow(i.channelId).components] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
   return i.editReply(v2(ok(`Legit check **#${number}** wysłany — czeka na **potwierdzenie klienta**, potem ticket się zamknie.`)));
@@ -1524,7 +1524,7 @@ async function confirmLc(i, ticketId) {
   const ticketCh = await i.guild.channels.fetch(ticketId).catch(() => null);
   const client = i.user;
   await client.send(v2(panel({ title: 'Dziękujemy Za Zakup', g: gg, blocks: [[
-    `> ${emojis.arrow} **Zakup #${t.number}** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
+    `> ${emojis.arrow} **Zakup** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
     `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
   ]] }))).catch(() => {});
   if (!ticketCh) return;
@@ -1816,7 +1816,7 @@ async function handleTicketInteraction(i) {
 function closeFlow(i, t, type, canClose, g) {
   if (!canClose) return replyV2(i, fail('Zamknąć może tylko ten, kto przejął ticket, albo owner.'));
   if (type !== 'zakup') return i.showModal(failModal(true));
-  return replyV2(i, panel({ title: 'Zamknij Ticket', g, blocks: [`> ${emojis.arrow} **Jak zakończył się zakup #${t.number}?**`], rows: [[
+  return replyV2(i, panel({ title: 'Zamknij Ticket', g, blocks: [`> ${emojis.arrow} **Jak zakończył się zakup?**`], rows: [[
     new ButtonBuilder().setCustomId('tk:done').setLabel('Zrealizowane').setEmoji(emojis.tak).setStyle(ButtonStyle.Success),
     new ButtonBuilder().setCustomId('tk:fail').setLabel('Niezrealizowane').setEmoji(emojis.nie).setStyle(ButtonStyle.Danger),
   ]] }));
