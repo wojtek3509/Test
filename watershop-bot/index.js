@@ -461,30 +461,13 @@ function welcomeView(member, g) {
 }
 
 // ─── Anty-multi ───────────────────────────────────────────
-const normName = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z]/g, '');
-function levenshtein(a, b) {
-  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
-  for (let j = 1; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-  return d[a.length][b.length];
-}
-const similarNames = (x, y) => {
-  const a = normName(x); const b = normName(y);
-  if (a.length < 3 || b.length < 3) return false;
-  if (a === b) return true;
-  if (Math.min(a.length, b.length) >= 4 && (a.includes(b) || b.includes(a))) return true;
-  return Math.min(a.length, b.length) >= 5 && levenshtein(a, b) <= 2;
-};
 /**
  * Czy wchodzące konto wygląda na multikonto zapraszającego? Zwraca powód albo null.
- * user/inviter: { id, username, globalName, avatar }. recentFromInviter = wejścia z jego linku w ostatnich 10 min.
+ * user/inviter: { id, avatar }. recentFromInviter = wejścia z jego linku w ostatnich 10 min.
  */
 function detectMulti(user, inviter, recentFromInviter = 0) {
   if (!inviter) return null;
   if (user.avatar && inviter.avatar && user.avatar === inviter.avatar) return 'ten sam awatar co zapraszający';
-  for (const a of [user.username, user.globalName]) for (const b of [inviter.username, inviter.globalName]) {
-    if (similarNames(a, b)) return `nick podobny do zapraszającego (${a} ≈ ${b})`;
-  }
   if (recentFromInviter + 1 >= MULTI_BURST.count) return `${recentFromInviter + 1} wejść z tego linku w ${MULTI_BURST.windowMs / 60_000} min`;
   return null;
 }
@@ -4051,7 +4034,7 @@ function selfTest() {
   applyJoin(g, 'm', { inviterId: 'Q', multi: 'test' }, old, now);
   assert(inviteTotal(g.invites.Q) === 0 && g.invites.Q.fake === 1, 'multikonto się nie liczy');
   const inv = { id: '1', username: 'kacperpvp', globalName: 'Kacper', avatar: 'abc' };
-  assert(detectMulti({ id: '2', username: 'kacperpvp2', globalName: null, avatar: null }, inv), 'multi: podobny nick');
+  assert(!detectMulti({ id: '2', username: 'kacperpvp2', globalName: 'Kacper', avatar: null }, inv), 'multi: podobny nick się liczy');
   assert(detectMulti({ id: '2', username: 'xyz', globalName: null, avatar: 'abc' }, inv), 'multi: ten sam awatar');
   assert(!detectMulti({ id: '2', username: 'zuzia_mc', globalName: 'Zuzia', avatar: 'def' }, inv), 'multi: obca osoba się liczy');
   assert(detectMulti({ id: '2', username: 'zuzia_mc', globalName: null, avatar: null }, inv, 4), 'multi: 5 wejść w 10 min');
