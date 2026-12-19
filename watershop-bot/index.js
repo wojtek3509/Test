@@ -1140,6 +1140,8 @@ const DEFAULT_BONUS_ROLES = {
   '2500+': '1568958285762273330',
   '5000+': '1568958538242588772',
 };
+// Ranga za 100 zł wydatków: sama ranga, bez bonusu.
+const ROLE_100 = { min: 100, id: '1568952974699397280' };
 const clientSpent = (g, userId) => Math.round(Object.values(g.tickets ?? {}).filter((t) => t.userId === userId && t.status === 'done' && (t.type ?? 'zakup') === 'zakup').reduce((a, t) => a + (Number(t.pln) || 0), 0) * 100) / 100;
 const bonusTier = (spent) => [...BONUS_TIERS].reverse().find((b) => spent >= b.min) ?? null;
 /** Waluta z bonusem poziomu (tylko Anarchia LifeSteal): + bonus za każde zapłacone 1 zł (po prowizji). */
@@ -1163,13 +1165,17 @@ async function bonusRole(dg, tier) {
 /** Po zakupie: ranga obecnego poziomu, niższe zdjęte. */
 async function syncBonusRole(dg, userId) {
   const g = guild(dg.id);
-  const tier = bonusTier(clientSpent(g, userId));
+  const spent = clientSpent(g, userId);
+  const tier = bonusTier(spent);
   const member = await dg.members.fetch(userId).catch(() => null);
-  if (!member || !tier) return;
-  const role = await bonusRole(dg, tier);
-  if (role && !member.roles.cache.has(role.id)) await member.roles.add(role.id, `Wydatki ${clientSpent(g, userId)} zł`).catch((e) => console.error('Ranga bonusu:', e.message));
-  for (const [name, id] of Object.entries({ ...DEFAULT_BONUS_ROLES, ...(guild(dg.id).settings.bonusRoles ?? {}) })) {
-    if (name !== tier.name && member.roles.cache.has(id)) await member.roles.remove(id, 'Wyższy poziom bonusu').catch(() => {});
+  if (!member) return;
+  let role = null;
+  if (tier) role = await bonusRole(dg, tier);
+  else if (spent >= ROLE_100.min) role = dg.roles.cache.get(ROLE_100.id) ?? null;
+  if (!role) return;
+  if (!member.roles.cache.has(role.id)) await member.roles.add(role.id, `Wydatki ${spent} zł`).catch((e) => console.error('Ranga bonusu:', e.message));
+  for (const id of [ROLE_100.id, ...Object.values({ ...DEFAULT_BONUS_ROLES, ...(g.settings.bonusRoles ?? {}) })]) {
+    if (id !== role.id && member.roles.cache.has(id)) await member.roles.remove(id, 'Wyższy poziom').catch(() => {});
   }
 }
 
