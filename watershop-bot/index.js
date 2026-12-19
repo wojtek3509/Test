@@ -2364,7 +2364,7 @@ async function zarobkiRows(dg) {
   if (g.settings.sellerRoleId) for (const m of members.values()) if (m.roles.cache.has(g.settings.sellerRoleId)) ids.add(m.id);
   for (const id of Object.keys(g.urlopy ?? {})) ids.add(id);
   return [...ids].filter((id) => { const m = members.get(id); return !(m && isOwner(m, g)) && !m?.user?.bot; })
-    .map((id) => { const u = unsettledOf(g, id); return { id, obrot: u.obrot, count: u.count, amount: u.count > 0 ? Math.max(u.amount, MIN_ROZLICZENIE) : 0 }; })
+    .map((id) => { const u = unsettledOf(g, id); return { id, obrot: u.obrot, count: u.count, amount: Math.max(u.amount, MIN_ROZLICZENIE) }; })
     .sort((a, b) => b.amount - a.amount || b.obrot - a.obrot || b.count - a.count);
 }
 const ZAROBKI_PER_PAGE = 20;
@@ -3083,16 +3083,16 @@ command(
       const m = await i.guild.members.fetch(id).catch(() => null);
       if (m && isOwner(m, g)) ownerIds.add(id);
     }
-    const sellers = [...new Set(Object.values(g.tickets).filter((t) => t.status === 'done' && t.sellerId && !t.rozlId && !ownerIds.has(t.sellerId)).map((t) => t.sellerId))]
-      .map((id) => [id, unsettledOf(g, id)]).filter(([, u]) => u.count > 0).map(([id, u]) => [id, { ...u, procentAmount: u.amount, amount: Math.max(u.amount, MIN_ROZLICZENIE) }]).sort((a, b) => b[1].amount - a[1].amount);
+    if (i.options.getSubcommand() !== 'stan' && !i.deferred) await i.deferReply({ flags: V2_EPHEMERAL });
+    // Każdy realizator płaci min. 10 zł — także ten, kto nic nie zrobił.
+    const sellers = (await zarobkiRows(i.guild)).map((r) => { const u = unsettledOf(g, r.id); return [r.id, { ...u, procentAmount: u.amount, amount: r.amount }]; });
     if (i.options.getSubcommand() === 'stan') {
-      await i.deferReply({ flags: V2_EPHEMERAL });
+      await i.deferReply({ flags: V2_EPHEMERAL }).catch(() => {});
       return i.editReply(v2(zarobkiView(g, await zarobkiRows(i.guild), 0)));
     }
-    if (!sellers.length) return replyV2(i, fail('Nikt nie ma nic do rozliczenia — brak nowych zrealizowanych zakupów z procentem.'));
+    if (!sellers.length) return i.editReply(v2(fail('Brak realizatorów do rozliczenia — ustaw rangę realizatora: `/ustawienia tickety realizator:`.')));
     const address = cleanLtcAddress(i.options.getString('adres'));
-    if (!LTC_ADDRESS.test(address)) return replyV2(i, fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120) || 'pusty')} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`));
-    await i.deferReply({ flags: V2_EPHEMERAL });
+    if (!LTC_ADDRESS.test(address)) return i.editReply(v2(fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120) || 'pusty')} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`));
     const dane = address;
     const ltcPrice = await ltcPricePln();
     const listCh = g.settings.rozliczeniaChannelId ? await i.guild.channels.fetch(g.settings.rozliczeniaChannelId).catch(() => null) : null;
