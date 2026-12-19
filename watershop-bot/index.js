@@ -97,7 +97,8 @@ function defaultGuild() {
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
-      ticketCategoryId: null, sellerRoleId: null, lcChannelId: null, dailyLcChannelId: null,
+      ticketCategoryId: null, sellerRoleId: null,
+      ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte) lcChannelId: null, dailyLcChannelId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
@@ -444,7 +445,9 @@ function settingsView(g) {
       ['Rola weryfikacji', roleRef(s.verifyRoleId)],
       ['Ownerzy (cenniki)', ['właściciel serwera', ...(s.ownerRoleIds ?? []).map((r) => `<@&${r}>`)].join(', ')],
       ['Min. wiek konta', code(daysPl(s.minAccountDays))],
-      ['Kategoria ticketów', chRef(s.ticketCategoryId)],
+      ['Kategoria ticketów (domyślna)', chRef(s.ticketCategoryId)],
+      ...Object.entries(TICKET_TYPES).map(([k, tt]) => [`Kategoria ${tt.title}`, chRef(s.ticketCategories?.[k] ?? s.ticketCategoryId)]),
+      ['Kategoria oczekujące (przejęte)', chRef(s.ticketCategories?.oczekujace)],
       ['Realizatorzy', roleRef(s.sellerRoleId)],
       ['Kanał legit checków', `${chRef(s.lcChannelId)} · ostatni #${g.counters?.lc ?? 0}`],
       ['Kanał dzienne LC', chRef(s.dailyLcChannelId)],
@@ -1034,10 +1037,10 @@ const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PL
 const feeFor = (m, pln) => (m?.fee ? Math.min(pln, Math.max(Math.round(pln * m.fee) / 100, m.min)) : 0);
 
 const TICKET_TYPES = {
-  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', emoji: '💸', prefix: '🛒〢zakup', title: 'Zakup' },
-  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', emoji: '💵', prefix: '💵〢sprzedaz', title: 'Sprzedaż' },
-  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', emoji: '🎁', prefix: '🎁〢nagroda', title: 'Odbiór Nagrody' },
-  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', emoji: '❗', prefix: '❗〢pomoc', title: 'Problem / Pytanie' },
+  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', emoji: '💸', prefix: '||🛒•zakup', title: 'Zakup' },
+  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', emoji: '💵', prefix: '||💰•sprzedaz', title: 'Sprzedaż' },
+  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', emoji: '🎁', prefix: '||🎁•nagroda', title: 'Odbiór Nagrody' },
+  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', emoji: '❗', prefix: '||🚨•pomoc', title: 'Problem / Pytanie' },
 };
 const warsawDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 const isSeller = (member, g) => isOwner(member, g) || member.permissions.has(PermissionFlagsBits.ManageGuild)
@@ -1287,8 +1290,10 @@ async function openTicket(i, type) {
     { id: me.id, allow: [...allow, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages] },
     ...[g.settings.sellerRoleId, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
   ];
-  const name = `${TICKET_TYPES[tt].prefix}-${i.user.username}`.toLowerCase().slice(0, 90);
-  const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: g.settings.ticketCategoryId ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
+  // Zakup: nazwa po serwerze (zakup-anarchia-lf), reszta po nicku (pomoc-nick) — jak na starych ticketach.
+  const suffix = tt === 'zakup' && extra.tryb ? extra.tryb.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/gi, 'l').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') : i.user.username;
+  const name = `${TICKET_TYPES[tt].prefix}-${suffix}`.toLowerCase().slice(0, 90);
+  const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: typeCategory(g, tt) ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return i.editReply(v2(fail('Nie mogę utworzyć kanału — bot potrzebuje „Zarządzanie kanałami”.')));
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
@@ -1336,6 +1341,16 @@ const pscInfoView = (g) => panel({
     ['## NIGDY NIE PISZEMY DO CIEBIE NA PV'],
   ],
 });
+
+/** Kategoria ticketu danego typu (z /ustawienia tickety), inaczej domyślna. */
+const typeCategory = (g, type) => g.settings.ticketCategories?.[type] ?? g.settings.ticketCategoryId ?? null;
+/** Przenosi kanał ticketu: przejęty → „oczekujące”, odprzejęty → kategoria swojego typu. Uprawnienia kanału zostają. */
+async function moveTicket(channel, g, type, claimed) {
+  const target = claimed ? g.settings.ticketCategories?.oczekujace : typeCategory(g, type);
+  if (!target || channel.parentId === target) return;
+  await channel.setParent(target, { lockPermissions: false, reason: claimed ? 'Ticket przejęty' : 'Ticket odprzejęty' })
+    .catch((e) => console.error('Przeniesienie ticketu (kategoria pełna? max 50 kanałów):', e.message));
+}
 
 const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
 
@@ -1429,6 +1444,7 @@ async function handleTicketInteraction(i) {
       if (t.claimedBy !== i.user.id && !boss) return replyV2(i, fail(`Ticket przejął <@${t.claimedBy}> — tylko on (albo owner) może go odprzejąć.`));
       const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = null; });
       await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
+      await moveTicket(i.channel, gg, type, false);
       return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> 🔓 <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
     }
     if (t.userId === i.user.id) return replyV2(i, fail('Nie możesz przejąć własnego ticketu.'));
@@ -1436,6 +1452,7 @@ async function handleTicketInteraction(i) {
     if (type === 'zakup' && !withinLimit(limit, t.pln)) return replyV2(i, fail(`Twój limit to **${limit} PLN** — nie przejmiesz zamówienia za **${fmtNum(t.pln)} PLN**.`));
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
     await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
+    await moveTicket(i.channel, gg, type, true);
     return i.followUp({ components: [claimView(gg, i.user.id, t.userId, i.member.displayAvatarURL({ size: 256 }), limit)], flags: V2, allowedMentions: { users: [t.userId] } });
   }
 
@@ -1752,8 +1769,13 @@ command(
       .addRoleOption((o) => o.setName('rola').setDescription('Rola (drugi raz = usuń)').setRequired(true)))
     .addSubcommand((s) => s.setName('weryfikacja').setDescription('Rola nadawana przyciskiem weryfikacji')
       .addRoleOption((o) => o.setName('rola').setDescription('Rola po weryfikacji').setRequired(true)))
-    .addSubcommand((s) => s.setName('tickety').setDescription('Tickety zakupu: kategoria i rola realizatorów')
-      .addChannelOption((o) => o.setName('kategoria').setDescription('Kategoria na tickety').addChannelTypes(ChannelType.GuildCategory))
+    .addSubcommand((s) => s.setName('tickety').setDescription('Tickety: kategorie i rola realizatorów')
+      .addChannelOption((o) => o.setName('kategoria').setDescription('Domyślna kategoria (gdy typ nie ma swojej)').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('zakup').setDescription('Kategoria ticketów ZAKUP').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('sprzedaz').setDescription('Kategoria ticketów SPRZEDAŻ').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('nagroda').setDescription('Kategoria ticketów ODBIÓR NAGRODY').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('pomoc').setDescription('Kategoria ticketów POMOC').addChannelTypes(ChannelType.GuildCategory))
+      .addChannelOption((o) => o.setName('oczekujace').setDescription('Kategoria OCZEKUJĄCE — tu trafiają przejęte tickety').addChannelTypes(ChannelType.GuildCategory))
       .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)')))
     .addSubcommand((s) => s.setName('lc').setDescription('Legit checki i dzienne LC')
       .addChannelOption((o) => o.setName('kanal').setDescription('Kanał legit checków (np. #legit-check→2891)').addChannelTypes(ChannelType.GuildText))
@@ -1765,7 +1787,11 @@ command(
     if (sub === 'pokaz') return replyV2(i, settingsView(guild(i.guildId)));
     if (sub === 'tickety') {
       const cat = i.options.getChannel('kategoria'); const role = i.options.getRole('realizator');
-      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { if (cat) x.settings.ticketCategoryId = cat.id; if (role) x.settings.sellerRoleId = role.id; })));
+      const cats = Object.fromEntries(['zakup', 'sprzedaz', 'nagroda', 'pomoc', 'oczekujace'].map((k) => [k, i.options.getChannel(k)?.id]).filter(([, v]) => v));
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => {
+        if (cat) x.settings.ticketCategoryId = cat.id; if (role) x.settings.sellerRoleId = role.id;
+        x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
+      })));
     }
     if (sub === 'lc') {
       const kanal = i.options.getChannel('kanal'); const dzienne = i.options.getChannel('dzienne'); const numer = i.options.getInteger('numer');
@@ -2215,6 +2241,8 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const cg = { settings: { ticketCategoryId: 'D', ticketCategories: { zakup: 'Z', oczekujace: 'O' } } };
+  assert(typeCategory(cg, 'zakup') === 'Z' && typeCategory(cg, 'pomoc') === 'D' && typeCategory({ settings: {} }, 'zakup') === null, 'kategorie ticketów per typ');
   const sg = { tickets: { a: { status: 'done', sellerId: '7', pln: 100 }, b: { status: 'done', sellerId: '7', pln: 132 }, c: { status: 'failed', sellerId: '7', pln: 50 }, d: { status: 'done', sellerId: '8', pln: 10 } } };
   assert(sellerStats(sg, '7').count === 2 && sellerStats(sg, '7').sum === 232, 'statystyki realizatora (tylko zrealizowane)');
   const clv = JSON.stringify(claimView(sg, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 0).toJSON());
