@@ -1570,8 +1570,25 @@ async function completeTicket(i) {
   await i.channel.send(v2(panel({ title: 'Potwierdź Zakup', g, blocks: [[
     `> ${emojis.arrow} <@${t.userId}>, zakup zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
     `> ${emojis.arrow} Kliknij **Potwierdź zakup** — tutaj albo pod legit checkiem **#${number}** na ${lcCh}. Wtedy ticket się zamknie.`,
+    `> -# ${E.TIMER} Bez potwierdzenia zakup potwierdzi się sam ${ts(Date.now() + LC_AUTO_CONFIRM, 'R')}.`,
   ]], rows: [lcButtonRow(i.channelId).components] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
   return i.editReply(v2(ok(`Legit check **#${number}** wysłany — czeka na **potwierdzenie klienta**, potem ticket się zamknie.`)));
+}
+
+const LC_AUTO_CONFIRM = 30 * 60_000; // klient nie potwierdzi w 30 min → potwierdza się samo (tak samo jak kliknięcie)
+/** Co minutę: legit checki czekające dłużej niż 30 min potwierdzają się same. */
+function startLcAutoConfirmTimer(client) {
+  setInterval(async () => {
+    for (const dg of client.guilds.cache.values()) {
+      for (const [ticketId, t] of Object.entries(guild(dg.id).tickets ?? {})) {
+        if (t.status || !t.awaitConfirm || Date.now() - t.awaitConfirm < LC_AUTO_CONFIRM) continue;
+        const user = await client.users.fetch(t.userId).catch(() => ({ id: t.userId, send: async () => null }));
+        // Udajemy kliknięcie klienta — dalej wszystko jak przy zwykłym potwierdzeniu.
+        const fake = { guildId: dg.id, guild: dg, client, user, message: null, deferUpdate: async () => {} };
+        await confirmLc(fake, ticketId).catch((e) => console.error('Auto-potwierdzenie LC:', e.message));
+      }
+    }
+  }, 60_000).unref?.();
 }
 
 /** Klient klika „Potwierdź zakup” pod legit checkiem → przycisk wyszarzony, licznik kanału, dzienne LC, DM, log, zamknięcie ticketu. */
@@ -3764,6 +3781,7 @@ async function onReady(c) {
   startKonkursTimer(c);
   startRozliczeniaTimer(c);
   startUrlopTimer(c);
+  startLcAutoConfirmTimer(c);
   startDailyLcTimer(c);
 }
 
