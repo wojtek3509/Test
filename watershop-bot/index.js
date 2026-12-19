@@ -3092,7 +3092,7 @@ command(
     }
     if (!sellers.length) return i.editReply(v2(fail('Brak realizatorów do rozliczenia — ustaw rangę realizatora: `/ustawienia tickety realizator:`.')));
     const address = cleanLtcAddress(i.options.getString('adres'));
-    if (!LTC_ADDRESS.test(address)) return i.editReply(v2(fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120) || 'pusty')} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`));
+    if (!LTC_ADDRESS.test(address)) return i.editReply(v2(fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120) || 'pusty')} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`)));
     const dane = address;
     const ltcPrice = await ltcPricePln();
     const listCh = g.settings.rozliczeniaChannelId ? await i.guild.channels.fetch(g.settings.rozliczeniaChannelId).catch(() => null) : null;
