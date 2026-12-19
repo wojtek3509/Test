@@ -1311,8 +1311,10 @@ function failModal(closeOnly = false) {
 // Liczniki w nazwach kanałów: Discord pozwala zmienić nazwę 2 razy na 10 min — zmiana idzie najpóźniej po 5 min, z najnowszą liczbą.
 const renameQueue = new Map();
 function counterName(name, n, sep) {
-  const re = sep === '→' ? /→\s*\d+$/ : /[•·]\s*\d+$/;
-  return re.test(name) ? name.replace(re, `${sep}${n}`) : `${name}${sep}${n}`;
+  // Każda strzałka (→ ➔ ➜ ➡ …) albo kropka; zostaje znak, który już jest w nazwie. Sklejone liczniki („➔2894→2895”) naprawiane.
+  const re = sep === '→' ? /(?:([→➔➜➡⇒➝➞➙➛➤➧>])\s*\d+)+$/u : /(?:([•·])\s*\d+)+$/u;
+  const m = re.exec(name);
+  return m ? `${name.slice(0, m.index)}${m[1]}${n}` : `${name}${sep}${n}`;
 }
 function bumpChannelCounter(channel, n, sep) {
   if (!channel?.setName) return;
@@ -3647,6 +3649,7 @@ function selfTest() {
   quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
   assert(zakupRange(10) === '0-49' && zakupRange(49) === '0-49' && zakupRange(50) === '50-99' && zakupRange(150) === '100-199' && zakupRange(200) === '200-500' && zakupRange(500) === '200-500' && zakupRange(501) === '500+', 'przedziały kategorii zakupów');
   assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
+  assert(counterName('⭐・legit·check➔2894→2895', 2896, '→') === '⭐・legit·check➔2896' && counterName('⭐・legit·check➔2894', 2895, '→') === '⭐・legit·check➔2895' && counterName('dzienne-lc•4•5', 6, '•') === 'dzienne-lc•6', 'licznik: zachowana strzałka, naprawa sklejonych');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
   assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11') && !lcj.includes('Klient') && !lcj.includes('Kupiona waluta'), 'karta LC jak na screenie (z miniaturką)');
