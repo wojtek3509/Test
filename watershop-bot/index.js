@@ -110,8 +110,6 @@ const ACCENT = 0x2fa8ff;
 
 // Minimalny wiek konta (w dniach), żeby zaproszenie się liczyło. Zmienisz: /zaproszenia-admin min-wiek.
 const DEFAULT_MIN_ACCOUNT_DAYS = 30;
-// Anty-multi: konta młodsze niż tyle dni są wyrzucane przy wejściu (0 = wyłączone, /zaproszenia anty-multi).
-const DEFAULT_ANTY_MULTI_DAYS = 7;
 const MULTI_BURST = { count: 5, windowMs: 10 * 60_000 }; // tyle wejść z linku jednej osoby w tym czasie = podejrzane
 const DAY_MS = 86_400_000;
 const DEFAULT_DAILY_LC_CHANNEL = '1567212865557889284'; // kanał dzienne LC Water Shop™
@@ -268,11 +266,11 @@ function undoJoin(g, memberId) {
 function applyJoin(g, memberId, found, accountCreatedAt, now = Date.now()) {
   undoJoin(g, memberId);
   const minDays = g.settings.minAccountDays ?? DEFAULT_MIN_ACCOUNT_DAYS;
-  const fake = accountAgeDays(accountCreatedAt, now) < minDays;
+  const fake = accountAgeDays(accountCreatedAt, now) < minDays || Boolean(found.multi);
   const inviterId = found.inviterId && found.inviterId !== memberId ? found.inviterId : null;
   g.joins[memberId] = {
     inviterId, vanity: Boolean(found.vanity), code: found.code ?? null,
-    fake, left: false, at: now, accountAt: accountCreatedAt,
+    fake, multi: found.multi ?? null, left: false, at: now, accountAt: accountCreatedAt,
   };
   if (inviterId) {
     const st = (g.invites[inviterId] ??= emptyInvites());
@@ -462,6 +460,35 @@ function welcomeView(member, g) {
   });
 }
 
+// ─── Anty-multi ───────────────────────────────────────────
+const normName = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z]/g, '');
+function levenshtein(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const similarNames = (x, y) => {
+  const a = normName(x); const b = normName(y);
+  if (a.length < 3 || b.length < 3) return false;
+  if (a === b) return true;
+  if (Math.min(a.length, b.length) >= 4 && (a.includes(b) || b.includes(a))) return true;
+  return Math.min(a.length, b.length) >= 5 && levenshtein(a, b) <= 2;
+};
+/**
+ * Czy wchodzące konto wygląda na multikonto zapraszającego? Zwraca powód albo null.
+ * user/inviter: { id, username, globalName, avatar }. recentFromInviter = wejścia z jego linku w ostatnich 10 min.
+ */
+function detectMulti(user, inviter, recentFromInviter = 0) {
+  if (!inviter) return null;
+  if (user.avatar && inviter.avatar && user.avatar === inviter.avatar) return 'ten sam awatar co zapraszający';
+  for (const a of [user.username, user.globalName]) for (const b of [inviter.username, inviter.globalName]) {
+    if (similarNames(a, b)) return `nick podobny do zapraszającego (${a} ≈ ${b})`;
+  }
+  if (recentFromInviter + 1 >= MULTI_BURST.count) return `${recentFromInviter + 1} wejść z tego linku w ${MULTI_BURST.windowMs / 60_000} min`;
+  return null;
+}
+
 /** Podejrzane cechy wejścia (anty-multi). */
 function multiFlags(member, g, rejoin) {
   const entry = g.joins[member.id];
@@ -469,10 +496,6 @@ function multiFlags(member, g, rejoin) {
   if (!member.user.avatar) flags.push('domyślny awatar');
   if (Math.floor(accountAgeDays(member.user.createdTimestamp)) < (g.settings.minAccountDays ?? DEFAULT_MIN_ACCOUNT_DAYS)) flags.push('młode konto');
   if (rejoin) flags.push('ponowne wejście');
-  if (entry?.inviterId) {
-    const recent = Object.values(g.joins).filter((e) => e.inviterId === entry.inviterId && entry.at - e.at < MULTI_BURST.windowMs).length;
-    if (recent >= MULTI_BURST.count) flags.push(`${recent} wejść z tego linku w ${MULTI_BURST.windowMs / 60_000} min`);
-  }
   return flags;
 }
 
@@ -496,10 +519,12 @@ function inviteJoinView(member, g, found, flags = []) {
           ? ['Zaproszenie', entry.fake ? `${emojis.no} **nie liczy się**` : `${emojis.yes} **liczy się**`]
           : null,
       ],
-      entry?.inviterId && entry.fake
-        ? `-# ${emojis.no} Konto ma mniej niż ${daysPl(minDays)} — zaproszenie się nie liczy.`
-        : null,
-      flags.length ? `> ${emojis.alert} **Możliwy multi:** ${flags.join(' · ')}` : null,
+      entry?.inviterId && entry.multi
+        ? `> ${emojis.alert} **Wykryto multikonto:** ${entry.multi} — zaproszenie się nie liczy.`
+        : entry?.inviterId && entry.fake
+          ? `-# ${emojis.no} Konto ma mniej niż ${daysPl(minDays)} — zaproszenie się nie liczy.`
+          : null,
+      flags.length ? `-# ${emojis.alert} Uwaga: ${flags.join(' · ')}` : null,
     ],
   });
 }
@@ -547,7 +572,6 @@ function settingsView(g) {
     blocks: [[
       ['Kanał powitań', chRef(s.welcomeChannelId)],
       ['Kanał zaproszeń', chRef(s.invitesChannelId)],
-      ['Anty-multi', (s.antyMultiDays ?? DEFAULT_ANTY_MULTI_DAYS) > 0 ? `kick kont < ${daysPl(s.antyMultiDays ?? DEFAULT_ANTY_MULTI_DAYS)}` : '`wyłączone`'],
       ['Regulamin', s.rulesChannelId ? chRef(s.rulesChannelId) : (isUrl(s.rulesUrl) ? `[link](${s.rulesUrl})` : '`brak`')],
       ['Autorola', roleRef(s.autoroleId)],
       ['Rola weryfikacji', roleRef(s.verifyRoleId)],
@@ -2966,8 +2990,6 @@ command(
       .addChannelOption((o) => o.setName('channel').setDescription('Kanał zaproszeń (puste = wyłącz)').addChannelTypes(ChannelType.GuildText)))
     .addSubcommand((s) => s.setName('min-wiek').setDescription('Od ilu dni konta liczy się zaproszenie (domyślnie 30)')
       .addIntegerOption((o) => o.setName('dni').setDescription('Liczba dni').setMinValue(0).setMaxValue(365).setRequired(true)))
-    .addSubcommand((s) => s.setName('anty-multi').setDescription('Wyrzucaj konta młodsze niż X dni (domyślnie 7, 0 = wyłącz)')
-      .addIntegerOption((o) => o.setName('dni').setDescription('Liczba dni').setMinValue(0).setMaxValue(365).setRequired(true)))
     .addSubcommand((s) => s.setName('bonus').setDescription('Dodaj albo odejmij bonusowe zaproszenia')
       .addUserOption((o) => o.setName('user').setDescription('Komu').setRequired(true))
       .addIntegerOption((o) => o.setName('amount').setDescription('Ile (ujemne = odejmij)').setRequired(true)))
@@ -2978,10 +3000,6 @@ command(
     if (sub === 'kanal') {
       const ch = i.options.getChannel('channel');
       return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.invitesChannelId = ch?.id ?? null; })));
-    }
-    if (sub === 'anty-multi') {
-      const dni = i.options.getInteger('dni');
-      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.antyMultiDays = dni; })));
     }
     if (sub === 'min-wiek') {
       const dni = i.options.getInteger('dni');
@@ -3778,32 +3796,18 @@ async function sendTo(dg, channelId, payload, what) {
   await ch.send(payload).catch((e) => console.error(`${what} nie wysłane:`, e.message));
 }
 
-/** Anty-multi: wyrzucenie konta młodszego niż ustawiony próg (z DM i logiem na kanale zaproszeń). */
-function antyMultiKickView(member, g, found, days) {
-  const src = found.vanity ? `link **.gg/${member.guild.vanityURLCode ?? brand.vanityFallback}**` : found.inviterId ? `zaproszenie od <@${found.inviterId}>` : '*nieznany link*';
-  return panel({
-    title: 'Anty-Multi', g,
-    blocks: [
-      line(emojis.alert, `${member} (\`${member.user.tag}\`) został **wyrzucony** — konto ma mniej niż **${daysPl(days)}**.`),
-      [['Konto założone', `${ts(member.user.createdTimestamp, 'D')} (${ts(member.user.createdTimestamp)})`], ['Wejście', src]],
-      '-# Zaproszenie się nie liczy.',
-    ],
-  });
-}
-
 async function onMemberAdd(member) {
   if (member.user.bot || isRepeatedJoin(member)) return;
   const found = await findUsedInvite(member.guild);
   const pre = guild(member.guild.id);
-  const antyDays = pre.settings.antyMultiDays ?? DEFAULT_ANTY_MULTI_DAYS;
-  if (antyDays > 0 && accountAgeDays(member.user.createdTimestamp) < antyDays) {
-    console.log(`🚫 Anty-multi: ${member.user.tag} (konto < ${antyDays} dni) — wyrzucony`);
-    await member.send(v2(panel({ title: 'Anty-Multi', g: pre, blocks: [[line(emojis.alert, `Twoje konto jest za młode, żeby wejść na **${NAME()}** (min. **${daysPl(antyDays)}**). Wróć, gdy konto będzie starsze.`)]] }))).catch(() => {});
-    await member.kick(`Anty-multi: konto młodsze niż ${antyDays} dni`).catch((e) => console.error('Anty-multi (kick):', e.message));
-    await sendTo(member.guild, pre.settings.invitesChannelId, v2(antyMultiKickView(member, pre, found, antyDays), { allowedMentions: { parse: [] } }), 'Anty-multi');
-    return;
-  }
   const rejoin = Boolean(pre.joins?.[member.id]);
+  // Anty-multi: konto podobne do zapraszającego → zaproszenie się nie liczy (bez kicka).
+  if (found.inviterId && found.inviterId !== member.id) {
+    const inviter = await member.client.users.fetch(found.inviterId).catch(() => null);
+    const recent = Object.values(pre.joins ?? {}).filter((e) => e.inviterId === found.inviterId && Date.now() - e.at < MULTI_BURST.windowMs).length;
+    found.multi = detectMulti(member.user, inviter, recent);
+    if (found.multi) console.log(`🚫 Anty-multi: ${member.user.tag} → ${found.multi}`);
+  }
   const g = updateGuild(member.guild.id, (x) => applyJoin(x, member.id, found, member.user.createdTimestamp));
   const entry = g.joins[member.id];
   console.log(`➕ ${member.user.tag}: ${found.vanity ? 'vanity' : entry.inviterId ? `zaprosił ${entry.inviterId}${entry.fake ? ' (za młode konto — nie liczy się)' : ''}` : 'nieznane zaproszenie'}`);
@@ -3999,6 +4003,13 @@ function selfTest() {
   applyJoin(g, 'e', { inviterId: 'Z' }, now - DAY_MS, now);
   assert(inviteTotal(g.invites.Z) === 1, 'min-wiek 0 = liczy się każde konto');
   g.settings.minAccountDays = 30;
+  applyJoin(g, 'm', { inviterId: 'Q', multi: 'test' }, old, now);
+  assert(inviteTotal(g.invites.Q) === 0 && g.invites.Q.fake === 1, 'multikonto się nie liczy');
+  const inv = { id: '1', username: 'kacperpvp', globalName: 'Kacper', avatar: 'abc' };
+  assert(detectMulti({ id: '2', username: 'kacperpvp2', globalName: null, avatar: null }, inv), 'multi: podobny nick');
+  assert(detectMulti({ id: '2', username: 'xyz', globalName: null, avatar: 'abc' }, inv), 'multi: ten sam awatar');
+  assert(!detectMulti({ id: '2', username: 'zuzia_mc', globalName: 'Zuzia', avatar: 'def' }, inv), 'multi: obca osoba się liczy');
+  assert(detectMulti({ id: '2', username: 'zuzia_mc', globalName: null, avatar: null }, inv, 4), 'multi: 5 wejść w 10 min');
 
   // Konkurs: zakończony panel nadal pokazuje wymagania, liczbę zwycięzców i organizatora.
   const konkurs = { prize: '2x 10zł', liczba: 2, wymagania: 'status .gg/watershop', endsAt: now + 3_600_000, participants: ['1', '2', '3'], winners: [], by: '9', channelId: 'k', ended: false };
@@ -4051,7 +4062,7 @@ function selfTest() {
   const fakeUser = { id: 'b', username: 'tester', tag: 'tester', createdTimestamp: young, toString: () => '<@b>' };
   const member = { id: 'b', user: fakeUser, guild: fakeGuild, toString: () => '<@b>' };
   const buildViews = () => [
-    welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }), inviteJoinView(member, g, { inviterId: 'X' }, ['domyślny awatar', 'młode konto']), antyMultiKickView(member, g, { inviterId: 'X' }, 7),
+    welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }), inviteJoinView(member, g, { inviterId: 'X' }, ['domyślny awatar', 'młode konto']),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
     ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), bonusyView(g), zarobkiView(g, Array.from({ length: 25 }, (_, n) => ({ id: String(n + 1), obrot: n, count: n % 2, amount: n ? 10 : 0 })), 1), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
