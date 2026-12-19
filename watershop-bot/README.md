@@ -93,6 +93,8 @@ Metody płatności i prowizje są w `index.js` w `PAYMENT_METHODS`: BLIK 0%, KOD
 
 Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nick`, `❗〢pomoc-nick`) widzą klient, realizatorzy i ownerzy. Jeden otwarty ticket na osobę. Karta ticketu: **× Informacje o kliencie** (ping, nick, ID) i **× Informacje o tickecie** (dane z formularza), pod spodem przyciski:
 - **🔒 kłódka** (zakup, sprzedaż) — przejmij; drugie kliknięcie (🔓) — odprzejmij. Odprzejąć może ten, kto przejął, albo owner. **Limit:** realizator z limitem (np. `[ LIMIT 200 ]`) nie przejmie zakupu za więcej niż jego limit; `NO LIMIT` i osoby bez limitu — bez ograniczeń. Limit jest brany z `/limit nadaj`, a gdy go nie ma — z nicku.
+  Po przejęciu bot wysyła kartę **Ticket Przejęty** z avatarem realizatora: kto przejął, ile zrealizował transakcji, na jaką łączną kwotę (PLN) i jaki ma limit. Statystyki liczą się z ticketów zrealizowanych przez tego bota.
+- **Płatność PSC** (Paysafecard z paragonem / bez paragonu, MyPSC) — pod kartą zakupu bot od razu wysyła panel **Informacja**: kody PSC wysyła się dopiero po przejęciu ticketa, wysłane wcześniej nie podlegają zwrotowi, „NIGDY NIE PISZEMY DO CIEBIE NA PV”.
 - **❌** — zamknij. W **zakupie** wybór **Zrealizowane / Niezrealizowane** (jak w PLN Exchange); w sprzedaży, nagrodzie i pomocy — zamknięcie z **powodem**. Przejęty ticket zamyka ten, kto przejął, albo owner; nieprzejęty — każdy z obsługi.
 - **⚙️ ustawienia** — menu: **Dodaj osobę**, **Usuń osobę** (wybór z listy — dostęp do kanału), **Powiadom użytkownika** (DM „Jesteś wzywany!” z linkiem do ticketu, raz na minutę), **Zamknij**.
 

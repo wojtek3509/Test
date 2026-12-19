@@ -1294,8 +1294,48 @@ async function openTicket(i, type) {
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
   const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
+  if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return i.editReply(v2(ok(`Ticket utworzony: ${channel}`)));
 }
+
+/** Statystyki realizatora: zrealizowane (przez bota) tickety i łączna kwota PLN. */
+function sellerStats(g, id) {
+  let count = 0, sum = 0;
+  for (const t of Object.values(g.tickets ?? {})) if (t.status === 'done' && t.sellerId === id) { count++; sum += Number(t.pln) || 0; }
+  return { count, sum: Math.round(sum * 100) / 100 };
+}
+
+/** Karta „Ticket Przejęty” — avatar realizatora, jego statystyki i limit. */
+function claimView(g, sellerId, clientId, avatarUrl, limit) {
+  const st = sellerStats(g, sellerId);
+  const c = new ContainerBuilder().setAccentColor(ACCENT);
+  const lines = [
+    `> ${emojis.arrow} **× Ticket został przejęty przez <@${sellerId}>**`,
+    `> ${emojis.arrow} **× Zrealizowane transakcje: \`${st.count}\`**`,
+    `> ${emojis.arrow} **× Łączna kwota: \`${fmtNum(st.sum)} PLN\`**`,
+  ];
+  if (limit != null) lines.push(`> ${emojis.arrow} **× Limit: \`${limit === 0 ? 'BRAK LIMITU' : `${fmtNum(limit)} PLN`}\`**`);
+  titleWithThumb(c, 'Ticket Przejęty', ['', ...lines], avatarUrl);
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent(`<@${clientId}>, realizator zaraz poda Ci dane do płatności.\n-# Płać tylko danymi podanymi w tym tickecie przez realizatora.`));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((x) => x.setContent(footerText()));
+  return c;
+}
+
+/** PSC: kody wysyła się dopiero po przejęciu ticketa. */
+const PSC_METHODS = new Set(['psc', 'pscnp', 'mypsc']);
+const pscInfoView = (g) => panel({
+  title: 'Informacja', g,
+  blocks: [
+    [
+      `> ${emojis.arrow} Dziękujemy za skorzystanie z naszych usług!`,
+      `> ${emojis.arrow} Kody PSC wysyłacie **dopiero po przejęciu ticketa!**`,
+      `> ${emojis.arrow} Jeśli wysłaliście przed przejęciem **nie dostaniecie zwrotu środków!**`,
+    ],
+    ['## NIGDY NIE PISZEMY DO CIEBIE NA PV'],
+  ],
+});
 
 const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
 
@@ -1396,7 +1436,7 @@ async function handleTicketInteraction(i) {
     if (type === 'zakup' && !withinLimit(limit, t.pln)) return replyV2(i, fail(`Twój limit to **${limit} PLN** — nie przejmiesz zamówienia za **${fmtNum(t.pln)} PLN**.`));
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
     await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
-    return i.followUp(v2(panel({ title: 'Ticket Przejęty', g: gg, blocks: [[`> 🔒 <@${i.user.id}> przejął ticket i zaraz się odezwie, <@${t.userId}>.`]] }), { allowedMentions: { users: [t.userId] } }));
+    return i.followUp({ components: [claimView(gg, i.user.id, t.userId, i.member.displayAvatarURL({ size: 256 }), limit)], flags: V2, allowedMentions: { users: [t.userId] } });
   }
 
   if (action === 'settings') return replyV2(i, ticketSettingsView(g));
@@ -2151,7 +2191,7 @@ function selfTest() {
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -2175,6 +2215,12 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const sg = { tickets: { a: { status: 'done', sellerId: '7', pln: 100 }, b: { status: 'done', sellerId: '7', pln: 132 }, c: { status: 'failed', sellerId: '7', pln: 50 }, d: { status: 'done', sellerId: '8', pln: 10 } } };
+  assert(sellerStats(sg, '7').count === 2 && sellerStats(sg, '7').sum === 232, 'statystyki realizatora (tylko zrealizowane)');
+  const clv = JSON.stringify(claimView(sg, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 0).toJSON());
+  assert(clv.includes('Ticket został przejęty przez <@7>') && clv.includes('`2`') && clv.includes('`232 PLN`') && clv.includes('BRAK LIMITU') && clv.includes('avatars/0.png'), 'karta Ticket Przejęty');
+  const pv = JSON.stringify(pscInfoView(g).toJSON());
+  assert(pv.includes('dopiero po przejęciu ticketa!') && pv.includes('NIGDY NIE PISZEMY DO CIEBIE NA PV') && PSC_METHODS.has('psc') && !PSC_METHODS.has('blik'), 'panel PSC');
   const zc = card({ ...tk, nick: 'oporowieckusio', pln: 5, tryb: 'Minestar Skypvp', metoda: 'blik', waluta: 17, unit: '$' });
   assert(zc.includes('Informacje o kliencie') && zc.includes('Ping: <@5>**') && zc.includes('Nick: `oporowieckusio`**') && zc.includes('Za ile?: `5`**') && zc.includes('Klient otrzyma: `17$`**') && zc.includes('tk:close') && zc.includes('tk:claim') && zc.includes('tk:settings'), 'karta zakupu: ❌ 🔒 ⚙️');
   const pc = card({ type: 'pomoc', number: 5, userId: '5', opis: 'x' });
