@@ -8,6 +8,10 @@ Bot dla sklepu z botami Discord (tickety, regulamin, opinie, konkursy, boosty, c
 
 Bot na Discorda do exchange'u z ticketami na Components V2 znajdziesz w [`exchange-bot/`](exchange-bot/README.md).
 
+## Watershop bot
+
+Bot na Discorda z powitaniami i zaproszeniami (Components V2) dla Watershop znajdziesz w [`watershop-bot/`](watershop-bot/README.md). Zaproszenie liczy się tylko, gdy konto ma więcej niż miesiąc.
+
 ## Claude Code plugins
 
 `.claude/settings.json` registers these marketplaces and plugins for everyone working in this repo. Claude Code asks you to trust and install them the first time you open the project.
