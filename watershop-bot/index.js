@@ -1490,28 +1490,43 @@ function bumpChannelCounter(channel, n, sep) {
 /** Dzień przed `day` (YYYY-MM-DD). */
 const prevDay = (day) => { const [y, m, d] = day.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10); };
 
-/** O 00:00 (czas polski) podsumowanie poprzedniego dnia na kanale dziennych LC; każdy dzień doliczany do nazwy kanału. */
+/**
+ * Dzienne LC: jeden embed na dzień (czas polski), aktualizowany przy każdym potwierdzonym LC.
+ * Po 00:00 wysyłany nowy embed na nowy dzień; każdy dzień doliczany do nazwy kanału („dzienne-lc•7”).
+ */
+const dailyLcBusy = new Set();
 async function postDailyLc(dg) {
   const g = guild(dg.id);
   const chId = g.settings.dailyLcChannelId;
-  if (!chId) return;
-  const day = prevDay(warsawDay());
-  // Pierwszy panel wysyłany od razu (raz), potem codziennie o 00:00.
-  if (g.counters.dailyLcFirstSent && g.counters.dailyLcDay && g.counters.dailyLcDay >= day) return;
-  const ch = await dg.channels.fetch(chId).catch(() => null);
-  if (!ch) return console.warn(`Dzienne LC: kanał ${chId} nie istnieje albo bot go nie widzi.`);
+  if (!chId || dailyLcBusy.has(dg.id)) return;
+  const day = warsawDay();
   const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
-  const msg = await ch.send(v2(dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null))).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
-  if (!msg) return;
-  const fromName = Number(/(\d+)\s*$/.exec(ch.name)?.[1] ?? 0) || 0;
-  const n = Math.max(g.counters?.dailyLc ?? 0, fromName) + 1;
-  updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...d, messageId: msg.id }; x.counters.dailyLc = n; x.counters.dailyLcDay = day; x.counters.dailyLcFirstSent = true; });
-  bumpChannelCounter(ch, n, '•');
+  dailyLcBusy.add(dg.id);
+  try {
+    const ch = await dg.channels.fetch(chId).catch(() => null);
+    if (!ch) return console.warn(`Dzienne LC: kanał ${chId} nie istnieje albo bot go nie widzi.`);
+    const view = v2(dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null));
+    if (d.messageId) {
+      // Już wysłany dziś — tylko aktualizacja liczb.
+      const msg = await ch.messages.fetch(d.messageId).catch(() => null);
+      if (msg) return void await msg.edit({ components: view.components, flags: V2 }).catch((e) => console.error('Dzienne LC (edycja):', e.message));
+    }
+    const msg = await ch.send(view).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
+    if (!msg) return;
+    const fromName = Number(/(\d+)\s*$/.exec(ch.name)?.[1] ?? 0) || 0;
+    // Nowy dzień = +1 w nazwie kanału. Przy przejściu na embed „na żywo” dzisiejszy dzień był już doliczony.
+    const bump = d.messageId || !g.counters.dailyLcLive ? 0 : 1;
+    const n = Math.max(g.counters?.dailyLc ?? 0, fromName) + bump;
+    updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...(x.dailyLc[day] ?? d), messageId: msg.id }; x.counters.dailyLc = n; x.counters.dailyLcDay = day; x.counters.dailyLcLive = true; });
+    if (bump) bumpChannelCounter(ch, n, '•');
+  } finally {
+    dailyLcBusy.delete(dg.id);
+  }
 }
 
-/** Co 30 s sprawdza, czy minęła północ (Europe/Warsaw) — też po restarcie bota nadrabia wczorajszy panel. */
+/** Co 30 s: czy jest dzisiejszy embed (po 00:00 czasu polskiego wysyła nowy). */
 function startDailyLcTimer(client) {
-  const tick = () => { for (const dg of client.guilds.cache.values()) postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message)); };
+  const tick = () => { for (const dg of client.guilds.cache.values()) if (!guild(dg.id).dailyLc[warsawDay()]?.messageId) postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message)); };
   tick();
   setInterval(tick, 30_000);
 }
@@ -1754,6 +1769,7 @@ async function confirmLc(i, ticketId) {
     const d = (x.dailyLc[day] ??= { count: 0, amount: 0 });
     d.count += 1; d.amount += pln;
   });
+  postDailyLc(i.guild).catch((e) => console.error('Dzienne LC:', e.message)); // embed dnia na żywo
   const lc = { number: t.lcNumber, sellerId, clientId: t.userId, pln, walutaText, tryb, metoda, at: t.awaitConfirm };
   await i.deferUpdate().catch(() => {});
   // Potwierdzone z ticketu albo spod legit checka — oba przyciski robią się wyszarzone.
@@ -3468,7 +3484,6 @@ command(
         if (dzienne) x.settings.dailyLcChannelId = dzienne.id;
         if (numer != null) x.counters.lc = numer; else if (Number.isFinite(fromName) && !x.counters.lc) x.counters.lc = fromName;
       });
-      if (dzienne) updateGuild(i.guildId, (x) => { x.counters.dailyLcDay = prevDay(warsawDay()); }); // pierwszy panel o północy
       return replyV2(i, settingsView(g));
     }
     const role = i.options.getRole('rola');
