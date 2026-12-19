@@ -113,6 +113,7 @@ const DEFAULT_MIN_ACCOUNT_DAYS = 30;
 const MULTI_BURST = { count: 5, windowMs: 10 * 60_000 }; // tyle wejść z linku jednej osoby w tym czasie = podejrzane
 const DAY_MS = 86_400_000;
 const DEFAULT_DAILY_LC_CHANNEL = '1567212865557889284'; // kanał dzienne LC Water Shop™
+const DEFAULT_INVITES_CHANNEL = '1442885873149415544'; // kanał info o zaproszeniach Water Shop™
 
 
 // ═══ BAZA DANYCH (data/serwery/<ID serwera>.json) ═══════════════════════
@@ -128,7 +129,7 @@ const inviteTotal = (s) => (s ? s.regular - s.left + s.bonus : 0);
 function defaultGuild() {
   return {
     settings: {
-      welcomeChannelId: null, invitesChannelId: null,
+      welcomeChannelId: null, invitesChannelId: DEFAULT_INVITES_CHANNEL,
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
@@ -195,6 +196,7 @@ function guild(id) {
       Object.assign(g.settings, saved.settings ?? {});
       g.settings.czyLegit ??= { channelId: null, messageId: null };
       g.settings.dailyLcChannelId ??= DEFAULT_DAILY_LC_CHANNEL;
+      g.settings.invitesChannelId ??= DEFAULT_INVITES_CHANNEL;
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
@@ -1489,7 +1491,8 @@ async function postDailyLc(dg) {
   const chId = g.settings.dailyLcChannelId;
   if (!chId) return;
   const day = prevDay(warsawDay());
-  if (g.counters.dailyLcDay && g.counters.dailyLcDay >= day) return;
+  // Pierwszy panel wysyłany od razu (raz), potem codziennie o 00:00.
+  if (g.counters.dailyLcFirstSent && g.counters.dailyLcDay && g.counters.dailyLcDay >= day) return;
   const ch = await dg.channels.fetch(chId).catch(() => null);
   if (!ch) return console.warn(`Dzienne LC: kanał ${chId} nie istnieje albo bot go nie widzi.`);
   const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
@@ -1497,7 +1500,7 @@ async function postDailyLc(dg) {
   if (!msg) return;
   const fromName = Number(/(\d+)\s*$/.exec(ch.name)?.[1] ?? 0) || 0;
   const n = Math.max(g.counters?.dailyLc ?? 0, fromName) + 1;
-  updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...d, messageId: msg.id }; x.counters.dailyLc = n; x.counters.dailyLcDay = day; });
+  updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...d, messageId: msg.id }; x.counters.dailyLc = n; x.counters.dailyLcDay = day; x.counters.dailyLcFirstSent = true; });
   bumpChannelCounter(ch, n, '•');
 }
 
