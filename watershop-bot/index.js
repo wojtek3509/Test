@@ -11,6 +11,7 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ActivityType,
   ChannelType,
   Client,
   Partials,
@@ -58,7 +59,7 @@ const EMOJI_DEFAULTS = {
   RULES1: '📘', RULES2: '📦', RULES3: '💳', RULES4: '📋', RULES5: '🛡️', WARNING: '⚠️',
   GIVEAWAY: '🎁', JOIN: '🎉', LIST: '📋', TROPHY: '🏆', TIMER: '⏰', PEOPLE: '👥', CROWN: '👑', TOP1: '🥇', TOP2: '🥈', TOP3: '🥉',
   HELLO: '👋', INVITE: '📩', PERSON: '👤', RULES: '📜', LOVE: '💙', LEFT: '🚪', CALENDAR: '📅', ALERT: '⚠️', PIN: '📌',
-  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓',
+  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓', WHEEL: '🎡', DICE: '🎲',
 };
 const E = { ...EMOJI_DEFAULTS };
 /** Emotki serwerów (z serwera Water Shop™ — bot musi na nim być). Reszta trybów i „INNE” — bez emotki. */
@@ -120,7 +121,7 @@ function defaultGuild() {
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
-      ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null,
+      ticketCategoryId: null, sellerRoleId: null, ticketLogsChannelId: null, nagrodyLogChannelId: null,
       ticketCategories: { zakup: null, sprzedaz: null, nagroda: null, pomoc: null, oczekujace: null }, // osobna kategoria na typ + „oczekujące” (przejęte) lcChannelId: null, dailyLcChannelId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
@@ -132,7 +133,9 @@ function defaultGuild() {
     counters: { ticket: 0, lc: 0 },
     cenniki: startCenniki(),  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     panels: {},   // typ panelu -> { channelId, messageId, url } (gdzie wysłano /panel — do przycisków-linków)
-    skup: { min: 20, procent: '40-70%', oferty: [] }, // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
+    skup: { min: 20, procent: '40-70%', oferty: [] },
+    kolo: { used: {} },  // koło fortuny: userId -> wykorzystane obroty
+    drop: { last: {} },  // drop: userId -> czas ostatniego losowania // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
 }
@@ -171,6 +174,8 @@ function guild(id) {
       g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
       g.panels = saved.panels ?? {};
       g.skup = { ...g.skup, ...(saved.skup ?? {}) };
+      g.kolo = { used: {}, ...(saved.kolo ?? {}) };
+      g.drop = { last: {}, ...(saved.drop ?? {}) };
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
       g.readOnly = true;
@@ -334,7 +339,7 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 // Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png, regulamin.png, weryfikacja.png, tickety.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja', 'tickety', 'sprzedaj', 'metody'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja', 'tickety', 'sprzedaj', 'metody', 'kolo-fortuny', 'drop', 'nagrody'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -491,6 +496,7 @@ function settingsView(g) {
       ...Object.entries(TICKET_TYPES).map(([k, tt]) => [`Kategoria ${tt.title}`, chRef(s.ticketCategories?.[k] ?? s.ticketCategoryId)]),
       ['Kategoria oczekujące (przejęte)', chRef(s.ticketCategories?.oczekujace)],
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
+      ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
       ['Realizatorzy', roleRef(s.sellerRoleId)],
       ['Kanał legit checków', `${chRef(s.lcChannelId)} · ostatni #${g.counters?.lc ?? 0}`],
       ['Kanał dzienne LC', chRef(s.dailyLcChannelId)],
@@ -1321,6 +1327,15 @@ async function openTicket(i, type) {
   const existing = Object.entries(g.tickets).find(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
   if (existing) return replyV2(i, fail(`Masz już otwarty ticket: <#${existing[0]}>`));
   await i.deferReply({ flags: V2_EPHEMERAL });
+  const channel = await createTicket(i.guild, i.user, tt, extra);
+  if (!channel) return i.editReply(v2(fail('Nie mogę utworzyć kanału — bot potrzebuje „Zarządzanie kanałami”.')));
+  return i.editReply(v2(ok(`Ticket utworzony: ${channel}`)));
+}
+
+/** Tworzy kanał ticketu z kartą (też automatycznie — np. wygrana w kole fortuny / dropie). */
+async function createTicket(dguild, user, tt, extra) {
+  const g = guild(dguild.id);
+  const i = { guild: dguild, user, guildId: dguild.id };
   const number = (g.counters.ticket ?? 0) + 1;
   const me = i.guild.members.me;
   const allow = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
@@ -1335,12 +1350,12 @@ async function openTicket(i, type) {
   const name = `${TICKET_TYPES[tt].prefix}-${suffix}`.toLowerCase().slice(0, 90);
   const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: typeCategory(g, tt) ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
-  if (!channel) return i.editReply(v2(fail('Nie mogę utworzyć kanału — bot potrzebuje „Zarządzanie kanałami”.')));
+  if (!channel) return null;
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
   const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
-  return i.editReply(v2(ok(`Ticket utworzony: ${channel}`)));
+  return channel;
 }
 
 /** Statystyki realizatora: zrealizowane (przez bota) tickety i łączna kwota PLN. */
@@ -1725,6 +1740,153 @@ function closeFlow(i, t, type, canClose, g) {
 
 // ─── /panel — wysyłanie paneli ─────────────────────────────────────────
 
+// ─── KOŁO FORTUNY (za zaproszenia) i DROP (status .gg/watershop) ───────
+const KOLO_INVITES = 2;   // zaproszeń na 1 obrót
+const KOLO_MIN_DAYS = 90; // minimalny wiek konta zaproszonej osoby
+const KOLO_PRIZES = [
+  { name: '25.000$', emoji: '💰', chance: 75, group: 'kasa' },
+  { name: '50.000$', emoji: '💵', chance: 24, group: 'kasa' },
+  ...[['Hydro Klatka', '💧'], ['Różga', '🥢'], ['Piekielny miecz', '⚔️'], ['Marchewka', '🥕'], ['Róg', '📯'], ['Blok Widmo', '👻']]
+    .map(([name, emoji]) => ({ name, emoji, chance: 1 / 6, group: 'eve' })),
+];
+const DROP_COOLDOWN = DAY_MS;
+const DROP_PRIZES = [
+  { name: '5 zł', chance: 2 }, { name: '2 zł', chance: 3 }, { name: '5k', chance: 10 }, { name: '10k', chance: 5 }, { name: '-10% zniżki', chance: 2 },
+]; // reszta (78%) — brak wygranej
+const DROP_STATUS_RE = /(discord\.gg|\.gg)\/watershop\b/i;
+/** Nagrody za zaproszenia (panel). */
+const NAGRODY_ZA_ZAPROSZENIA = [
+  { serwer: 'Anarchia Lifesteal', key: 'anarchia-lifesteal', list: [[5, '80k'], [10, '200k']] },
+  { serwer: 'Minestar Sky', key: 'minestar-skypvp', list: [[5, '1 lb'], [10, '2 lb + 32 odł']] },
+];
+
+/** Losowanie z listy { chance (w %) }; null = nic (gdy suma < 100). */
+function pickPrize(list, rnd = Math.random()) {
+  let x = rnd * 100;
+  for (const p of list) { if (x < p.chance) return p; x -= p.chance; }
+  return null;
+}
+
+/** Ważne zaproszenia do koła: konto min. 90 dni w chwili wejścia i osoba nadal na serwerze. */
+function koloStats(g, userId) {
+  const valid = Object.values(g.joins ?? {}).filter((j) => j.inviterId === userId && !j.left && j.accountAt != null && (j.at - j.accountAt) >= KOLO_MIN_DAYS * DAY_MS).length;
+  const used = g.kolo?.used?.[userId] ?? 0;
+  const available = Math.max(0, Math.floor(valid / KOLO_INVITES) - used);
+  const missing = available > 0 ? 0 : Math.max(1, (used + 1) * KOLO_INVITES - valid);
+  return { valid, used, available, missing };
+}
+
+function koloView(g) {
+  return panel({
+    title: 'Koło Fortuny', g, banner: 'kolo-fortuny', bannerLast: true,
+    blocks: [
+      [`> ${emojis.arrow} Zaproś **${KOLO_INVITES} osoby** konto min. **${KOLO_MIN_DAYS} dni**, muszą zostać na serwerze, aby zdobyć **1 obrót** koła.`],
+      [`> ${emojis.arrow} Jeśli zaproszona osoba **opuści serwer**, to zaproszenie **przepada** musisz zaprosić kogoś nowego.`],
+    ],
+    rows: [[
+      new ButtonBuilder().setCustomId('kolo:spin').setLabel('Zakręć Kołem').setEmoji(em(E.WHEEL)).setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('kolo:prizes').setLabel('Sprawdź Nagrody').setEmoji(em(E.TROPHY)).setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('kolo:invites').setLabel('Sprawdź Zaproszenia').setEmoji(em(E.INVITE)).setStyle(ButtonStyle.Secondary),
+    ]],
+  });
+}
+
+const pct = (n) => `${Math.round(n * 100) / 100}%`.replace('.', ',');
+function koloPrizesView(g) {
+  const kasa = KOLO_PRIZES.filter((p) => p.group === 'kasa');
+  const eve = KOLO_PRIZES.filter((p) => p.group === 'eve');
+  const sum = (l) => pct(l.reduce((a, p) => a + p.chance, 0));
+  return panel({
+    title: 'Procenty Nagród', g,
+    blocks: [
+      [`## ${emojis.arrow} × Główne ${sum(kasa)} (kasa)`, ...kasa.map((p) => `> ${emojis.arrow} ${p.emoji} × **${p.name}** szansa: **${pct(p.chance)}**`)],
+      [`## ${emojis.arrow} × Pozostałe ${sum(eve)} (eve):`, ...eve.map((p) => `> ${emojis.arrow} ${p.emoji} × ${p.name}`)],
+    ],
+  });
+}
+
+function koloInvitesView(g, st) {
+  return panel({
+    title: 'Twoje Zaproszenia', g,
+    blocks: [[
+      `> ${emojis.arrow} × Ważne zaproszenia: **${st.valid}**`,
+      `> ${emojis.arrow} × Wykorzystane obroty: **${st.used}**`,
+      `> ${emojis.arrow} × Dostępne obroty: **${st.available}**`,
+      `> ${emojis.arrow} × Do kolejnego obrotu brakuje Ci: **${st.missing}** zaproszenie/a.`,
+      `> ${emojis.arrow} × Każdy obrót kosztuje zawsze: **${KOLO_INVITES}** nowe zaproszenia.`,
+    ]],
+  });
+}
+
+/** Wygrana: wiadomość tylko dla gracza, log dla administracji i od razu ticket ODBIÓR NAGRODY. */
+async function grantPrize(i, source, prizeText) {
+  const g = guild(i.guildId);
+  const channel = await createTicket(i.guild, i.user, 'nagroda', { zaCo: `${source}: ${prizeText}` });
+  const logCh = g.settings.nagrodyLogChannelId ? await i.guild.channels.fetch(g.settings.nagrodyLogChannelId).catch(() => null) : null;
+  await logCh?.send(v2(panel({ title: `${source} × Wygrana`, g, blocks: [[
+    `> ${emojis.arrow} **Użytkownik:** <@${i.user.id}> (${code(i.user.username)})`,
+    `> ${emojis.arrow} **Wygrana:** ${code(prizeText)}`,
+    `> ${emojis.arrow} **Ticket:** ${channel ? `${channel}` : code('nie utworzono')}`,
+  ]] }), { allowedMentions: { parse: [] } })).catch((e) => console.error('Log nagród:', e.message));
+  return i.editReply(v2(panel({ title: source, g, blocks: [[
+    `> ${E.JOIN} **Gratulacje! Wygrałeś:** ${code(prizeText)}`,
+    channel ? `> ${emojis.arrow} Odbierz nagrodę w tickecie: ${channel}` : `> ${emojis.arrow} Utwórz ticket **× ODBIÓR NAGRODY**, aby odebrać nagrodę.`,
+  ]] })));
+}
+
+function dropView(g) {
+  return panel({
+    title: 'Wylosuj Nagrodę', g, banner: 'drop', bannerLast: true,
+    blocks: [[`> ${emojis.arrow} **Kliknij** przycisk __poniżej__ **aby wylosować** losową __super nagrodę__!`]],
+    rows: [[new ButtonBuilder().setCustomId('drop:roll').setLabel('Wylosuj nagrodę').setEmoji(em(E.DICE)).setStyle(ButtonStyle.Secondary)]],
+  });
+}
+
+const hasShopStatus = (member) => Boolean(member?.presence?.activities?.some((a) => a.type === ActivityType.Custom && DROP_STATUS_RE.test(a.state ?? '')));
+
+async function handleKoloDrop(i) {
+  const [kind, action] = i.customId.split(':');
+  const g = guild(i.guildId);
+  if (kind === 'kolo') {
+    if (action === 'prizes') return replyV2(i, koloPrizesView(g));
+    const st = koloStats(g, i.user.id);
+    if (action === 'invites') return replyV2(i, koloInvitesView(g, st));
+    if (!st.available) return replyV2(i, notice(`> ${emojis.arrow} × Zaproś jeszcze **${st.missing}** osobę/y (konto ${KOLO_MIN_DAYS}+ dni, musi zostać na serwerze), aby zdobyć kolejny obrót.`));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    updateGuild(i.guildId, (x) => { x.kolo.used[i.user.id] = (x.kolo.used[i.user.id] ?? 0) + 1; });
+    const prize = pickPrize(KOLO_PRIZES) ?? KOLO_PRIZES[0];
+    return grantPrize(i, 'Koło Fortuny', prize.name);
+  }
+  // DROP
+  const member = await i.guild.members.fetch({ user: i.user.id, withPresences: true }).catch(() => i.member);
+  if (!hasShopStatus(member)) {
+    return replyV2(i, notice(`> 🚫 Aby losować nagrody, musisz mieć w **statusie** ustawione: \`.gg/${brand.vanityFallback}\` lub \`discord.gg/${brand.vanityFallback}\`!\nPo ustawieniu statusu spróbuj ponownie.`));
+  }
+  const last = g.drop?.last?.[i.user.id] ?? 0;
+  if (Date.now() - last < DROP_COOLDOWN) return replyV2(i, notice(`> ${E.TIMER} Kolejne losowanie ${ts(last + DROP_COOLDOWN, 'R')}.`));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  updateGuild(i.guildId, (x) => { x.drop.last[i.user.id] = Date.now(); });
+  const prize = pickPrize(DROP_PRIZES);
+  if (!prize) {
+    return i.editReply(v2(panel({ title: 'DROP', g, blocks: [[
+      `> ${E.PERSON} **Użytkownik:** <@${i.user.id}>`,
+      `> ${E.NO} **Niestety nie wygrałeś, spróbuj ponownie** ${ts(Date.now() + DROP_COOLDOWN, 'R')}`,
+    ]] })));
+  }
+  return grantPrize(i, 'DROP', prize.name);
+}
+
+function nagrodyView(g) {
+  return panel({
+    title: 'Nagrody Za Zaproszenia', g, banner: 'nagrody', bannerLast: true,
+    blocks: NAGRODY_ZA_ZAPROSZENIA.map((n) => {
+      const c = g.cenniki?.[n.key];
+      const e = c ? cennikEmoji(c) : SERVER_EMOJI[n.key.split('-')[0]];
+      return [`## ${e ? `${e} ` : ''}${upper(n.serwer)}`, ...n.list.map(([ile, nagroda]) => `> ${emojis.arrow} **× ${ile} zaproszeń - ${nagroda}**`)];
+    }),
+  });
+}
+
 /** Przycisk-link do kanału z panelem (wysłanym przez /panel). Brak panelu → brak przycisku. */
 const panelLink = (g, typ, label, emoji) => (g.panels?.[typ]?.url
   ? new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(g.panels[typ].url).setLabel(label).setEmoji(em(emoji))
@@ -1794,6 +1956,9 @@ const PANELS = {
   cenniki: { name: 'Cenniki (wszystkie tryby)', view: (g) => cennikListView(g) },
   sprzedaj: { name: 'Sprzedaj itemy (skup)', view: skupView },
   metody: { name: 'Metody płatności', view: metodyView },
+  kolo: { name: 'Koło fortuny', view: koloView },
+  drop: { name: 'Drop (wylosuj nagrodę)', view: dropView },
+  nagrody: { name: 'Nagrody za zaproszenia', view: nagrodyView },
 };
 
 
@@ -2098,6 +2263,8 @@ command(
       .addRoleOption((o) => o.setName('rola').setDescription('Rola (drugi raz = usuń)').setRequired(true)))
     .addSubcommand((s) => s.setName('weryfikacja').setDescription('Rola nadawana przyciskiem weryfikacji')
       .addRoleOption((o) => o.setName('rola').setDescription('Rola po weryfikacji').setRequired(true)))
+    .addSubcommand((s) => s.setName('nagrody').setDescription('Kanał logów wygranych (koło fortuny, drop) — dla administracji')
+      .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów wygranych').addChannelTypes(ChannelType.GuildText).setRequired(true)))
     .addSubcommand((s) => s.setName('tickety').setDescription('Tickety: kategorie i rola realizatorów')
       .addChannelOption((o) => o.setName('kategoria').setDescription('Domyślna kategoria (gdy typ nie ma swojej)').addChannelTypes(ChannelType.GuildCategory))
       .addChannelOption((o) => o.setName('zakup').setDescription('Kategoria ticketów ZAKUP').addChannelTypes(ChannelType.GuildCategory))
@@ -2123,6 +2290,10 @@ command(
         const logi = i.options.getChannel('logi'); if (logi) x.settings.ticketLogsChannelId = logi.id;
         x.settings.ticketCategories = { ...(x.settings.ticketCategories ?? {}), ...cats };
       })));
+    }
+    if (sub === 'nagrody') {
+      const logi = i.options.getChannel('logi');
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.nagrodyLogChannelId = logi.id; })));
     }
     if (sub === 'lc') {
       const kanal = i.options.getChannel('kanal'); const dzienne = i.options.getChannel('dzienne'); const numer = i.options.getInteger('numer');
@@ -2290,6 +2461,13 @@ async function handleInteraction(i) {
   if ((i.isButton() || i.isModalSubmit() || i.isStringSelectMenu() || i.isUserSelectMenu()) && i.inGuild() && i.customId.startsWith('tk:')) {
     return handleTicketInteraction(i).catch(async (err) => {
       console.error('Ticket:', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
+  if (i.isButton() && i.inGuild() && /^(kolo|drop):/.test(i.customId)) {
+    return handleKoloDrop(i).catch(async (err) => {
+      console.error('Koło / drop:', err);
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
@@ -2476,7 +2654,7 @@ async function onReady(c) {
 function start() {
   process.on('unhandledRejection', (e) => console.error('Nieobsłużony błąd:', e?.message ?? e));
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessageReactions],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.GuildPresences],
     // Partials: reakcje na starszych wiadomościach (np. podpiętym panelu sprzed restartu).
     partials: [Partials.Message, Partials.Reaction, Partials.User],
   });
@@ -2498,7 +2676,7 @@ function start() {
   });
   client.login(DISCORD_TOKEN).catch((err) => {
     if (err?.code === 4014 || /disallowed intents/i.test(String(err?.message))) {
-      console.error('❌ Włącz „Server Members Intent” w Developer Portal → Bot. Bez tego powitania i zaproszenia nie działają.');
+      console.error('❌ Włącz w Developer Portal → Bot: „Server Members Intent” i „Presence Intent” (drop sprawdza status). Bez tego bot się nie uruchomi.');
     } else console.error('❌ Logowanie nie powiodło się:', err.message);
     process.exit(1);
   });
@@ -2594,7 +2772,7 @@ function selfTest() {
   const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -2627,6 +2805,17 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const kg = { kolo: { used: { A: 1 } }, joins: {
+    j1: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 10 * DAY_MS }, j2: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 100 * DAY_MS },
+    j3: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 150 * DAY_MS }, j4: { inviterId: 'A', left: true, at: 200 * DAY_MS, accountAt: 0 },
+    j5: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 0 }, j6: { inviterId: 'A', left: false, at: 200 * DAY_MS, accountAt: 1 } } };
+  const ks = koloStats(kg, 'A');
+  assert(ks.valid === 4 && ks.used === 1 && ks.available === 1 && koloStats({ joins: {}, kolo: { used: {} } }, 'B').missing === 2, 'koło: tylko konta 90+ dni, na serwerze, 2 zaproszenia = 1 obrót');
+  assert(pickPrize(KOLO_PRIZES, 0).name === '25.000$' && pickPrize(KOLO_PRIZES, 0.76).name === '50.000$' && pickPrize(KOLO_PRIZES, 0.995).group === 'eve' && pickPrize(DROP_PRIZES, 0.5) === null && pickPrize(DROP_PRIZES, 0.01).name === '5 zł', 'losowanie nagród');
+  assert(Math.abs(KOLO_PRIZES.reduce((a, p) => a + p.chance, 0) - 100) < 1e-9 && DROP_PRIZES.reduce((a, p) => a + p.chance, 0) === 22, 'szanse: koło 100%, drop 22%');
+  assert(DROP_STATUS_RE.test('sklep .gg/watershop') && DROP_STATUS_RE.test('discord.gg/WaterShop') && !DROP_STATUS_RE.test('gg/watershopx'), 'status drop');
+  const nv = JSON.stringify(nagrodyView({ ...g, cenniki: startCenniki() }).toJSON());
+  assert(nv.includes('ANARCHIA LIFESTEAL') && nv.includes('5 zaproszeń - 80k') && nv.includes('2 lb + 32 odł') && nv.includes('<:gg:1540157490115776652>') && nv.includes('Minestar_Logo'), 'nagrody za zaproszenia');
   const ss = JSON.stringify(ticketOpenModal({ ...g, cenniki: startCenniki() }, 'zakup').toJSON());
   assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && !/"label":"STRYCHA LIFESTEAL","value":"strycha-lifesteal","emoji"/.test(ss), 'lista serwerów: emotki Anarchia/Minestar, INNE bez emotki');
   assert(card({ ...tk, tryb: 'Inne', waluta: null, unit: null }).includes('Klient otrzyma: `Do ustalenia`'), 'zakup INNE: do ustalenia');
@@ -2671,7 +2860,7 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 8, '/panel: 8 typów');
+  assert(Object.keys(PANELS).length === 11, '/panel: 11 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
