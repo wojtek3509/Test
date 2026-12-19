@@ -138,6 +138,7 @@ function defaultGuild() {
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
     limits: {},   // userId -> limit PLN (0 = NO LIMIT)
+    przejecia: {}, // userId -> ile ticketów naraz może mieć przejętych (domyślnie 1)
     tickets: {},  // channelId -> { number, userId, tryb, pln, waluta, metoda, claimedBy, status, … }
     dailyLc: {},  // 'RRRR-MM-DD' -> { count, amount, messageId }
     counters: { ticket: 0, lc: 0 },
@@ -194,6 +195,7 @@ function guild(id) {
       g.cenniki = saved.cenniki && Object.keys(saved.cenniki).length ? saved.cenniki : startCenniki();
       g.tickets = saved.tickets ?? {};
       g.limits = saved.limits ?? {};
+      g.przejecia = saved.przejecia ?? {};
       g.dailyLc = saved.dailyLc ?? {};
       g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
       g.panels = saved.panels ?? {};
@@ -1184,7 +1186,9 @@ function ticketOpenModal(g, type = 'zakup') {
 
 // Zakup / sprzedaż: ❌ zamknij · 🔒 przejmij / odprzejmij · ⚙️ ustawienia. Nagroda / pomoc: ❌ zamknij · ⚙️ ustawienia.
 const CLAIMABLE = new Set(['zakup', 'sprzedaz']);
-const MAX_OPEN_TICKETS = 5; // ile ticketów naraz może mieć jeden klient
+const MAX_OPEN_TICKETS = 5;
+const DEFAULT_PRZEJECIA = 1; // ile ticketów naraz może mieć przejętych realizator (zmiana: /limit przejecia)
+const przejeciaOf = (g, userId) => g.przejecia?.[userId] ?? DEFAULT_PRZEJECIA; // ile ticketów naraz może mieć jeden klient
 /** „310 500$”, „4 odłamki”, „1 100 000” — ile waluty dostaje klient. */
 const walutaOf = (t) => (t.waluta == null ? 'Do ustalenia' : `${fmtNum(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`);
 
@@ -1768,6 +1772,9 @@ async function handleTicketInteraction(i) {
       await moveTicket(i.channel, gg, type, false);
       return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> ${E.UNLOCK} <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
     }
+    const maxClaims = przejeciaOf(g, i.user.id);
+    const claimed = Object.entries(g.tickets).filter(([id, x]) => x.claimedBy === i.user.id && !x.status && i.guild.channels.cache.has(id));
+    if (claimed.length >= maxClaims) return replyV2(i, fail(`Możesz mieć naraz **${maxClaims}** ${maxClaims === 1 ? 'przejęty ticket' : 'przejętych ticketów'} — najpierw zamknij: ${claimed.map(([id]) => `<#${id}>`).join(', ')}`));
     const limit = limitOf(i.member, g);
     if (type === 'zakup' && !withinLimit(limit, t.pln)) return replyV2(i, fail(`Twój limit to **${limit} PLN** — nie przejmiesz zamówienia za **${fmtNum(t.pln)} PLN**.`));
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
@@ -3020,11 +3027,26 @@ function limitsView(g, dg) {
   return panel({
     title: 'Limity Realizatorów', g,
     blocks: [list.length
-      ? list.map(([id, n]) => `> **${emojis.arrow} × <@${id}>: ${code(n > 0 ? `${n} PLN` : 'NO LIMIT')}**`).join('\n')
+      ? list.map(([id, n]) => `> **${emojis.arrow} × <@${id}>: ${code(n > 0 ? `${n} PLN` : 'NO LIMIT')}** · przejęcia naraz: ${code(przejeciaOf(g, id))}`).join('\n')
       : '> *Nikt nie ma jeszcze limitu — `/limit nadaj`.*',
     `-# ${emojis.arrow} Realizator przejmie tylko zamówienie do swojego limitu (kwota „Za ile?”).`],
   });
 }
+
+command(
+  new SlashCommandBuilder()
+    .setName('clear').setDescription('Usuń wiadomości z kanału').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addIntegerOption((o) => o.setName('ilosc').setDescription('Ile wiadomości (1–100)').setRequired(true).setMinValue(1).setMaxValue(100)),
+  async (i) => {
+    const n = i.options.getInteger('ilosc');
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    // Discord pozwala hurtem usuwać tylko wiadomości młodsze niż 14 dni.
+    const deleted = await i.channel.bulkDelete(n, true).catch((e) => { console.error('Clear:', e.message); return null; });
+    if (!deleted) return i.editReply(v2(fail('Nie udało się — bot potrzebuje uprawnienia „Zarządzanie wiadomościami”.')));
+    return i.editReply(v2(ok(`Usunięto **${deleted.size}** ${deleted.size === 1 ? 'wiadomość' : 'wiadomości'}.${deleted.size < n ? '\n-# Starszych niż 14 dni Discord nie pozwala usuwać hurtem.' : ''}`)));
+  },
+);
 
 command(
   new SlashCommandBuilder()
@@ -3035,12 +3057,24 @@ command(
       .addIntegerOption((o) => o.setName('kwota').setDescription('Limit w PLN, np. 200 (0 = NO LIMIT)').setRequired(true).setMinValue(0).setMaxValue(1_000_000)))
     .addSubcommand((s) => s.setName('zabierz').setDescription('Zabierz rangę realizatora i limit')
       .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true)))
+    .addSubcommand((s) => s.setName('przejecia').setDescription(`Ile ticketów naraz może mieć przejętych (domyślnie ${DEFAULT_PRZEJECIA})`)
+      .addUserOption((o) => o.setName('osoba').setDescription('Komu').setRequired(true))
+      .addIntegerOption((o) => o.setName('ilosc').setDescription('Max przejętych ticketów naraz').setRequired(true).setMinValue(1).setMaxValue(50)))
     .addSubcommand((s) => s.setName('lista').setDescription('Wszystkie limity')),
   async (i) => {
     const sub = i.options.getSubcommand();
     const g = guild(i.guildId);
     if (sub === 'lista') return replyV2(i, limitsView(g, i.guild));
     if (!isOwner(i.member, g)) return replyV2(i, fail('Limity nadają tylko ownerzy.'));
+    if (sub === 'przejecia') {
+      const user = i.options.getUser('osoba');
+      const ilosc = i.options.getInteger('ilosc');
+      updateGuild(i.guildId, (x) => { (x.przejecia ??= {})[user.id] = ilosc; });
+      return replyV2(i, panel({ title: 'Limit Przejęć', g: guild(i.guildId), blocks: [[
+        `> **${emojis.arrow} × Osoba: <@${user.id}>**`,
+        `> **${emojis.arrow} × Max przejętych naraz: ${code(ilosc)}**`,
+      ]] }));
+    }
     const user = i.options.getUser('osoba');
     const member = await i.guild.members.fetch(user.id).catch(() => null);
     if (!member) return replyV2(i, fail('Tej osoby nie ma na serwerze.'));
