@@ -1495,6 +1495,7 @@ const prevDay = (day) => { const [y, m, d] = day.split('-').map(Number); return 
  * Po 00:00 wysyłany nowy embed na nowy dzień; każdy dzień doliczany do nazwy kanału („dzienne-lc•7”).
  */
 const dailyLcBusy = new Set();
+const dailyLcWarned = new Set();
 async function postDailyLc(dg) {
   const g = guild(dg.id);
   const chId = g.settings.dailyLcChannelId;
@@ -1503,8 +1504,12 @@ async function postDailyLc(dg) {
   const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
   dailyLcBusy.add(dg.id);
   try {
-    const ch = await dg.channels.fetch(chId).catch(() => null);
-    if (!ch) return console.warn(`Dzienne LC: kanał ${chId} nie istnieje albo bot go nie widzi.`);
+    // Kanał z innego serwera (bot jest na kilku) — pomijamy; ostrzeżenie raz na serwer.
+    const ch = dg.channels.cache.get(chId) ?? await dg.channels.fetch(chId).catch(() => null);
+    if (!ch || ch.guildId !== dg.id) {
+      if (chId !== DEFAULT_DAILY_LC_CHANNEL && !dailyLcWarned.has(dg.id)) { dailyLcWarned.add(dg.id); console.warn(`Dzienne LC (${dg.name}): kanał ${chId} nie istnieje albo bot go nie widzi.`); }
+      return;
+    }
     const view = v2(dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null));
     if (d.messageId) {
       // Już wysłany dziś — tylko aktualizacja liczb.
@@ -3851,7 +3856,7 @@ function isRepeatedJoin(member) {
 async function sendTo(dg, channelId, payload, what) {
   if (!channelId) return;
   const ch = await dg.channels.fetch(channelId).catch(() => null);
-  if (!ch) return console.warn(`${what}: kanał ${channelId} nie istnieje albo bot go nie widzi.`);
+  if (!ch || ch.guildId !== dg.id) return channelId === DEFAULT_INVITES_CHANNEL ? undefined : console.warn(`${what} (${dg.name}): kanał ${channelId} nie istnieje albo bot go nie widzi.`);
   await ch.send(payload).catch((e) => console.error(`${what} nie wysłane:`, e.message));
 }
 
