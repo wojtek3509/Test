@@ -59,7 +59,7 @@ const EMOJI_DEFAULTS = {
   RULES1: '📘', RULES2: '📦', RULES3: '💳', RULES4: '📋', RULES5: '🛡️', WARNING: '⚠️',
   GIVEAWAY: '🎁', JOIN: '🎉', LIST: '📋', TROPHY: '🏆', TIMER: '⏰', PEOPLE: '👥', CROWN: '👑', TOP1: '🥇', TOP2: '🥈', TOP3: '🥉',
   HELLO: '👋', INVITE: '📩', PERSON: '👤', RULES: '📜', LOVE: '💙', LEFT: '🚪', CALENDAR: '📅', ALERT: '⚠️', PIN: '📌',
-  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓', WHEEL: '🎡', DICE: '🎲',
+  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓', WHEEL: '🎡', DICE: '🎲', URLOP: '🏖️', SEARCH: '🔎', PREV: '◀️', NEXT: '▶️',
 };
 const E = { ...EMOJI_DEFAULTS };
 /** Emotki serwerów (z serwera Water Shop™ — bot musi na nim być). Reszta trybów i „INNE” — bez emotki. */
@@ -2381,8 +2381,8 @@ function zarobkiView(g, rows, page) {
       ...(slice.length ? slice.map((r, n) => `\`${String(page * ZAROBKI_PER_PAGE + n + 1).padStart(2, '0')}\` · <@${r.id}> · **${zl(r.obrot)}** zł · do oddania **\`${zl(r.amount)} zł\`** · **${r.count}** zak.`) : ['> *Brak realizatorów.*']),
     ]],
     rows: pages > 1 ? [[
-      new ButtonBuilder().setCustomId(`zarobki:${page - 1}`).setEmoji('◀️').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
-      new ButtonBuilder().setCustomId(`zarobki:${page + 1}`).setEmoji('▶️').setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
+      new ButtonBuilder().setCustomId(`zarobki:${page - 1}`).setEmoji(em(E.PREV)).setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+      new ButtonBuilder().setCustomId(`zarobki:${page + 1}`).setEmoji(em(E.NEXT)).setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
     ]] : [],
   });
 }
@@ -2651,13 +2651,13 @@ function urlopPanelView(g) {
     title: 'Urlop', g,
     blocks: [[
       `> ${E.CALENDAR} **Wybierz z listy,** co chcesz zrobić z **urlopem:**`,
-      `> ${E.LIST} **Sprawdź urlop** — czy możesz wziąć urlop w tym miesiącu.`,
-      `> ${E.TIMER} **Zgłoś urlop** — ile dni (max **${URLOP_MAX_DNI}**) i powód.`,
+      `> ${E.SEARCH} **Sprawdź urlop** — czy możesz wziąć urlop w tym miesiącu.`,
+      `> ${E.URLOP} **Zgłoś urlop** — ile dni (max **${URLOP_MAX_DNI}**) i powód.`,
       `> ${E.UNLOCK} **Zakończ urlop** — wracasz wcześniej, ranga realizatora wraca.`,
     ], `-# ${E.ALERT} × Urlop **raz w miesiącu**, max **${URLOP_MAX_DNI} dni**, zgłaszany **tylko w poniedziałki**.`],
     rows: [[new StringSelectMenuBuilder().setCustomId('urlop:menu').setPlaceholder('❌ | Nie wybrałeś żadnej opcji...').addOptions(
-      { label: 'Sprawdź urlop', value: 'info', emoji: em(E.LIST) },
-      { label: 'Zgłoś urlop', value: 'start', emoji: em(E.TIMER) },
+      { label: 'Sprawdź urlop', value: 'info', emoji: em(E.SEARCH) },
+      { label: 'Zgłoś urlop', value: 'start', emoji: em(E.URLOP) },
       { label: 'Zakończ urlop', value: 'end', emoji: em(E.UNLOCK) },
     )]],
   });
