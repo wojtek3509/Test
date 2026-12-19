@@ -1250,6 +1250,11 @@ function notifyDmView(g, channel) {
   });
 }
 
+/** „Potwierdź zakup” (klient) albo wyszarzone „Zakup został potwierdzony”. */
+const lcButtonRow = (ticketId) => new ActionRowBuilder().addComponents(ticketId
+  ? new ButtonBuilder().setCustomId(`lc:confirm:${ticketId}`).setLabel('Potwierdź zakup').setStyle(ButtonStyle.Success)
+  : new ButtonBuilder().setCustomId('lc:ok').setLabel('Zakup został potwierdzony').setStyle(ButtonStyle.Success).setDisabled(true));
+
 function lcCardView(lc, g, iconUrl) {
   const c = new ContainerBuilder().setAccentColor(ACCENT);
   titleWithThumb(c, `Legit Check #${lc.number}`, [`> Dziękujemy za kolejny zakup na naszym serwerze ${E.SPARKLE}`], iconUrl);
@@ -1261,10 +1266,8 @@ function lcCardView(lc, g, iconUrl) {
     `**${E.METHOD} Metoda płatności**\n${lc.metoda}`,
   ].join('\n')));
   // Przed potwierdzeniem: klient klika „Potwierdź zakup”; potem wyszarzone „Zakup został potwierdzony”.
-  const row = new ActionRowBuilder().addComponents(lc.confirmed === false
-    ? new ButtonBuilder().setCustomId(`lc:confirm:${lc.ticketId}`).setLabel('Potwierdź zakup').setStyle(ButtonStyle.Success)
-    : new ButtonBuilder().setCustomId('lc:ok').setLabel('Zakup został potwierdzony').setStyle(ButtonStyle.Success).setDisabled(true));
-  return [c, row];
+  c.addActionRowComponents(lcButtonRow(lc.confirmed === false ? lc.ticketId : null)); // przycisk w środku karty
+  return [c];
 }
 
 function dailyLcView(day, d, iconUrl) {
@@ -1487,8 +1490,8 @@ async function completeTicket(i) {
   });
   await i.channel.send(v2(panel({ title: 'Potwierdź Zakup', g, blocks: [[
     `> ${emojis.arrow} <@${t.userId}>, zakup **#${t.number}** zrealizowany: ${code(walutaOf(t))} na **${t.tryb}** za ${code(fmtPln(t.pln))}.`,
-    `> ${emojis.arrow} **Potwierdź zakup** w legit checku **#${number}** — wtedy ticket się zamknie.`,
-  ]], rows: [[new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(msg.url).setLabel(`Legit check #${number}`).setEmoji(em(emojis.tak))]] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
+    `> ${emojis.arrow} Kliknij **Potwierdź zakup** — tutaj albo pod legit checkiem **#${number}** na ${lcCh}. Wtedy ticket się zamknie.`,
+  ]], rows: [lcButtonRow(i.channelId).components] }), { content: `<@${t.userId}>`, allowedMentions: { users: [t.userId] } })).catch(() => {});
   return i.editReply(v2(ok(`Legit check **#${number}** wysłany — czeka na **potwierdzenie klienta**, potem ticket się zamknie.`)));
 }
 
@@ -1510,10 +1513,14 @@ async function confirmLc(i, ticketId) {
     d.count += 1; d.amount += pln;
   });
   const lc = { number: t.lcNumber, sellerId, clientId: t.userId, pln, walutaText, tryb, metoda, at: t.awaitConfirm };
-  await i.update({ components: lcCardView(lc, gg, i.guild.iconURL({ size: 256 }) ?? null), flags: V2, allowedMentions: { parse: [] } }).catch((e) => console.error('Legit check (potwierdzenie):', e.message));
+  await i.deferUpdate().catch(() => {});
+  // Potwierdzone z ticketu albo spod legit checka — oba przyciski robią się wyszarzone.
+  const lcCh = await i.guild.channels.fetch(t.lcChannelId).catch(() => null);
+  const lcMsg = lcCh ? await lcCh.messages.fetch(t.lcMessageId).catch(() => null) : null;
+  await lcMsg?.edit({ components: lcCardView(lc, gg, i.guild.iconURL({ size: 256 }) ?? null), flags: V2, allowedMentions: { parse: [] } }).catch((e) => console.error('Legit check (potwierdzenie):', e.message));
+  if (i.message && i.message.id !== t.lcMessageId) await i.message.delete().catch(() => {});
   // Każdy potwierdzony LC doliczany do nazwy kanału („legit·check→2894”).
-  const fromName = Number(/(\d+)\s*$/.exec(i.channel.name)?.[1] ?? 0) || 0;
-  bumpChannelCounter(i.channel, Math.max(fromName, lc.number), '→');
+  if (lcCh) bumpChannelCounter(lcCh, Math.max(Number(/(\d+)\s*$/.exec(lcCh.name)?.[1] ?? 0) || 0, lc.number), '→');
   const ticketCh = await i.guild.channels.fetch(ticketId).catch(() => null);
   const client = i.user;
   await client.send(v2(panel({ title: 'Dziękujemy Za Zakup', g: gg, blocks: [[
