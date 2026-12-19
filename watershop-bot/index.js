@@ -3571,30 +3571,31 @@ function autoDefer(i) {
   if (!i.isRepliable?.() || i.isAutocomplete?.()) return;
   const timer = setTimeout(() => {
     if (i.replied || i.deferred || i.__modal) return;
-    i.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
+    // Zapamiętane, żeby odpowiedź wysłana w trakcie defera poczekała na niego (inaczej 40060).
+    i.__deferring = orig.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {});
   }, 2000);
-  const done = () => clearTimeout(timer);
+  const done = async () => { clearTimeout(timer); if (i.__deferring) await i.__deferring; };
   const orig = { reply: i.reply.bind(i), deferReply: i.deferReply.bind(i), deferUpdate: i.deferUpdate?.bind(i), update: i.update?.bind(i), showModal: i.showModal?.bind(i) };
   const noEph = (o) => ({ ...o, flags: o?.flags != null ? (Number(o.flags) & ~MessageFlags.Ephemeral) : undefined });
   const isEph = (o) => Boolean(o?.ephemeral || (Number(o?.flags ?? 0) & MessageFlags.Ephemeral));
   i.reply = async (o) => {
-    done();
+    await done();
     if (i.deferred && !i.replied) {
       if (isEph(o)) return i.editReply(noEph(o));
       const m = await i.followUp(o); await i.deleteReply().catch(() => {}); return m;
     }
     return orig.reply(o);
   };
-  i.deferReply = async (o) => { done(); return i.deferred || i.replied ? null : orig.deferReply(o); };
-  if (orig.deferUpdate) i.deferUpdate = async (o) => { done(); return i.deferred || i.replied ? null : orig.deferUpdate(o); };
+  i.deferReply = async (o) => { await done(); return i.deferred || i.replied ? null : orig.deferReply(o); };
+  if (orig.deferUpdate) i.deferUpdate = async (o) => { await done(); return i.deferred || i.replied ? null : orig.deferUpdate(o); };
   if (orig.update) {
     i.update = async (o) => {
-      done();
+      await done();
       if (i.deferred && !i.replied) { await i.message?.edit(noEph(o)); return i.deleteReply().catch(() => {}); }
       return orig.update(o);
     };
   }
-  if (orig.showModal) i.showModal = async (m) => { done(); i.__modal = true; return orig.showModal(m); };
+  if (orig.showModal) i.showModal = async (m) => { i.__modal = true; await done(); return orig.showModal(m); };
 }
 
 async function handleInteraction(i) {
