@@ -107,11 +107,26 @@ function defaultGuild() {
     tickets: {},  // channelId -> { number, userId, tryb, pln, waluta, metoda, claimedBy, status, … }
     dailyLc: {},  // 'RRRR-MM-DD' -> { count, amount, messageId }
     counters: { ticket: 0, lc: 0 },
-    cenniki: {},  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
+    cenniki: startCenniki(),  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     panels: {},   // typ panelu -> { channelId, messageId, url } (gdzie wysłano /panel — do przycisków-linków)
     skup: { min: 20, procent: '40-70%', oferty: [] }, // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
+}
+
+/** Cenniki ze screenów (start, gdy serwer nie ma jeszcze żadnego). */
+const START_CENNIKI = [
+  ['Anarchia Lifesteal', 10500, '10500', 11000, '11000', null],
+  ['Anarchia Boxpvp', 16000, '16k', 17000, '17k', null],
+  ['Minestar Skypvp', 3.5, '3.5', 4, '4', 'odlamki'],
+  ['Minestar Lifesteal', 4500, '4500', 5000, '5000', null],
+  ['Strycha Lifesteal', 6000, '6000', null, null, '$'],
+];
+function startCenniki() {
+  return Object.fromEntries(START_CENNIKI.map(([name, rate, rateText, rate50, rate50Text, unit]) => {
+    const key = cennikKey(name);
+    return [key, { key, name, rate, rateText, rate50, rate50Text, unit, emoji: null, updatedAt: null, panel: null }];
+  }));
 }
 
 function guild(id) {
@@ -126,7 +141,7 @@ function guild(id) {
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
-      g.cenniki = saved.cenniki ?? {};
+      g.cenniki = saved.cenniki ?? startCenniki();
       g.tickets = saved.tickets ?? {};
       g.limits = saved.limits ?? {};
       g.dailyLc = saved.dailyLc ?? {};
@@ -2545,6 +2560,8 @@ function selfTest() {
   assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
   assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
   const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const sc = startCenniki();
+  assert(Object.keys(sc).length === 5 && receiveFor(sc['anarchia-lifesteal'], 30).amount === 315000 && receiveFor(sc['anarchia-lifesteal'], 50).amount === 550000 && receiveFor(sc['minestar-skypvp'], 30).amount === 105 && receiveFor(sc['anarchia-boxpvp'], 50).amount === 850000 && receiveFor(sc['strycha-lifesteal'], 60).amount === 360000, 'cenniki ze screenów');
   const tlv = JSON.stringify(ticketLogView({ type: 'zakup', userId: '5', pln: 30, status: 'done', lcNumber: 2892, claimedBy: '7' }, { channelName: '〢🛒・zakup-minestar-sky', ownerName: 'ziemniak213', closerName: 'cazbl', fileName: 'transkrypcja-1.html' }, g).toJSON());
   assert(tlv.includes('TRANSKRYPCJA TICKETA') && tlv.includes('**Kanał:** `〢🛒・zakup-minestar-sky`') && tlv.includes('**Właściciel:** `ziemniak213`') && tlv.includes('**Zamknięty przez:** `cazbl`') && tlv.includes('**Kategoria:** `zakup`') && tlv.includes('**Kwota:** `30 PLN`') && tlv.includes('Zrealizowany — potwierdzony w legit checku #2892') && tlv.includes('attachment://transkrypcja-1.html'), 'log ticketu jak wzór');
   assert(JSON.stringify(ticketLogView({ type: 'pomoc', userId: '5', status: 'closed', reason: 'rozwiązane' }, { channelName: 'x' }, g).toJSON()).includes('Zamknięty — rozwiązane') && mdToHtml('**a** `b`', { user: (x) => x, role: (x) => x, channel: (x) => x }).includes('<b>a</b>'), 'log pomocy + HTML');
