@@ -29,6 +29,7 @@ import {
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
+  UserSelectMenuBuilder,
   parseEmoji,
 } from 'discord.js';
 
@@ -1067,67 +1068,91 @@ const serverSelect = (g, required = true) => new StringSelectMenuBuilder().setCu
   .addOptions(Object.values(g.cenniki).slice(0, MAX_CENNIKI).map((c) => ({ label: upper(c.name).slice(0, 100), value: c.key, ...(c.emoji ? { emoji: parseEmoji(c.emoji) } : {}) })));
 
 function ticketOpenModal(g, type = 'zakup') {
-  const text = (id, label, placeholder, paragraph = false, required = true, max = 100) => new LabelBuilder().setLabel(label).setTextInputComponent(
-    new TextInputBuilder().setCustomId(id).setStyle(paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short).setPlaceholder(placeholder).setMaxLength(max).setRequired(required));
-  const hasServers = Object.keys(g.cenniki).length > 0;
+  const text = (id, label, placeholder, max = 100) => new LabelBuilder().setLabel(label).setTextInputComponent(
+    new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setPlaceholder(placeholder).setMaxLength(max).setRequired(true));
+  // Sprzedaż: same nazwy metod (prowizje dotyczą tylko płacenia przy zakupie).
+  const methodSelect = (withFees) => new StringSelectMenuBuilder().setCustomId('metoda').setPlaceholder('❌ × Nie wybrano metody płatności')
+    .addOptions(PAYMENT_METHODS.map((x) => ({ label: (withFees ? `${x.label} - ${feeText(x)}` : x.label).slice(0, 100), value: x.key, emoji: parseEmoji(x.emoji) })));
   const m = new ModalBuilder().setCustomId(`tk:form:${type}`).setTitle('Tworzenie ticketa');
   if (type === 'zakup') {
     return m.addLabelComponents(
-      text('pln', 'Za ile?', 'Przykład: 150', false, true, 12),
+      text('pln', 'Za ile?', 'Przykład: 150', 12),
       new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g)),
-      new LabelBuilder().setLabel('Czym płacisz?').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('metoda').setPlaceholder('❌ × Nie wybrano metody płatności')
-        .addOptions(PAYMENT_METHODS.map((x) => ({ label: `${x.label} - ${feeText(x)}`.slice(0, 100), value: x.key, emoji: parseEmoji(x.emoji) })))),
+      new LabelBuilder().setLabel('Czym płacisz?').setStringSelectMenuComponent(methodSelect(true)),
     );
   }
   if (type === 'sprzedaz') {
     return m.addLabelComponents(
-      text('co', 'Co sprzedajesz?', 'Przykład: 500k waluty, itemy…', true, true, 300),
-      ...(hasServers ? [new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g))] : []),
-      text('cena', 'Ile chcesz za to?', 'Przykład: 50 PLN', false, false, 50),
+      text('co', 'Co chcesz sprzedać?', 'Przykład: 1M', 100),
+      new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g)),
+      new LabelBuilder().setLabel('Czym chcesz otrzymać pieniądze?').setStringSelectMenuComponent(methodSelect(false)),
     );
   }
-  if (type === 'nagroda') {
-    return m.addLabelComponents(
-      text('za_co', 'Za co nagroda?', 'Przykład: konkurs, zaproszenia', false, true, 100),
-      ...(hasServers ? [new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g, false))] : []),
-      text('nick', 'Twój nick w grze', 'Przykład: Steve123', false, true, 40),
-    );
-  }
-  return m.addLabelComponents(text('opis', 'Opisz problem / pytanie', 'Napisz, w czym możemy pomóc…', true, true, 1000));
+  if (type === 'nagroda') return m.addLabelComponents(text('za_co', 'Za co chcesz odebrać nagrode?', 'Przykład: za 10 zaproszeń', 200));
+  return m.addLabelComponents(text('opis', 'W jakiej sprawie robisz ticketa?', 'Przykład: Chcialbym nawiazac wspolprace', 1000));
 }
 
+// Zakup / sprzedaż: ❌ zamknij · 🔒 przejmij / odprzejmij · ⚙️ ustawienia. Nagroda / pomoc: ❌ zamknij · ⚙️ ustawienia.
+const CLAIMABLE = new Set(['zakup', 'sprzedaz']);
+
 function ticketCardView(t, g) {
-  const type = TICKET_TYPES[t.type ?? 'zakup'];
-  const status = t.status === 'done' ? `${emojis.tak} **Zrealizowany**` : t.status === 'failed' ? `${emojis.nie} **Niezrealizowany**`
-    : t.status === 'closed' ? '🔐 **Zamknięty**' : t.claimedBy ? `🔒 Przejęty przez <@${t.claimedBy}>` : '⏳ Czeka na obsługę';
-  const open = !t.status;
-  const buttons = open ? [[
-    t.claimedBy
-      ? new ButtonBuilder().setCustomId('tk:unclaim').setLabel('Odprzejmij').setEmoji('🔓').setStyle(ButtonStyle.Secondary)
-      : new ButtonBuilder().setCustomId('tk:claim').setLabel('Przejmij').setEmoji('🔒').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('tk:close').setLabel('Zamknij').setEmoji('🔐').setStyle(ButtonStyle.Danger),
-  ]] : [];
-  const row = (label, value) => `> ${emojis.arrow} **${label}:** ${value}`;
-  const details = {
+  const type = t.type ?? 'zakup';
+  const row = (label, value) => `> ${emojis.arrow} × **${label}:** ${value}`;
+  const info = {
     zakup: () => [
-      row('Za ile', code(fmtPln(t.pln))),
-      row('Serwer', upper(t.tryb)),
-      row('Czym płaci', `${code(t.metoda)}${t.fee ? ` · prowizja ${code(fmtPln(t.fee))}` : ''}`),
-      row('Otrzyma', `${code(fmtGame(t.waluta, t.unit))}${t.plus50 ? ` (stawka ${PROG_50}+)` : ''}`),
+      row('Za ile?', code(fmtNum(t.pln))),
+      row('Serwer', code(t.tryb)),
+      row('Metoda płatności', code(t.metoda)),
+      row('Klient otrzyma', code(`${fmtShort(t.waluta)}${t.unit ? `${t.unit === '$' ? '' : ' '}${t.unit}` : ''}`)),
     ],
-    sprzedaz: () => [row('Co sprzedaje', t.co), t.tryb ? row('Serwer', upper(t.tryb)) : null, t.cena ? row('Cena', code(t.cena)) : null],
-    nagroda: () => [row('Za co', t.zaCo), t.tryb ? row('Serwer', upper(t.tryb)) : null, row('Nick w grze', code(t.nick))],
-    pomoc: () => [row('Opis', t.opis)],
-  }[t.type ?? 'zakup']();
+    sprzedaz: () => [row('Co sprzedaje?', code(t.co)), row('Serwer', code(t.tryb)), row('Czym chce otrzymać pieniądze?', code(t.metoda))],
+    nagroda: () => [row('Za co odbiera nagrodę?', code(t.zaCo))],
+    pomoc: () => [row('W jakiej sprawie?', t.opis)],
+  }[type]();
+  const status = t.status === 'done' ? `-# ${emojis.tak} Zrealizowany` : t.status === 'failed' ? `-# ${emojis.nie} Niezrealizowany`
+    : t.status === 'closed' ? '-# 🔐 Zamknięty' : t.claimedBy ? `-# 🔒 Przejęty przez <@${t.claimedBy}>` : null;
+  const btn = (id, emoji, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setEmoji(emoji).setStyle(style);
+  const buttons = t.status ? [] : [[
+    btn('tk:close', '❌'),
+    ...(CLAIMABLE.has(type) ? [btn('tk:claim', t.claimedBy ? '🔓' : '🔒', t.claimedBy ? ButtonStyle.Success : ButtonStyle.Secondary)] : []),
+    btn('tk:settings', '⚙️'),
+  ]];
   return panel({
-    title: `${type.title} #${t.number}`, g,
+    title: `${TICKET_TYPES[type].title} #${t.number}`, g,
     blocks: [
-      [row('Klient', `<@${t.userId}>`), ...details],
-      row('Status', status),
-      open && (t.type ?? 'zakup') === 'zakup' ? `-# ${emojis.arrow} Realizator przejmie ticket i poda dane do płatności. Nie wysyłaj pieniędzy przed przejęciem ticketu.` : null,
-      open && t.type !== 'zakup' ? `-# ${emojis.arrow} Obsługa zaraz się odezwie. Prosimy o cierpliwość — bez pingowania.` : null,
+      [
+        `- ${emojis.arrow} × **Informacje o kliencie:**`,
+        row('Ping', `<@${t.userId}>`),
+        row('Nick', code(t.nick ?? t.userId)),
+        row('ID', code(t.userId)),
+      ],
+      [`- ${emojis.arrow} × **Informacje o tickecie:**`, ...info],
+      status,
     ],
     rows: buttons,
+  });
+}
+
+function ticketSettingsView(g) {
+  return panel({
+    title: 'Ustawienia Ticketu', g,
+    blocks: [`> ${emojis.arrow} **Wybierz, co chcesz zrobić z ticketem.**`],
+    rows: [[new StringSelectMenuBuilder().setCustomId('tk:set').setPlaceholder('⚙️ | Wybierz opcję…').addOptions(
+      { label: 'Dodaj osobę', value: 'add', emoji: '➕', description: 'Daj komuś dostęp do ticketu.' },
+      { label: 'Usuń osobę', value: 'remove', emoji: '➖', description: 'Zabierz komuś dostęp do ticketu.' },
+      { label: 'Powiadom użytkownika', value: 'notify', emoji: '🔔', description: 'Wyślij klientowi DM z linkiem do ticketu.' },
+      { label: 'Zamknij', value: 'close', emoji: '❌', description: 'Zamknij ticket.' },
+    )]],
+  });
+}
+
+function notifyDmView(g, channel) {
+  return panel({
+    title: 'Jesteś Wzywany!', g,
+    blocks: [[
+      `> ${emojis.arrow} **Obsługa czeka na Ciebie w tickecie** na ${brand.name}.`,
+      `> ${emojis.arrow} Przejdź do ticketu: ${channel.url}`,
+    ]],
   });
 }
 
@@ -1248,8 +1273,12 @@ async function openTicket(i, type) {
     const fee = feeFor(m, pln);
     const r = receiveFor(c, pln - fee);
     extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, waluta: r.amount, plus50: r.plus50 };
-  } else if (tt === 'sprzedaz') extra = { co: val('co').slice(0, 300), tryb: c?.name ?? null, cena: val('cena').slice(0, 50) || null };
-  else if (tt === 'nagroda') extra = { zaCo: val('za_co').slice(0, 100), tryb: c?.name ?? null, nick: val('nick').slice(0, 40) };
+  } else if (tt === 'sprzedaz') {
+    const m = methodOf(sel('metoda'));
+    if (!c) return replyV2(i, fail('Wybierz serwer z listy.'));
+    if (!m) return replyV2(i, fail('Wybierz, czym chcesz otrzymać pieniądze.'));
+    extra = { co: val('co').slice(0, 100), tryb: c.name, metoda: m.label };
+  } else if (tt === 'nagroda') extra = { zaCo: val('za_co').slice(0, 200) };
   else extra = { opis: val('opis').slice(0, 1000) };
   const existing = Object.entries(g.tickets).find(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
   if (existing) return replyV2(i, fail(`Masz już otwarty ticket: <#${existing[0]}>`));
@@ -1267,7 +1296,7 @@ async function openTicket(i, type) {
   const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: g.settings.ticketCategoryId ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return i.editReply(v2(fail('Nie mogę utworzyć kanału — bot potrzebuje „Zarządzanie kanałami”.')));
-  const t = { type: tt, number, userId: i.user.id, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
+  const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
   const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
   return i.editReply(v2(ok(`Ticket utworzony: ${channel}`)));
@@ -1337,12 +1366,14 @@ async function failTicket(i, closeOnly = false) {
   setTimeout(() => i.channel.delete(closeOnly ? 'Ticket zamknięty' : 'Ticket niezrealizowany').catch(() => {}), 5_000);
 }
 
+const notifyCooldown = new Map();
+
 async function handleTicketInteraction(i) {
   const [, action, arg] = i.customId.split(':');
   const g = guild(i.guildId);
   if (action === 'type' && i.isStringSelectMenu()) {
     const type = i.values[0];
-    if ((type === 'zakup') && !Object.keys(g.cenniki).length) return replyV2(i, fail('Sklep nie ma jeszcze cenników.'));
+    if ((type === 'zakup' || type === 'sprzedaz') && !Object.keys(g.cenniki).length) return replyV2(i, fail('Sklep nie ma jeszcze cenników (serwerów).'));
     await i.showModal(ticketOpenModal(g, type));
     // Menu wraca do „Nic jeszcze nie wybrałeś!”, żeby dało się wybrać to samo ponownie.
     return void i.message.edit({ ...v2(ticketPanelView(g)), attachments: [] }).catch(() => {});
@@ -1351,33 +1382,73 @@ async function handleTicketInteraction(i) {
   const t = g.tickets[i.channelId];
   if (!t) return replyV2(i, fail('To nie jest kanał ticketu.'));
   if (t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
-  if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko realizatorzy mogą to zrobić.'));
-  const canClose = t.claimedBy === i.user.id || isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
+  if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko obsługa ticketów może to zrobić.'));
+  const type = t.type ?? 'zakup';
+  const boss = isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
+  // Przejęty ticket zamyka ten, kto przejął (albo owner); nieprzejęty — każdy z obsługi.
+  const canClose = !t.claimedBy || t.claimedBy === i.user.id || boss;
+  const refreshCard = (gg) => i.message.edit({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
+
   if (action === 'claim') {
-    if (t.claimedBy) return replyV2(i, fail(`Ticket przejął już <@${t.claimedBy}>.`));
+    if (!CLAIMABLE.has(type)) return replyV2(i, fail('Tego ticketu nie przejmuje się.'));
+    if (t.claimedBy) {
+      if (t.claimedBy !== i.user.id && !boss) return replyV2(i, fail(`Ticket przejął <@${t.claimedBy}> — tylko on (albo owner) może go odprzejąć.`));
+      const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = null; });
+      await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
+      return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> 🔓 <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
+    }
     if (t.userId === i.user.id) return replyV2(i, fail('Nie możesz przejąć własnego ticketu.'));
     const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
-    await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, g), allowedMentions: { parse: [] } }), attachments: [] });
-    return i.followUp(v2(panel({ title: 'Ticket Przejęty', g: gg, blocks: [[`> 🔒 <@${i.user.id}> przejął ticket i zaraz poda dane do płatności, <@${t.userId}>.`]] }), { allowedMentions: { users: [t.userId] } }));
+    await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
+    return i.followUp(v2(panel({ title: 'Ticket Przejęty', g: gg, blocks: [[`> 🔒 <@${i.user.id}> przejął ticket i zaraz się odezwie, <@${t.userId}>.`]] }), { allowedMentions: { users: [t.userId] } }));
   }
-  if (action === 'unclaim') {
-    if (!canClose) return replyV2(i, fail('Odprzejąć może tylko ten, kto przejął, albo owner.'));
-    const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = null; });
-    return i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, g), allowedMentions: { parse: [] } }), attachments: [] });
+
+  if (action === 'settings') return replyV2(i, ticketSettingsView(g));
+  if (action === 'set' && i.isStringSelectMenu()) {
+    const opt = i.values[0];
+    if (opt === 'close') return closeFlow(i, t, type, canClose, g);
+    if (opt === 'notify') {
+      const last = notifyCooldown.get(i.channelId) ?? 0;
+      if (Date.now() - last < 60_000) return replyV2(i, fail(`Klienta można wezwać raz na minutę — spróbuj ${ts(last + 60_000)}.`));
+      notifyCooldown.set(i.channelId, Date.now());
+      const user = await i.client.users.fetch(t.userId).catch(() => null);
+      const sent = await user?.send(v2(notifyDmView(g, i.channel))).then(() => true).catch(() => false);
+      return replyV2(i, sent ? ok(`Wysłano wezwanie do <@${t.userId}>.`) : fail('Nie mogę wysłać DM — klient ma zablokowane wiadomości prywatne.'));
+    }
+    return replyV2(i, panel({
+      title: opt === 'add' ? 'Dodaj Osobę' : 'Usuń Osobę', g,
+      blocks: [`> ${emojis.arrow} **Wybierz osobę** z listy poniżej.`],
+      rows: [[new UserSelectMenuBuilder().setCustomId(opt === 'add' ? 'tk:adduser' : 'tk:remuser').setPlaceholder('👤 | Wybierz osobę…')]],
+    }));
   }
-  if (!canClose) return replyV2(i, fail(t.claimedBy ? 'Zamknąć może tylko ten, kto przejął ticket, albo owner.' : 'Najpierw przejmij ticket.'));
-  if (action === 'close' && (t.type ?? 'zakup') !== 'zakup') return i.showModal(failModal(true));
-  if (action === 'close') {
-    return replyV2(i, panel({ title: 'Zamknij Ticket', g, blocks: [`> ${emojis.arrow} **Jak zakończył się zakup #${t.number}?**`], rows: [[
-      new ButtonBuilder().setCustomId('tk:done').setLabel('Zrealizowane').setEmoji(emojis.tak).setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('tk:fail').setLabel('Niezrealizowane').setEmoji(emojis.nie).setStyle(ButtonStyle.Danger),
-    ]] }));
+  if ((action === 'adduser' || action === 'remuser') && i.isUserSelectMenu()) {
+    const userId = i.values[0];
+    if (action === 'remuser' && userId === t.userId) return replyV2(i, fail('Nie można usunąć klienta z jego ticketu.'));
+    const done = action === 'adduser'
+      ? await i.channel.permissionOverwrites.edit(userId, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true }, { reason: `Dodał ${i.user.tag}` }).then(() => true).catch(() => false)
+      : await i.channel.permissionOverwrites.delete(userId, `Usunął ${i.user.tag}`).then(() => true).catch(() => false);
+    if (!done) return replyV2(i, fail('Nie udało się — bot potrzebuje „Zarządzanie kanałami”.'));
+    await i.channel.send(v2(panel({ title: action === 'adduser' ? 'Dodano Osobę' : 'Usunięto Osobę', g, blocks: [[`> ${emojis.arrow} <@${i.user.id}> ${action === 'adduser' ? 'dodał(a)' : 'usunął/ęła'} <@${userId}> ${action === 'adduser' ? 'do ticketu' : 'z ticketu'}.`]] }), { allowedMentions: { parse: [] } })).catch(() => {});
+    return replyV2(i, ok(action === 'adduser' ? `Dodano <@${userId}> do ticketu.` : `Usunięto <@${userId}> z ticketu.`));
   }
+
+  if (action === 'close') return closeFlow(i, t, type, canClose, g);
+  if (!canClose) return replyV2(i, fail('Zamknąć może tylko ten, kto przejął ticket, albo owner.'));
   if (action === 'done') return i.showModal(doneModal(t));
   if (action === 'fail') return i.showModal(failModal());
   if (action === 'doneform') return completeTicket(i);
   if (action === 'failform') return failTicket(i);
   if (action === 'closeform') return failTicket(i, true);
+}
+
+/** ❌: zakup → wybór Zrealizowane / Niezrealizowane (jak w PLN Exchange); reszta → zamknięcie z powodem. */
+function closeFlow(i, t, type, canClose, g) {
+  if (!canClose) return replyV2(i, fail('Zamknąć może tylko ten, kto przejął ticket, albo owner.'));
+  if (type !== 'zakup') return i.showModal(failModal(true));
+  return replyV2(i, panel({ title: 'Zamknij Ticket', g, blocks: [`> ${emojis.arrow} **Jak zakończył się zakup #${t.number}?**`], rows: [[
+    new ButtonBuilder().setCustomId('tk:done').setLabel('Zrealizowane').setEmoji(emojis.tak).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('tk:fail').setLabel('Niezrealizowane').setEmoji(emojis.nie).setStyle(ButtonStyle.Danger),
+  ]] }));
 }
 
 // ─── /panel — wysyłanie paneli ─────────────────────────────────────────
@@ -1715,7 +1786,7 @@ async function handleInteraction(i) {
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
   }
-  if ((i.isButton() || i.isModalSubmit() || i.isStringSelectMenu()) && i.inGuild() && i.customId.startsWith('tk:')) {
+  if ((i.isButton() || i.isModalSubmit() || i.isStringSelectMenu() || i.isUserSelectMenu()) && i.inGuild() && i.customId.startsWith('tk:')) {
     return handleTicketInteraction(i).catch(async (err) => {
       console.error('Ticket:', err);
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
@@ -1976,7 +2047,7 @@ function selfTest() {
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
-    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '500k', tryb: 'Donut SMP', cena: '40 PLN' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'konkurs', nick: 'Steve' }, g), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -1996,6 +2067,14 @@ function selfTest() {
   assert(feeFor(methodOf('blik'), 150) === 0 && feeFor(methodOf('kodblik'), 150) === 15 && feeFor(methodOf('kodblik'), 20) === 3 && feeFor(methodOf('mypsc'), 20) === 10 && feeFor(methodOf('mypsc'), 5) === 5, 'prowizje metod (z minimum)');
   const tp = JSON.stringify(ticketPanelView(g).toJSON());
   assert(tp.includes('❌ | Nic jeszcze nie wybrałeś!') && tp.includes('× ZAKUP') && tp.includes('× SPRZEDAZ') && tp.includes('× ODBIÓR NAGRODY') && tp.includes('× PROBLEM/PYTANIE') && tp.includes('Kliknij, aby uzyskać pomoc.'), 'panel ticketów jak na screenie');
+  const sm = JSON.stringify(ticketOpenModal(g, 'sprzedaz').toJSON());
+  assert(sm.includes('Co chcesz sprzedać?') && sm.includes('Przykład: 1M') && sm.includes('Na jakim serwerze?') && sm.includes('Czym chcesz otrzymać pieniądze?') && sm.includes('"label":"KOD BLIK"') && !sm.includes('prowizji'), 'sprzedaż: serwer i metoda z listy, bez prowizji');
+  assert(JSON.stringify(ticketOpenModal(g, 'nagroda').toJSON()).includes('Za co chcesz odebrać nagrode?') && JSON.stringify(ticketOpenModal(g, 'pomoc').toJSON()).includes('W jakiej sprawie robisz ticketa?'), 'nagroda / pomoc jak na screenach');
+  const card = (x) => JSON.stringify(ticketCardView(x, g).toJSON());
+  const zc = card({ ...tk, nick: 'oporowieckusio', pln: 5, tryb: 'Minestar Skypvp', metoda: 'blik', waluta: 17, unit: '$' });
+  assert(zc.includes('Informacje o kliencie') && zc.includes('Ping:** <@5>') && zc.includes('Nick:** `oporowieckusio`') && zc.includes('Za ile?:** `5`') && zc.includes('Klient otrzyma:** `17$`') && zc.includes('tk:close') && zc.includes('tk:claim') && zc.includes('tk:settings'), 'karta zakupu: ❌ 🔒 ⚙️');
+  const pc = card({ type: 'pomoc', number: 5, userId: '5', opis: 'x' });
+  assert(pc.includes('tk:close') && pc.includes('tk:settings') && !pc.includes('tk:claim'), 'pomoc: tylko ❌ i ⚙️');
   const om = JSON.stringify(ticketOpenModal(g, 'zakup').toJSON());
   assert(om.includes('Tworzenie ticketa') && om.includes('Za ile?') && om.includes('Przykład: 150') && om.includes('Na jakim serwerze?') && om.includes('Czym płacisz?') && om.includes('KOD BLIK - 10% prowizji (min. 3 PLN)') && om.includes('ANARCHIA LIFESTEAL'), 'okienko zakupu jak na screenie');
   const owner = (id, roles = []) => ({ id, guild: { ownerId: 'O' }, roles: { cache: new Set(roles) } });

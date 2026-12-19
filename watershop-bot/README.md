@@ -78,20 +78,23 @@ Panel wysyłasz przez `/panel typ:Czy legit`. Stary panel ze 118 reakcjami nie m
 
 `/ustawienia tickety kategoria:#TICKETY realizator:@Realizator`, potem `/panel typ:Tickety`. Panel ma menu **„❌ | Nic jeszcze nie wybrałeś!”**:
 
-| Opcja | Okienko „Tworzenie ticketa” |
-| --- | --- |
-| **× ZAKUP** — Kliknij, aby coś zakupić. | **Za ile?** (Przykład: 150), **Na jakim serwerze?** (lista z cenników, z emotką serwera), **Czym płacisz?** (metody z prowizją) |
-| **× SPRZEDAZ** — Kliknij, aby coś sprzedać. | Co sprzedajesz?, Na jakim serwerze?, Ile chcesz za to? |
-| **× ODBIÓR NAGRODY** — Kliknij, aby odebrać nagrodę. | Za co nagroda?, Na jakim serwerze?, Twój nick w grze |
-| **× PROBLEM/PYTANIE** — Kliknij, aby uzyskać pomoc. | Opisz problem / pytanie |
+| Opcja | Okienko „Tworzenie ticketa” | Przyciski w tickecie |
+| --- | --- | --- |
+| **× ZAKUP** — Kliknij, aby coś zakupić. | **Za ile?** (Przykład: 150), **Na jakim serwerze?** (lista serwerów z cenników), **Czym płacisz?** (metody z prowizją) | ❌ 🔒 ⚙️ |
+| **× SPRZEDAZ** — Kliknij, aby coś sprzedać. | **Co chcesz sprzedać?** (Przykład: 1M), **Na jakim serwerze?** (lista), **Czym chcesz otrzymać pieniądze?** (lista metod — bez prowizji) | ❌ 🔒 ⚙️ |
+| **× ODBIÓR NAGRODY** — Kliknij, aby odebrać nagrodę. | **Za co chcesz odebrać nagrode?** (Przykład: za 10 zaproszeń) | ❌ ⚙️ |
+| **× PROBLEM/PYTANIE** — Kliknij, aby uzyskać pomoc. | **W jakiej sprawie robisz ticketa?** (Przykład: Chcialbym nawiazac wspolprace) | ❌ ⚙️ |
 
 Metody płatności i prowizje są w `index.js` w `PAYMENT_METHODS`: BLIK 0%, KOD BLIK 10% (min. 3 PLN), PAYSAFECARD Z PARAGONEM 15%, PAYSAFECARD BEZ PARAGONU 20%, PAYPAL 10% (min. 3 PLN), MYPSC 25% (min. 10 PLN), LTC 0%. Przy zakupie bot odejmuje prowizję od kwoty i z cennika liczy, **ile klient otrzyma** (od 50 PLN po stawce 50+).
 
-Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nick`, `❗〢pomoc-nick`) widzą klient, realizatorzy i ownerzy. Jeden otwarty ticket na osobę.
-- **Przejmij / Odprzejmij** — realizatorzy (rola z `/ustawienia tickety`), ownerzy i osoby z „Zarządzanie serwerem”. Klient nie przejmie własnego ticketu.
-- **Zamknij** — ten, kto przejął, albo owner. W **zakupie** wybór **Zrealizowane / Niezrealizowane**; w pozostałych — okienko z powodem.
-- **Zrealizowane** → okienko: **kwota (PLN), ile waluty kupił, serwer, metoda płatności** (uzupełnione z ticketu — poprawiasz, jeśli coś się zmieniło). Bot wysyła kartę **LEGIT CHECK #N** na kanał LC (sprzedawca, klient, kwota, kupiona waluta, serwer, metoda, przycisk „Zakup został potwierdzony”, ikona serwera), podbija licznik w nazwie kanału (`legit·check→2892`), odświeża **DZIENNE LC**, wysyła klientowi podziękowanie w DM i zamyka kanał po 10 s.
-- **Niezrealizowane** → powód, kanał znika po 5 s.
+Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nick`, `❗〢pomoc-nick`) widzą klient, realizatorzy i ownerzy. Jeden otwarty ticket na osobę. Karta ticketu: **× Informacje o kliencie** (ping, nick, ID) i **× Informacje o tickecie** (dane z formularza), pod spodem przyciski:
+- **🔒 kłódka** (zakup, sprzedaż) — przejmij; drugie kliknięcie (🔓) — odprzejmij. Odprzejąć może ten, kto przejął, albo owner.
+- **❌** — zamknij. W **zakupie** wybór **Zrealizowane / Niezrealizowane** (jak w PLN Exchange); w sprzedaży, nagrodzie i pomocy — zamknięcie z **powodem**. Przejęty ticket zamyka ten, kto przejął, albo owner; nieprzejęty — każdy z obsługi.
+- **⚙️ ustawienia** — menu: **Dodaj osobę**, **Usuń osobę** (wybór z listy — dostęp do kanału), **Powiadom użytkownika** (DM „Jesteś wzywany!” z linkiem do ticketu, raz na minutę), **Zamknij**.
+
+Obsługa ticketów = rola realizatorów (`/ustawienia tickety`), ownerzy i osoby z „Zarządzanie serwerem”. Klient nie ma dostępu do przycisków.
+
+**Zrealizowane** (zakup) → okienko: **kwota (PLN), ile waluty kupił, serwer, metoda płatności** (uzupełnione z ticketu — poprawiasz, jeśli coś się zmieniło). Bot wysyła kartę **LEGIT CHECK #N** na kanał LC (sprzedawca, klient, kwota, kupiona waluta, serwer, metoda, przycisk „Zakup został potwierdzony”, ikona serwera), podbija licznik w nazwie kanału (`legit·check→2892`), odświeża **DZIENNE LC**, wysyła klientowi podziękowanie w DM i zamyka kanał po 10 s. **Niezrealizowane** / zamknięcie z powodem → kanał znika po 5 s.
 
 ## Legit checki i dzienne LC
 
