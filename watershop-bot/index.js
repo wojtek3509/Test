@@ -1,4 +1,4 @@
-// Water Shop™ Bot: powitania, zaproszenia, konkursy i „Czy legit” (Components V2).
+// Water Shop™ Bot: powitania, zaproszenia, konkursy, „Czy legit”, cenniki i kalkulator walut (Components V2).
 // Zaproszenie liczy się tylko wtedy, gdy konto osoby, która weszła, ma więcej niż miesiąc (30 dni).
 // Uruchomienie: npm install && node index.js      (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
@@ -16,13 +16,18 @@ import {
   ContainerBuilder,
   Events,
   GatewayIntentBits,
+  LabelBuilder,
   MessageFlags,
+  ModalBuilder,
   PermissionFlagsBits,
   REST,
   Routes,
   SeparatorBuilder,
   SlashCommandBuilder,
+  StringSelectMenuBuilder,
   TextDisplayBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } from 'discord.js';
 
 
@@ -92,6 +97,7 @@ function defaultGuild() {
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
+    cenniki: {},  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
 }
@@ -108,6 +114,7 @@ function guild(id) {
       g.invites = saved.invites ?? {};
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
+      g.cenniki = saved.cenniki ?? {};
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
       g.readOnly = true;
@@ -209,7 +216,7 @@ const title = (text, _emoji, big = false) => {
 };
 const arrowRow = (label, value) => `> ${emojis.arrow} **${label}:** ${value}`;
 const line = (emoji, text) => `> ${emoji} × ${text}`;
-const footerText = () => `-# ${brand.titleEmoji} © ${new Date().getFullYear()} ${brand.name}`;
+const footerText = (extra) => `-# ${brand.titleEmoji} © ${new Date().getFullYear()} ${brand.name}${extra ? ` × ${extra}` : ''}`;
 
 /** Linia między częściami panelu: tytuł | treść | baner | stopka (kilka bloków tekstu pod rząd bez linii). */
 function addSeparators(c) {
@@ -245,18 +252,20 @@ function blockText(b) {
     .join('\n');
 }
 
-function panel({ title: t, emoji, big = false, blocks = [], g = null, banner = null, rows = [] }) {
+// bannerLast: przyciski nad banerem (jak w cennikach); footerExtra: dopisek w stopce.
+function panel({ title: t, emoji, big = false, blocks = [], g = null, banner = null, rows = [], bannerLast = false, footerExtra = null }) {
   const c = new ContainerBuilder().setAccentColor(ACCENT);
   if (t) c.addTextDisplayComponents((x) => x.setContent(title(t, emoji, big)));
   for (const b of blocks) {
     const text = blockText(b);
     if (text) c.addTextDisplayComponents((x) => x.setContent(text));
   }
-  if (banner) addBanner(c, g, banner);
+  if (banner && !bannerLast) addBanner(c, g, banner);
   for (const r of rows) if (r?.length) c.addActionRowComponents((ar) => ar.setComponents(...r));
+  if (banner && bannerLast) addBanner(c, g, banner);
   addSeparators(c);
   c.addSeparatorComponents((sp) => sp.setDivider(true));
-  c.addTextDisplayComponents((x) => x.setContent(footerText()));
+  c.addTextDisplayComponents((x) => x.setContent(footerText(footerExtra)));
   return c;
 }
 
@@ -266,10 +275,10 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 
 
 // ─── Banery (folder banery/ obok index.js) ─────────────────────────────
-// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png (też .jpg/.webp/.gif).
+// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -605,6 +614,221 @@ function parseMessageRef(str, fallbackChannelId) {
 }
 
 
+// ─── Cenniki trybów + kalkulator walut ─────────────────────────────────
+// Cennik: ile waluty z gry dostaje się za 1 PLN, osobna stawka dla zakupów od 50 PLN („Stawka 50+”).
+// Kalkulator: „Ile otrzymam?” (PLN → waluta) i „Ile muszę dać?” (waluta → PLN), tryb wybierany w okienku.
+
+const PROG_50 = 50; // od tej kwoty (PLN) obowiązuje stawka 50+
+const MAX_CENNIKI = 25; // limit listy wyboru Discorda
+
+const cennikKey = (name) => String(name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'tryb';
+
+/** „16k”, „10 500”, „3,5”, „1.2m”, „200 K” → liczba (null gdy źle). */
+function parseAmount(str) {
+  const m = /^([\d\s.,]+)\s*(k{1,2}|m|mln)?\s*(zł|zl|pln|\$)?$/i.exec(String(str ?? '').trim());
+  if (!m) return null;
+  let raw = m[1].replace(/\s/g, '');
+  if (/^\d{1,3}([.,]\d{3})+$/.test(raw) && !m[2]) raw = raw.replace(/[.,]/g, ''); // 10.500 / 10,500 = tysiące
+  else raw = raw.replace(',', '.');
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const mult = { k: 1e3, kk: 1e6, m: 1e6, mln: 1e6 }[(m[2] ?? '').toLowerCase()] ?? 1;
+  return n * mult;
+}
+
+const fmtNum = (n) => Number(n).toLocaleString('pl-PL', { maximumFractionDigits: 2 }).replace(/\u00a0/g, ' ');
+/** 210000 → „210k”, 1500000 → „1.5m”, 950 → „950”. */
+const fmtShort = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}m` : n >= 1e3 ? `${+(n / 1e3).toFixed(2)}k` : fmtNum(n));
+const fmtGame = (n, unit) => {
+  const short = fmtShort(n);
+  const full = fmtNum(n);
+  return `${full}${short !== full ? ` (${short})` : ''}${unit ? ` ${unit}` : ''}`;
+};
+const fmtPln = (n) => `${Number(n).toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\u00a0/g, ' ')} PLN`;
+const rate50Of = (c) => (c.rate50 > 0 ? c.rate50 : c.rate);
+// Stawka tak, jak ją wpisano (np. „16k”, „10500”), a gdy brak — skrót liczby.
+const rateText = (c) => c.rateText || fmtShort(c.rate);
+const rate50Text = (c) => (c.rate50 > 0 ? (c.rate50Text || fmtShort(c.rate50)) : rateText(c));
+
+/** Ile waluty za `pln` PLN (od 50 PLN — stawka 50+). */
+function receiveFor(c, pln) {
+  const rate = pln >= PROG_50 ? rate50Of(c) : c.rate;
+  return { amount: pln * rate, rate, plus50: pln >= PROG_50 && rate50Of(c) !== c.rate };
+}
+
+/** Najmniej PLN, żeby dostać `want` waluty (do 50 PLN zwykła stawka, od 50 PLN — 50+). Zaokrąglone w górę do grosza. */
+function payFor(c, want) {
+  const up = (x) => Math.ceil(x * 100 - 1e-6) / 100;
+  const options = [];
+  const normal = up(want / c.rate);
+  if (normal < PROG_50) options.push({ pln: normal, rate: c.rate, plus50: false });
+  const big = Math.max(PROG_50, up(want / rate50Of(c)));
+  options.push({ pln: big, rate: rate50Of(c), plus50: rate50Of(c) !== c.rate });
+  return options.sort((a, b) => a.pln - b.pln)[0];
+}
+
+function cennikView(c, g) {
+  const unit = c.unit ? ` ${c.unit}` : '';
+  return panel({
+    title: `Cennik ${c.name}`, g, banner: 'cenniki', bannerLast: true, footerExtra: `cennik ${c.name.toLowerCase()}`,
+    blocks: [
+      [
+        `> ${emojis.arrow} **Tryb:** ${c.name}`,
+        `> ${emojis.arrow} **Za 1 PLN otrzymasz:** ${code(`${rateText(c)}${unit}`)}`,
+        `> ${emojis.arrow} **Za 1 PLN w zakupach powyżej ${PROG_50} PLN otrzymasz:** ${code(`${rate50Text(c)}${unit}`)}`,
+      ],
+      `> ${emojis.arrow} Cennik jest automatycznie odczytywany przez kalkulator walut.`,
+    ],
+    rows: [[
+      new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji('💵').setStyle(ButtonStyle.Secondary),
+    ]],
+  });
+}
+
+function cennikListView(g) {
+  const list = Object.values(g.cenniki);
+  return panel({
+    title: 'Cenniki', g,
+    blocks: [list.length
+      ? list.map((c) => `> ${emojis.arrow} **${c.name}** — 1 PLN = ${code(`${rateText(c)}${c.unit ? ` ${c.unit}` : ''}`)} · ${PROG_50}+: ${code(rate50Text(c))}${c.panel ? ` · <#${c.panel.channelId}>` : ''}`).join('\n')
+      : '> *Brak cenników — `/cennik dodaj`.*'],
+  });
+}
+
+function kalkulatorView(g) {
+  return panel({
+    title: 'Kalkulator', g, banner: 'kalkulator',
+    blocks: [
+      `> 💸 × **Skorzystaj z naszego zaawansowanego kalkulatora i sprawdź już teraz:**`,
+      [
+        `> ${emojis.arrow} × Ile **otrzymasz** na wybranym trybie za daną kwotę`,
+        `> ${emojis.arrow} × Ile **musisz dać** na wybranym trybie za daną kwotę`,
+      ],
+    ],
+    rows: [[
+      new ButtonBuilder().setCustomId('calc:receive').setLabel('Ile otrzymam?').setEmoji(emojis.arrow).setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('calc:send').setLabel('Ile muszę dać?').setEmoji(emojis.arrow).setStyle(ButtonStyle.Secondary),
+    ]],
+  });
+}
+
+function calcModal(g, kind) {
+  const select = new StringSelectMenuBuilder().setCustomId('tryb').setPlaceholder('Wybierz tryb')
+    .addOptions(Object.values(g.cenniki).slice(0, MAX_CENNIKI).map((c) => ({
+      label: c.name.slice(0, 100), value: c.key,
+      description: `1 PLN = ${fmtShort(c.rate)}${c.unit ? ` ${c.unit}` : ''} · ${PROG_50}+ PLN: ${fmtShort(rate50Of(c))}`.slice(0, 100),
+    })));
+  return new ModalBuilder().setCustomId(`calc:form:${kind}`).setTitle(kind === 'send' ? 'Ile muszę dać?' : 'Ile otrzymam?').addLabelComponents(
+    new LabelBuilder().setLabel('TRYB:').setStringSelectMenuComponent(select),
+    new LabelBuilder().setLabel(kind === 'send' ? 'ILE WALUTY CHCESZ OTRZYMAĆ:' : 'ILE PLN CHCESZ WYDAĆ:')
+      .setDescription(kind === 'send' ? 'Np. 200k, 1.5m, 4 (k = tysiąc, m = milion)' : 'Np. 20 albo 12,50')
+      .setTextInputComponent(new TextInputBuilder().setCustomId('amount').setStyle(TextInputStyle.Short).setPlaceholder(kind === 'send' ? '200k' : '20').setMaxLength(20).setRequired(true)),
+  );
+}
+
+function calcResultView(g, c, kind, amount) {
+  const unit = c.unit;
+  if (kind === 'send') {
+    const p = payFor(c, amount);
+    return panel({
+      title: 'Kalkulator', g,
+      blocks: [
+        [
+          `> ${emojis.arrow} **Tryb:** ${c.name}`,
+          `> ${emojis.arrow} **Chcesz otrzymać:** ${code(fmtGame(amount, unit))}`,
+          `> ${emojis.arrow} **Stawka:** ${code(`1 PLN = ${p.plus50 ? rate50Text(c) : rateText(c)}${unit ? ` ${unit}` : ''}`)}${p.plus50 ? ` (stawka ${PROG_50}+)` : ''}`,
+        ],
+        `> 💸 × **Musisz dać:** ${code(fmtPln(p.pln))}`,
+        p.plus50 && p.pln === PROG_50 && amount < PROG_50 * rate50Of(c)
+          ? `-# Za ${PROG_50} PLN dostaniesz nawet ${fmtGame(PROG_50 * rate50Of(c), unit)} — taniej niż po zwykłej stawce.`
+          : null,
+      ],
+    });
+  }
+  const r = receiveFor(c, amount);
+  const more = !r.plus50 && rate50Of(c) > c.rate ? receiveFor(c, PROG_50) : null;
+  return panel({
+    title: 'Kalkulator', g,
+    blocks: [
+      [
+        `> ${emojis.arrow} **Tryb:** ${c.name}`,
+        `> ${emojis.arrow} **Płacisz:** ${code(fmtPln(amount))}`,
+        `> ${emojis.arrow} **Stawka:** ${code(`1 PLN = ${r.plus50 ? rate50Text(c) : rateText(c)}${unit ? ` ${unit}` : ''}`)}${r.plus50 ? ` (stawka ${PROG_50}+)` : ''}`,
+      ],
+      `> 💸 × **Otrzymasz:** ${code(fmtGame(r.amount, unit))}`,
+      more ? `-# Od ${PROG_50} PLN stawka jest lepsza: za ${PROG_50} PLN dostaniesz ${fmtGame(more.amount, unit)}.` : null,
+    ],
+  });
+}
+
+function cennikEditModal(c, plus50 = false) {
+  const input = (id, label, value, placeholder, required = true) => new LabelBuilder().setLabel(label).setTextInputComponent(
+    new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setValue(value ?? '').setPlaceholder(placeholder).setMaxLength(40).setRequired(required));
+  if (plus50) {
+    return new ModalBuilder().setCustomId(`cennik:form50:${c.key}`).setTitle(`Stawka ${PROG_50}+ — ${c.name}`.slice(0, 45)).addLabelComponents(
+      input('rate50', `ZA 1 PLN OD ${PROG_50} PLN:`, rate50Text(c), 'Np. 11000 albo 17k'));
+  }
+  return new ModalBuilder().setCustomId(`cennik:form:${c.key}`).setTitle(`Cennik — ${c.name}`.slice(0, 45)).addLabelComponents(
+    input('name', 'NAZWA TRYBU:', c.name, 'Np. Anarchia Lifesteal'),
+    input('rate', 'ZA 1 PLN OTRZYMASZ:', rateText(c), 'Np. 10500 albo 16k'),
+    input('unit', 'JEDNOSTKA (OPCJONALNIE):', c.unit ?? '', 'Np. odłamki, $ — puste = bez', false),
+  );
+}
+
+/** Odświeża panel cennika na kanale (po zmianie stawki). */
+async function refreshCennikPanel(dg, g, c) {
+  if (!c.panel) return;
+  const ch = await dg.channels.fetch(c.panel.channelId).catch(() => null);
+  const msg = ch ? await ch.messages.fetch(c.panel.messageId).catch(() => null) : null;
+  if (!msg) return;
+  await msg.edit({ ...v2(cennikView(c, g)), attachments: [] }).catch((e) => console.error('Cennik (odświeżenie panelu):', e.message));
+}
+
+const canManage = (member) => member.permissions.has(PermissionFlagsBits.ManageGuild);
+
+/** Przyciski i okienka kalkulatora / cenników. Zwraca true, gdy obsłużone. */
+async function handleCennikInteraction(i) {
+  const [ns, action, key] = i.customId.split(':');
+  if (ns !== 'calc' && ns !== 'cennik') return false;
+  const g = guild(i.guildId);
+
+  if (ns === 'calc' && i.isButton()) {
+    if (!Object.keys(g.cenniki).length) return void (await replyV2(i, fail('Nie ma jeszcze żadnego cennika.')));
+    return void (await i.showModal(calcModal(g, action === 'send' ? 'send' : 'receive')));
+  }
+  if (ns === 'calc' && i.isModalSubmit()) {
+    const kind = key === 'send' ? 'send' : 'receive';
+    const c = g.cenniki[i.fields.getStringSelectValues('tryb')?.[0]];
+    if (!c) return void (await replyV2(i, fail('Ten cennik już nie istnieje.')));
+    const amount = parseAmount(i.fields.getTextInputValue('amount'));
+    if (!amount) return void (await replyV2(i, fail(kind === 'send' ? 'Podaj ilość, np. `200k`, `1.5m`, `4`.' : 'Podaj kwotę w PLN, np. `20`.')));
+    return void (await replyV2(i, calcResultView(g, c, kind, amount)));
+  }
+
+  // Cennik: Zmień cennik / Stawka 50+ — tylko zarząd (Zarządzanie serwerem).
+  const c = g.cenniki[key];
+  if (!c) return void (await replyV2(i, fail('Nie znalazłem tego cennika.')));
+  if (!canManage(i.member)) return void (await replyV2(i, fail('Cennik może zmieniać tylko administracja.')));
+  if (i.isButton()) return void (await i.showModal(cennikEditModal(c, action === 'plus50')));
+  if (!i.isModalSubmit()) return true;
+  const field = (id) => i.fields.getTextInputValue(id)?.trim() ?? '';
+  if (action === 'form50') {
+    const rate50 = parseAmount(field('rate50'));
+    if (!rate50) return void (await replyV2(i, fail('Podaj stawkę, np. `11000` albo `17k`.')));
+    const gg = updateGuild(i.guildId, (x) => { Object.assign(x.cenniki[key], { rate50, rate50Text: field('rate50').slice(0, 20) }); });
+    await refreshCennikPanel(i.guild, gg, gg.cenniki[key]);
+    return void (await replyV2(i, ok(`Stawka ${PROG_50}+ dla **${c.name}**: 1 PLN = \`${fmtShort(rate50)}\`.`)));
+  }
+  const rate = parseAmount(field('rate'));
+  const name = field('name').slice(0, 60);
+  if (!rate || !name) return void (await replyV2(i, fail('Podaj nazwę i stawkę, np. `10500` albo `16k`.')));
+  const gg = updateGuild(i.guildId, (x) => Object.assign(x.cenniki[key], { name, rate, rateText: field('rate').slice(0, 20), unit: field('unit').slice(0, 20) || null }));
+  await refreshCennikPanel(i.guild, gg, gg.cenniki[key]);
+  return void (await replyV2(i, ok(`Cennik **${name}**: 1 PLN = \`${fmtShort(rate)}\`.`)));
+}
+
+
 // ═══ KOMENDY SLASH ═════════════════════════════════════════════════════
 
 const commands = new Map();
@@ -786,6 +1010,59 @@ command(
   },
 );
 
+command(
+  new SlashCommandBuilder()
+    .setName('cennik').setDescription('Cenniki trybów (kalkulator walut)').setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand((s) => s.setName('dodaj').setDescription('Dodaj tryb i wyślij panel cennika')
+      .addStringOption((o) => o.setName('nazwa').setDescription('Np. Anarchia Lifesteal').setRequired(true).setMaxLength(60))
+      .addStringOption((o) => o.setName('stawka').setDescription('Ile za 1 PLN, np. 10500 albo 16k').setRequired(true))
+      .addStringOption((o) => o.setName('stawka50').setDescription(`Ile za 1 PLN od ${PROG_50} PLN (puste = jak zwykła)`))
+      .addStringOption((o) => o.setName('jednostka').setDescription('Np. odłamki, $ (puste = bez)').setMaxLength(20))
+      .addChannelOption((o) => o.setName('channel').setDescription('Kanał panelu (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('panel').setDescription('Wyślij panel cennika jeszcze raz')
+      .addStringOption((o) => o.setName('nazwa').setDescription('Tryb').setRequired(true).setAutocomplete(true))
+      .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
+    .addSubcommand((s) => s.setName('usun').setDescription('Usuń tryb')
+      .addStringOption((o) => o.setName('nazwa').setDescription('Tryb').setRequired(true).setAutocomplete(true)))
+    .addSubcommand((s) => s.setName('lista').setDescription('Wszystkie cenniki'))
+    .addSubcommand((s) => s.setName('kalkulator').setDescription('Wyślij panel kalkulatora')
+      .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText))),
+  async (i) => {
+    const sub = i.options.getSubcommand();
+    const g = guild(i.guildId);
+    const channel = i.options.getChannel('channel') ?? i.channel;
+    if (sub === 'lista') return replyV2(i, cennikListView(g));
+    if (sub === 'kalkulator') {
+      const msg = await channel.send(v2(kalkulatorView(g)));
+      return replyV2(i, ok(`Kalkulator wysłany: ${msg.url}`));
+    }
+    if (sub === 'dodaj') {
+      const name = i.options.getString('nazwa').trim();
+      const key = cennikKey(name);
+      const rate = parseAmount(i.options.getString('stawka'));
+      const s50 = i.options.getString('stawka50');
+      const rate50 = s50 ? parseAmount(s50) : null;
+      if (!rate || (s50 && !rate50)) return replyV2(i, fail('Stawka to liczba, np. `10500`, `16k`, `3.5`.'));
+      if (!g.cenniki[key] && Object.keys(g.cenniki).length >= MAX_CENNIKI) return replyV2(i, fail(`Najwyżej ${MAX_CENNIKI} cenników (limit listy w kalkulatorze).`));
+      const c = { key, name, rate, rateText: i.options.getString('stawka').trim().slice(0, 20), rate50, rate50Text: rate50 ? s50.trim().slice(0, 20) : null, unit: i.options.getString('jednostka')?.trim() || null, panel: g.cenniki[key]?.panel ?? null };
+      const msg = await channel.send(v2(cennikView(c, g)));
+      updateGuild(i.guildId, (x) => { x.cenniki[key] = { ...c, panel: { channelId: channel.id, messageId: msg.id } }; });
+      return replyV2(i, ok(`Cennik **${name}** gotowy: ${msg.url}`));
+    }
+    const key = i.options.getString('nazwa');
+    const c = g.cenniki[key] ?? Object.values(g.cenniki).find((x) => x.name.toLowerCase() === key.toLowerCase());
+    if (!c) return replyV2(i, fail('Nie ma takiego trybu — `/cennik lista`.'));
+    if (sub === 'usun') {
+      updateGuild(i.guildId, (x) => { delete x.cenniki[c.key]; });
+      return replyV2(i, ok(`Usunięto cennik **${c.name}** (panel na kanale usuń ręcznie).`));
+    }
+    const msg = await channel.send(v2(cennikView(c, g)));
+    updateGuild(i.guildId, (x) => { x.cenniki[c.key].panel = { channelId: channel.id, messageId: msg.id }; });
+    return replyV2(i, ok(`Panel wysłany: ${msg.url}`));
+  },
+);
+
 /** Przyciski konkursu: Dołącz (drugie kliknięcie = wypisz się) i Lista uczestników. */
 async function handleKonkursButton(i, action) {
   const g = guild(i.guildId);
@@ -810,6 +1087,18 @@ async function handleInteraction(i) {
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
+  }
+  if ((i.isButton() || i.isModalSubmit()) && i.inGuild() && /^(calc|cennik):/.test(i.customId)) {
+    return handleCennikInteraction(i).catch(async (err) => {
+      console.error('Kalkulator / cennik:', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
+  if (i.isAutocomplete() && i.inGuild() && i.commandName === 'cennik') {
+    const q = String(i.options.getFocused() ?? '').toLowerCase();
+    const list = Object.values(guild(i.guildId).cenniki).filter((c) => c.name.toLowerCase().includes(q)).slice(0, 25);
+    return i.respond(list.map((c) => ({ name: c.name.slice(0, 100), value: c.key }))).catch(() => {});
   }
   if (!i.isChatInputCommand() || !i.inGuild()) return;
   const cmd = commands.get(i.commandName);
@@ -1010,6 +1299,27 @@ function selfTest() {
   const pr = parseMessageRef('https://discord.com/channels/1/22/333', 'x');
   assert(pr.channelId === '22' && pr.messageId === '333' && parseMessageRef('123456789012345678', 'c').channelId === 'c' && !parseMessageRef('abc', 'c'), 'link / ID wiadomości');
 
+  // Cenniki i kalkulator (stawki ze screenów: Anarchia Lifesteal 10500 / 11000, Minestar SkyPvP 3.5 / 4 odłamki).
+  assert(parseAmount('16k') === 16000 && parseAmount('10 500') === 10500 && parseAmount('3,5') === 3.5 && parseAmount('1.5m') === 1_500_000 && parseAmount('200 K') === 200_000 && parseAmount('10.500') === 10500 && parseAmount('20 zł') === 20, 'parsowanie kwot');
+  assert(parseAmount('abc') === null && parseAmount('0') === null && parseAmount('-5') === null, 'złe kwoty odrzucone');
+  const ls = { key: 'anarchia-lifesteal', name: 'Anarchia Lifesteal', rate: 10500, rate50: 11000, unit: null };
+  const sky = { key: 'minestar-skypvp', name: 'Minestar SkyPvP', rate: 3.5, rate50: 4, unit: 'odłamki' };
+  g.cenniki = { [ls.key]: ls, [sky.key]: sky };
+  assert(cennikKey('Minestar Łódź SkyPvP!') === 'minestar-lodz-skypvp', 'klucz cennika');
+  assert(receiveFor(ls, 20).amount === 210_000 && !receiveFor(ls, 20).plus50, '20 PLN = 210k (zwykła stawka)');
+  assert(receiveFor(ls, 50).amount === 550_000 && receiveFor(ls, 50).plus50, '50 PLN = 550k (stawka 50+)');
+  assert(payFor(ls, 210_000).pln === 20, '210k kosztuje 20 PLN');
+  assert(payFor(ls, 500_000).pln === 47.62, '500k: 47.62 PLN po zwykłej stawce (taniej niż 50 PLN)');
+  assert(payFor(ls, 530_000).pln === 50 && payFor(ls, 530_000).plus50, '530k: wystarczy 50 PLN ze stawką 50+ (zamiast 50.48)');
+  assert(payFor(ls, 1_100_000).pln === 100, '1.1m = 100 PLN po stawce 50+');
+  assert(payFor(sky, 200).pln === 50 && payFor(sky, 7).pln === 2, 'odłamki: 200 = 50 PLN, 7 = 2 PLN');
+  assert(payFor({ rate: 1000, rate50: null }, 100_000).pln === 100, 'bez stawki 50+ liczy zwykłą');
+  assert(fmtGame(210000, null) === '210 000 (210k)' && fmtGame(4, 'odłamki') === '4 odłamki', 'format wyniku');
+  const cv = JSON.stringify(cennikView(ls, g).toJSON());
+  assert(cv.includes('Cennik Anarchia Lifesteal') && cv.includes('`10.5k`') && cv.includes('`11k`') && JSON.stringify(cennikView({ ...ls, rateText: '10500', rate50Text: '11000' }, g).toJSON()).includes('`10500`') && cv.includes('cennik anarchia lifesteal') && cv.includes('cennik:plus50:anarchia-lifesteal'), 'panel cennika');
+  const rv = JSON.stringify(calcResultView(g, ls, 'receive', 20).toJSON());
+  assert(rv.includes('210 000 (210k)') && rv.includes('550 000 (550k)'), 'wynik kalkulatora z podpowiedzią 50+');
+
   // Panele: walidacja w discord.js i limit 4000 znaków.
   const fakeGuild = { id: '1', memberCount: 123, vanityURLCode: null };
   const fakeUser = { id: 'b', username: 'tester', tag: 'tester', createdTimestamp: young, toString: () => '<@b>' };
@@ -1017,6 +1327,7 @@ function selfTest() {
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
+    cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
   for (const v of views) {
@@ -1025,6 +1336,7 @@ function selfTest() {
     assert(chars <= 4000, `panel w limicie 4000 znaków (${chars})`);
   }
   for (const cmd of commands.values()) cmd.data.toJSON();
+  calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
 

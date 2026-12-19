@@ -1,4 +1,4 @@
-# Water Shop™ Bot: powitania, zaproszenia, konkursy i Czy legit
+# Water Shop™ Bot: powitania, zaproszenia, konkursy, Czy legit, cenniki i kalkulator
 
 Bot na Discorda dla **Water Shop™**, cały w **Components V2**, w stylu Water Shop™ (tytuł `🌊 ・ Water Shop™ × …`, fala przed wierszami, stopka `© 2026 Water Shop™`):
 
@@ -58,6 +58,11 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 | `/czylegit panel [channel]` | Zarządzanie serwerem | Wysyła panel „Czy Jesteśmy Legit”, bot dodaje reakcje TAK i NIE |
 | `/czylegit podepnij message` | Zarządzanie serwerem | Podpina istniejącą wiadomość (np. stary panel ze starego bota, z jego reakcjami). Link do wiadomości albo ID, gdy wpisujesz na tym samym kanale |
 | `/czylegit pokaz` | Zarządzanie serwerem | Ile jest reakcji TAK |
+| `/cennik dodaj nazwa stawka [stawka50] [jednostka] [channel]` | Zarządzanie serwerem | Dodaje tryb i wysyła panel cennika. Stawka = ile waluty za 1 PLN (`10500`, `16k`, `3.5`), `stawka50` = ile za 1 PLN od 50 PLN, `jednostka` np. `odłamki` |
+| `/cennik panel nazwa [channel]` | Zarządzanie serwerem | Wysyła panel cennika jeszcze raz (np. na inny kanał) |
+| `/cennik usun nazwa` | Zarządzanie serwerem | Usuwa tryb |
+| `/cennik lista` | Zarządzanie serwerem | Wszystkie cenniki |
+| `/cennik kalkulator [channel]` | Zarządzanie serwerem | Wysyła panel kalkulatora |
 
 ## Czy legit
 
@@ -65,13 +70,30 @@ Panel `🌊 ・ Water Shop™ × Czy Jesteśmy Legit` z reakcjami <a:watershopCH
 
 Stary panel ze 118 reakcjami nie musi znikać: `/czylegit podepnij message:<link do wiadomości>` i bot pilnuje reakcji NIE na nim.
 
+## Cenniki i kalkulator walut
+
+**Cennik** (panel `🌊 ・ Water Shop™ × Cennik Anarchia Lifesteal`): tryb, ile za 1 PLN i ile za 1 PLN w zakupach od 50 PLN. Przyciski **Zmień cennik** (nazwa, stawka, jednostka) i **Stawka 50+** otwierają okienko, ale działają tylko dla administracji (Zarządzanie serwerem). Po zmianie panel na kanale odświeża się sam. Stawka wyświetla się tak, jak ją wpiszesz (`10500` albo `16k`).
+
+**Kalkulator** (panel `🌊 ・ Water Shop™ × Kalkulator`): przyciski **Ile otrzymam?** i **Ile muszę dać?** otwierają okienko z listą trybów (z cenników) i polem na kwotę. Wynik widzi tylko klikający.
+- *Ile otrzymam?* — podajesz PLN, np. `20` → `210 000 (210k)`. Od 50 PLN liczy stawkę 50+; poniżej 50 PLN podpowiada, ile dostałbyś za 50 PLN.
+- *Ile muszę dać?* — podajesz ilość waluty, np. `200k`, `1.5m`, `4` → najmniejsza kwota w PLN (zaokrąglona w górę do grosza). Jeśli taniej wychodzi dobić do 50 PLN i wziąć stawkę 50+, kalkulator to policzy (np. 530k na Lifesteal = 50 PLN zamiast 50,48 PLN).
+
+Przykład z obecnych cenników:
+```
+/cennik dodaj nazwa:Anarchia Lifesteal stawka:10500 stawka50:11000
+/cennik dodaj nazwa:Anarchia BoxPvP stawka:16k stawka50:17k
+/cennik dodaj nazwa:Minestar SkyPvP stawka:3.5 stawka50:4 jednostka:odłamki
+/cennik dodaj nazwa:Minestar Lifesteal stawka:4500 stawka50:5000
+/cennik kalkulator
+```
+
 ## Konkursy
 
 Jak w PLN Exchange: panel `🎁 WATERSHOP × KONKURS` z nagrodą, liczbą zwycięzców, końcem, uczestnikami, **wymaganiami** i organizatorem. Po zakończeniu (samo po czasie albo `/konkurs zakoncz`) panel zmienia się na `KONKURS ZAKOŃCZONY` i **nic nie znika**: zostają wymagania, liczba zwycięzców, organizator i data zakończenia, a dochodzą zwycięzcy. Bot pinguje zwycięzców odpowiedzią pod panelem. Konkurs, który skończył się, gdy bot był wyłączony, kończy się zaraz po starcie.
 
 ## Banery
 
-Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
+Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit), `cenniki.png` (panele cenników), `kalkulator.png` (kalkulator). Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
 
 ## Emoji
 
