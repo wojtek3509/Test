@@ -171,3 +171,11 @@ Zapisują się w `data/serwery/<ID serwera>.json`. Zapis idzie najpierw do pliku
 - `/skup oferta serwer:Anarchia Lifesteal co:100k cena:5.5 - 6 zł` — dodaj / zmień ofertę (ta sama nazwa = zmiana ceny).
 - `/skup usun oferta:` — usuń ofertę. `/skup zasady min:20 procent:40-70%` — tekst na górze panelu.
 - Panel odświeża się sam po każdej zmianie. Banery: `banery/sprzedaj.png`, `banery/metody.png`.
+
+## Emotki
+
+Folder `emotki/` obok `index.js` zawiera pliki `watershopNAZWA.png` (65 emotek bota). Przy starcie bot sam wgrywa je do **emotek aplikacji** (Developer Portal → Emojis) i używa ich w panelach, przyciskach i listach. Podmienisz plik, a przy następnym starcie bot podmieni emotkę. Brak pliku oznacza, że zostaje zwykłe emoji. W konsoli zobaczysz np. `😀 Emotki: 65/65 własnych`.
+
+**Emotki serwerów w cennikach:** wrzuć do `emotki/` plik z nazwą trybu bez spacji, wielkimi literami: `watershopANARCHIALIFESTEAL.png`, `watershopANARCHIABOXPVP.png`, `watershopMINESTARSKYPVP.png`, `watershopMINESTARLIFESTEAL.png`, `watershopSTRYCHALIFESTEAL.png`. Emotka pojawi się na liście serwerów w tickecie i w skupie. Albo wpisz kod emotki przy `/cennik dodaj emoji:<:nazwa:id>`.
+
+Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/panel` (cenniki odświeżają się same przy starcie).

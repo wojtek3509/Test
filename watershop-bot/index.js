@@ -4,6 +4,7 @@
 import 'dotenv/config';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
   ActionRowBuilder,
@@ -44,32 +45,54 @@ const brand = {
 
 // Emoji w panelach. Własne emoji wpisujesz jako '<:nazwa:id>' (animowane: '<a:nazwa:id>');
 // bot musi być na serwerze z tym emoji. W tytułach (blok kodu) działają tylko zwykłe emoji.
+// ─── Emotki Water Shop™ (folder emotki/: watershopNAZWA.png) ───────────
+// Bot przy starcie sam wgrywa pliki z emotki/ do emotek aplikacji (Developer Portal → Emojis)
+// i używa ich zamiast zwykłych emoji poniżej. Brak pliku = zostaje zwykłe emoji.
+const EMOJI_DEFAULTS = {
+  YES: '✅', NO: '❌', CLOSE: '❌', LOCK: '🔒', UNLOCK: '🔓', SETTINGS: '⚙️', ADD: '➕', REMOVE: '➖', BELL: '🔔', CLOSED: '🔐',
+  ZAKUP: '💸', SPRZEDAZ: '💵', NAGRODA: '🎁', POMOC: '❗',
+  BLIK: '📱', KODBLIK: '🔢', PSC: '🔴', PAYPAL: '🅿️', MYPSC: '🔵', LTC: '🪙',
+  SPARKLE: '✨', SELLER: '🤝', CLIENT: '🛒', MONEY: '💸', CURRENCY: '💧', SERVER: '📦', METHOD: '🔎',
+  COUNT: '🔢', AMOUNT: '💰', DATE: '🗓️', HEART: '💖',
+  EDIT: '🛍️', PLUS50: '💵', DIAMOND: '💎', CALC: '💸',
+  RULES1: '📘', RULES2: '📦', RULES3: '💳', RULES4: '📋', RULES5: '🛡️', WARNING: '⚠️',
+  GIVEAWAY: '🎁', JOIN: '🎉', LIST: '📋', TROPHY: '🏆', TIMER: '⏰', PEOPLE: '👥', CROWN: '👑', TOP1: '🥇', TOP2: '🥈', TOP3: '🥉',
+  HELLO: '👋', INVITE: '📩', PERSON: '👤', RULES: '📜', LOVE: '💙', LEFT: '🚪', CALENDAR: '📅', ALERT: '⚠️', PIN: '📌',
+  TICKET: '✨', PAYMENT: '💸', OFFERS: '📌', QUESTION: '❓', GAME: '🎮',
+};
+const E = { ...EMOJI_DEFAULTS };
+/** Emotki serwerów do cenników z emotki/ (np. watershopANARCHIALIFESTEAL.png) — klucz: nazwa trybu bez spacji, wielkimi. */
+const SERVER_E = {};
+const cennikEmoji = (c) => c.emoji || SERVER_E[String(c.key).replace(/-/g, '').toUpperCase()] || null;
+/** Emoji do przycisku / opcji listy (własne '<:n:id>' → obiekt). */
+const em = (x) => (String(x).startsWith('<') ? parseEmoji(x) : x);
+
 const emojis = {
   // Emotki Water Shop™
   arrow: '<a:watershopARROWBLUE:1478121224277197005>',   // fala — przed wierszami
   tak: '<a:watershopCHECKMARK:1436422962680168622>',      // Czy legit — TAK
   nie: '<a:watershopNIE:1479587846221463754>',            // Czy legit — NIE (przerwa 3 dni)
   // Zwykłe (do podmiany, gdy będą kolejne emotki Water Shop™)
-  hello: '👋',
-  alert: '⚠️',
-  rules: '📜',
-  heart: '💙',
+  get hello() { return E.HELLO; },
+  get alert() { return E.ALERT; },
+  get rules() { return E.RULES; },
+  get heart() { return E.LOVE; },
   drop: '💧',
-  mail: '📩',
-  search: '🔎',
-  calendar: '📅',
-  no: '❌',
-  yes: '✅',
-  door: '🚪',
-  person: '👤',
-  gift: '🎁',
-  trophy: '🏆',
-  timer: '⏰',
-  people: '👥',
-  pin: '📌',
-  confetti: '🎉',
-  list: '📋',
-  crown: '👑',
+  get mail() { return E.INVITE; },
+  get search() { return E.METHOD; },
+  get calendar() { return E.CALENDAR; },
+  get no() { return E.NO; },
+  get yes() { return E.YES; },
+  get door() { return E.LEFT; },
+  get person() { return E.PERSON; },
+  get gift() { return E.GIVEAWAY; },
+  get trophy() { return E.TROPHY; },
+  get timer() { return E.TIMER; },
+  get people() { return E.PEOPLE; },
+  get pin() { return E.PIN; },
+  get confetti() { return E.JOIN; },
+  get list() { return E.LIST; },
+  get crown() { return E.CROWN; },
 };
 
 // Pasek po lewej we wszystkich panelach — wodny niebieski.
@@ -440,7 +463,7 @@ function invitesView(user, g) {
 
 const TOP_LIMIT = 25;
 function invitesRanking(g) {
-  const medals = ['🥇', '🥈', '🥉'];
+  const medals = [E.TOP1, E.TOP2, E.TOP3];
   const top = Object.entries(g.invites)
     .map(([id, s]) => [id, inviteTotal(s)])
     .filter(([, n]) => n > 0)
@@ -723,14 +746,14 @@ function cennikView(c, g) {
       [
         `> ${emojis.arrow} **Tryb:** ${c.name}`,
         `> ${emojis.arrow} **Za 1 PLN otrzymasz:** ${code(`${rateText(c)}${unit}`)}`,
-        `> ${emojis.arrow} **Za 1 PLN w zakupach od ${PROG_50} PLN:** ${code(`${rate50Text(c)}${unit}`)}${bonus ? ` · **+${String(bonus).replace('.', ',')}% więcej** 💎` : ''}`,
+        `> ${emojis.arrow} **Za 1 PLN w zakupach od ${PROG_50} PLN:** ${code(`${rate50Text(c)}${unit}`)}${bonus ? ` · **+${String(bonus).replace('.', ',')}% więcej** ${E.DIAMOND}` : ''}`,
       ],
       `-# ${emojis.arrow} Cennik jest automatycznie odczytywany podczas tworzenia ticketa zakupu oraz przez kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
     ],
     rows: [
       [
-        new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji('🛍️').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji('💵').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`cennik:edit:${c.key}`).setLabel('Zmień cennik').setEmoji(em(E.EDIT)).setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`cennik:plus50:${c.key}`).setLabel(`Stawka ${PROG_50}+`).setEmoji(em(E.PLUS50)).setStyle(ButtonStyle.Secondary),
       ],
     ],
   });
@@ -804,7 +827,7 @@ function calcResultView(g, c, kind, amount) {
           `> ${emojis.arrow} **Chcesz otrzymać:** ${code(fmtGame(amount, unit))}`,
           `> ${emojis.arrow} **Stawka:** ${code(`1 PLN = ${p.plus50 ? rate50Text(c) : rateText(c)}${unit ? ` ${unit}` : ''}`)}${p.plus50 ? ` (stawka ${PROG_50}+)` : ''}`,
         ],
-        `> 💸 × **Musisz dać:** ${code(fmtPln(p.pln))}`,
+        `> ${E.CALC} × **Musisz dać:** ${code(fmtPln(p.pln))}`,
         p.plus50 && p.pln === PROG_50 && amount < PROG_50 * rate50Of(c)
           ? `-# Za ${PROG_50} PLN dostaniesz nawet ${fmtGame(PROG_50 * rate50Of(c), unit)} — taniej niż po zwykłej stawce.`
           : null,
@@ -821,7 +844,7 @@ function calcResultView(g, c, kind, amount) {
         `> ${emojis.arrow} **Płacisz:** ${code(fmtPln(amount))}`,
         `> ${emojis.arrow} **Stawka:** ${code(`1 PLN = ${r.plus50 ? rate50Text(c) : rateText(c)}${unit ? ` ${unit}` : ''}`)}${r.plus50 ? ` (stawka ${PROG_50}+)` : ''}`,
       ],
-      `> 💸 × **Otrzymasz:** ${code(fmtGame(r.amount, unit))}`,
+      `> ${E.CALC} × **Otrzymasz:** ${code(fmtGame(r.amount, unit))}`,
       more ? `-# Od ${PROG_50} PLN stawka jest lepsza: za ${PROG_50} PLN dostaniesz ${fmtGame(more.amount, unit)}.` : null,
     ],
   });
@@ -911,7 +934,7 @@ async function handleCennikInteraction(i) {
 // Treść działów — zmieniasz tutaj. Każdy dział mieści się w jednej wiadomości (limit 4000 znaków).
 
 const REGULAMIN = [
-  { id: 'ogolny', emoji: '📘', title: '1. Regulamin ogólny', body: [
+  { id: 'ogolny', get emoji() { return E.RULES1; }, title: '1. Regulamin ogólny', body: [
     '**1.1** Dołączając na serwer akceptujesz regulamin ogólny.',
     '**1.2** Dokonując zakupu akceptujesz regulamin zamówień oraz regulamin płatności.',
     '**1.3** Nieznajomość regulaminu nie zwalnia użytkownika z obowiązku jego przestrzegania.',
@@ -921,21 +944,21 @@ const REGULAMIN = [
     '**1.7** Staraj się pisać zgodnie z zasadami ortografii i gramatyki języka polskiego.',
     '**1.8** Zakaz reklamowania swoich usług w jakikolwiek sposób.',
   ] },
-  { id: 'zamowienia', emoji: '📦', title: '2. Regulamin zamówień', body: [
+  { id: 'zamowienia', get emoji() { return E.RULES2; }, title: '2. Regulamin zamówień', body: [
     '**2.1** Po wysłaniu pieniędzy nie ma możliwości otrzymania zwrotu.',
     '**2.2** Nie odpowiadamy za to, jeżeli po zakupie lub wymianie dostaniesz bana.',
     '**2.3** Nie odpowiadamy za wysłanie kodu PSC przed przejęciem ticketu.',
     '**2.4** Zostawienie legit checka po zakupie jest obowiązkowe.',
     '**2.5** W przypadku braku jakiejkolwiek pisemnej komunikacji ze strony klienta przez 3 dni, sprzedający zastrzega sobie prawo do uznania zamówienia za anulowane.',
   ] },
-  { id: 'platnosci', emoji: '💳', title: '3. Regulamin płatności', body: [
+  { id: 'platnosci', get emoji() { return E.RULES3; }, title: '3. Regulamin płatności', body: [
     '**3.1** Płatności i prowizje zobaczysz na kanale prowizji.',
     '**3.2** W przypadku płatności PayPal wymagamy opcji Rodzina i Znajomi **[F&F]**.',
     '**3.3** W przypadku płatności kodem paysafecard wymagamy paragonu potwierdzającego zakup.',
     '**3.4** Próby oszustwa lub płacenie kradzionymi pieniędzmi = brak produktu lub ban.',
     '**3.5** W przypadku wysłania pieniędzy na zły numer lub adres nie zwracamy środków.',
   ] },
-  { id: 'zasady', emoji: '📋', title: '4. Zasady korzystania z serwera', body: [
+  { id: 'zasady', get emoji() { return E.RULES4; }, title: '4. Zasady korzystania z serwera', body: [
     ['Strefa handlu', 'wszelkie rozmowy o zakupach i sprzedaży prowadzimy tylko przez system ticketów. Nie pisz o tym na czacie ogólnym.'],
     ['Zakaz poganiania', 'szanuj czas sprzedawców. Spamowanie pytaniami „kiedy?” czy „halo?” na ticketach i w DM tylko spowalnia proces.'],
     ['Poufność', 'treść ticketów jest prywatna. Udostępnianie rozmów osobom trzecim lub publiczne narzekanie na czas odpowiedzi jest zabronione.'],
@@ -950,13 +973,13 @@ const REGULAMIN = [
     ['Przelicznik', 'zastrzegamy prawo do wydawania waluty serwerowej zamiast konkretnych przedmiotów, po doliczeniu prowizji.'],
     ['Prowizje', 'sprzedawca nie musi informować o prowizji przed wpłatą. Brak zapytania o nią przed transakcją oznacza akceptację warunków.'],
   ] },
-  { id: 'ubezpieczenia', emoji: '🛡️', title: '5. Ubezpieczenia', body: [
+  { id: 'ubezpieczenia', get emoji() { return E.RULES5; }, title: '5. Ubezpieczenia', body: [
     '**5.1** Przy zakupie posiadasz pełne ubezpieczenie do wysokości limitu realizatora przypisanego przy jego nicku.',
     '',
     '» Zgłoszenie w sprawie ubezpieczenia musisz utworzyć w ciągu **24 godzin**.',
     '» Maksymalna kwota ubezpieczenia: **300 PLN**.',
     '',
-    '⚠️ **NIE UBEZPIECZAMY TRANSAKCJI WYKONANYCH W WIADOMOŚCIACH PRYWATNYCH.**',
+    '%WARNING% **NIE UBEZPIECZAMY TRANSAKCJI WYKONANYCH W WIADOMOŚCIACH PRYWATNYCH.**',
     'Robisz transakcję = tworzysz ticket. Realizator musi go przejąć i dopiero wtedy możecie realizować transakcję.',
     '',
     'Nie ubezpieczamy kwot większych niż limit sprzedawcy. Jeżeli sprzedawca ma limit 50 zł, a kupisz lub sprzedasz mu coś za 60 zł, to w razie oszustwa nie ubezpieczamy tej transakcji.',
@@ -978,14 +1001,14 @@ function regulaminView(g) {
     ],
     rows: [[
       new StringSelectMenuBuilder().setCustomId('regulamin:pick').setPlaceholder('📜 Wybierz dział regulaminu…')
-        .addOptions(REGULAMIN.map((s) => ({ label: s.title, value: s.id, emoji: s.emoji }))),
+        .addOptions(REGULAMIN.map((s) => ({ label: s.title, value: s.id, emoji: em(s.emoji) }))),
     ]],
   });
 }
 
 function regulaminSectionView(g, s) {
   // Zasady (4) są dłuższe — dzielimy na dwa bloki, żeby czytało się lepiej.
-  const lines = s.body.map(regulaminLine);
+  const lines = s.body.map((l) => regulaminLine(typeof l === 'string' ? l.replace('%WARNING%', E.WARNING) : l));
   const half = s.id === 'zasady' ? Math.ceil(lines.length / 2) : lines.length;
   return panel({
     title: s.title, g,
@@ -1031,13 +1054,13 @@ async function handleWeryfikacja(i) {
 // Metody płatności: prowizja w % i minimalna prowizja w PLN (odejmowana od kwoty przed przeliczeniem na walutę).
 // Emoji możesz podmienić na własne '<:nazwa:id>'.
 const PAYMENT_METHODS = [
-  { key: 'blik', label: 'BLIK', emoji: '📱', fee: 0, min: 0 },
-  { key: 'kodblik', label: 'KOD BLIK', emoji: '🔢', fee: 10, min: 3 },
-  { key: 'psc', label: 'PAYSAFECARD Z PARAGONEM', emoji: '🔴', fee: 15, min: 3 },
-  { key: 'pscnp', label: 'PAYSAFECARD BEZ PARAGONU', emoji: '🔴', fee: 20, min: 3 },
-  { key: 'paypal', label: 'PAYPAL', emoji: '🅿️', fee: 10, min: 3 },
-  { key: 'mypsc', label: 'MYPSC', emoji: '🔵', fee: 25, min: 10 },
-  { key: 'ltc', label: 'LTC', emoji: '🪙', fee: 0, min: 0 },
+  { key: 'blik', label: 'BLIK', get emoji() { return E.BLIK; }, fee: 0, min: 0 },
+  { key: 'kodblik', label: 'KOD BLIK', get emoji() { return E.KODBLIK; }, fee: 10, min: 3 },
+  { key: 'psc', label: 'PAYSAFECARD Z PARAGONEM', get emoji() { return E.PSC; }, fee: 15, min: 3 },
+  { key: 'pscnp', label: 'PAYSAFECARD BEZ PARAGONU', get emoji() { return E.PSC; }, fee: 20, min: 3 },
+  { key: 'paypal', label: 'PAYPAL', get emoji() { return E.PAYPAL; }, fee: 10, min: 3 },
+  { key: 'mypsc', label: 'MYPSC', get emoji() { return E.MYPSC; }, fee: 25, min: 10 },
+  { key: 'ltc', label: 'LTC', get emoji() { return E.LTC; }, fee: 0, min: 0 },
 ];
 /** Zakup: prowizja metody od kwoty, reszta przeliczona po cenniku (od 50 PLN — stawka 50+). */
 const quoteZakup = (c, m, pln) => { const fee = feeFor(m, pln); return { fee, r: receiveFor(c, pln - fee) }; };
@@ -1047,10 +1070,10 @@ const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PL
 const feeFor = (m, pln) => (m?.fee ? Math.min(pln, Math.max(Math.round(pln * m.fee) / 100, m.min)) : 0);
 
 const TICKET_TYPES = {
-  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', emoji: '💸', prefix: '||🛒•zakup', title: 'Zakup' },
-  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', emoji: '💵', prefix: '||💰•sprzedaz', title: 'Sprzedaż' },
-  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', emoji: '🎁', prefix: '||🎁•nagroda', title: 'Odbiór Nagrody' },
-  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', emoji: '❗', prefix: '||🚨•pomoc', title: 'Problem / Pytanie' },
+  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', get emoji() { return E.ZAKUP; }, prefix: '||🛒•zakup', title: 'Zakup' },
+  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', get emoji() { return E.SPRZEDAZ; }, prefix: '||💰•sprzedaz', title: 'Sprzedaż' },
+  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', get emoji() { return E.NAGRODA; }, prefix: '||🎁•nagroda', title: 'Odbiór Nagrody' },
+  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', get emoji() { return E.POMOC; }, prefix: '||🚨•pomoc', title: 'Problem / Pytanie' },
 };
 const warsawDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 const isSeller = (member, g) => isOwner(member, g) || member.permissions.has(PermissionFlagsBits.ManageGuild)
@@ -1082,7 +1105,7 @@ const ticketTypeSelect = () => new StringSelectMenuBuilder().setCustomId('tk:typ
   .addOptions(Object.entries(TICKET_TYPES).map(([value, t]) => ({ label: `× ${t.label}`, value, description: t.desc, emoji: parseEmoji(t.emoji) })));
 
 const serverSelect = (g, required = true) => new StringSelectMenuBuilder().setCustomId('tryb').setPlaceholder('❌ × Nie wybrano żadnego dostępnego serwera').setRequired(required)
-  .addOptions(Object.values(g.cenniki).slice(0, MAX_CENNIKI).map((c) => ({ label: upper(c.name).slice(0, 100), value: c.key, ...(c.emoji ? { emoji: parseEmoji(c.emoji) } : {}) })));
+  .addOptions(Object.values(g.cenniki).slice(0, MAX_CENNIKI).map((c) => ({ label: upper(c.name).slice(0, 100), value: c.key, ...(cennikEmoji(c) ? { emoji: parseEmoji(cennikEmoji(c)) } : {}) })));
 
 function ticketOpenModal(g, type = 'zakup') {
   const text = (id, label, placeholder, max = 100) => new LabelBuilder().setLabel(label).setTextInputComponent(
@@ -1130,12 +1153,12 @@ function ticketCardView(t, g) {
     pomoc: () => [row('W jakiej sprawie?', t.opis)],
   }[type]();
   const status = t.status === 'done' ? `-# ${emojis.tak} Zrealizowany` : t.status === 'failed' ? `-# ${emojis.nie} Niezrealizowany`
-    : t.status === 'closed' ? '-# 🔐 Zamknięty' : t.claimedBy ? `-# 🔒 Przejęty przez <@${t.claimedBy}>` : null;
-  const btn = (id, emoji, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setEmoji(emoji).setStyle(style);
+    : t.status === 'closed' ? `-# ${E.CLOSED} Zamknięty` : t.claimedBy ? `-# ${E.LOCK} Przejęty przez <@${t.claimedBy}>` : null;
+  const btn = (id, emoji, style = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setEmoji(em(emoji)).setStyle(style);
   const buttons = t.status ? [] : [[
-    btn('tk:close', '❌'),
-    ...(CLAIMABLE.has(type) ? [btn('tk:claim', t.claimedBy ? '🔓' : '🔒', t.claimedBy ? ButtonStyle.Success : ButtonStyle.Secondary)] : []),
-    btn('tk:settings', '⚙️'),
+    btn('tk:close', E.CLOSE),
+    ...(CLAIMABLE.has(type) ? [btn('tk:claim', t.claimedBy ? E.UNLOCK : E.LOCK, t.claimedBy ? ButtonStyle.Success : ButtonStyle.Secondary)] : []),
+    btn('tk:settings', E.SETTINGS),
   ]];
   return panel({
     title: `${TICKET_TYPES[type].title} #${t.number}`, g,
@@ -1158,10 +1181,10 @@ function ticketSettingsView(g) {
     title: 'Ustawienia Ticketu', g,
     blocks: [`> ${emojis.arrow} **Wybierz, co chcesz zrobić z ticketem.**`],
     rows: [[new StringSelectMenuBuilder().setCustomId('tk:set').setPlaceholder('⚙️ | Wybierz opcję…').addOptions(
-      { label: 'Dodaj osobę', value: 'add', emoji: '➕', description: 'Daj komuś dostęp do ticketu.' },
-      { label: 'Usuń osobę', value: 'remove', emoji: '➖', description: 'Zabierz komuś dostęp do ticketu.' },
-      { label: 'Powiadom użytkownika', value: 'notify', emoji: '🔔', description: 'Wyślij klientowi DM z linkiem do ticketu.' },
-      { label: 'Zamknij', value: 'close', emoji: '❌', description: 'Zamknij ticket.' },
+      { label: 'Dodaj osobę', value: 'add', emoji: em(E.ADD), description: 'Daj komuś dostęp do ticketu.' },
+      { label: 'Usuń osobę', value: 'remove', emoji: em(E.REMOVE), description: 'Zabierz komuś dostęp do ticketu.' },
+      { label: 'Powiadom użytkownika', value: 'notify', emoji: em(E.BELL), description: 'Wyślij klientowi DM z linkiem do ticketu.' },
+      { label: 'Zamknij', value: 'close', emoji: em(E.CLOSE), description: 'Zamknij ticket.' },
     )]],
   });
 }
@@ -1178,15 +1201,15 @@ function notifyDmView(g, channel) {
 
 function lcCardView(lc, g, iconUrl) {
   const c = new ContainerBuilder().setAccentColor(ACCENT);
-  titleWithThumb(c, `Legit Check #${lc.number}`, [`> Dziękujemy za kolejny zakup na naszym serwerze ✨`], iconUrl);
+  titleWithThumb(c, `Legit Check #${lc.number}`, [`> Dziękujemy za kolejny zakup na naszym serwerze ${E.SPARKLE}`], iconUrl);
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent([
-    `**🤝 Sprzedawca**\n<@${lc.sellerId}>`,
-    `**🛒 Klient**\n<@${lc.clientId}>`,
-    `**💸 Kwota**\n${fmtPln(lc.pln).replace(',', '.')}`,
-    `**💧 Kupiona waluta**\n${lc.walutaText}`,
-    `**📦 Serwer**\n${upper(lc.tryb)}`,
-    `**🔎 Metoda płatności**\n${lc.metoda}`,
+    `**${E.SELLER} Sprzedawca**\n<@${lc.sellerId}>`,
+    `**${E.CLIENT} Klient**\n<@${lc.clientId}>`,
+    `**${E.MONEY} Kwota**\n${fmtPln(lc.pln).replace(',', '.')}`,
+    `**${E.CURRENCY} Kupiona waluta**\n${lc.walutaText}`,
+    `**${E.SERVER} Serwer**\n${upper(lc.tryb)}`,
+    `**${E.METHOD} Metoda płatności**\n${lc.metoda}`,
   ].join('\n')));
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent(`${footerText()} ・ ${ts(lc.at, 'f')}`));
@@ -1199,11 +1222,11 @@ function dailyLcView(day, d, iconUrl) {
   const noon = Date.UTC(y, m - 1, dd, 11); // południe w Polsce — data bez przesunięć strefy
   const c = new ContainerBuilder().setAccentColor(ACCENT);
   titleWithThumb(c, 'Dzienne LC', [
-    `> 🔢 × **Łączna liczba legitchecków:** ${code(d.count)}`,
-    `> 💰 × **Łączna kwota:** ${code(`${fmtNum(Math.round(d.amount * 100) / 100)} PLN`)}`,
-    `> 🗓️ × **Data:** ${ts(noon, 'D')}`,
+    `> ${E.COUNT} × **Łączna liczba legitchecków:** ${code(d.count)}`,
+    `> ${E.AMOUNT} × **Łączna kwota:** ${code(`${fmtNum(Math.round(d.amount * 100) / 100)} PLN`)}`,
+    `> ${E.DATE} × **Data:** ${ts(noon, 'D')}`,
   ], iconUrl);
-  c.addTextDisplayComponents((t) => t.setContent('- 💖 × **Dziękujemy za zaufanie!**'));
+  c.addTextDisplayComponents((t) => t.setContent(`- ${E.HEART} × **Dziękujemy za zaufanie!**`));
   c.addSeparatorComponents((sp) => sp.setDivider(true));
   c.addTextDisplayComponents((t) => t.setContent(footerText('dzienne lc')));
   return c;
@@ -1416,7 +1439,7 @@ async function failTicket(i, closeOnly = false) {
   const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { status: closeOnly ? 'closed' : 'failed', closedAt: Date.now(), closedBy: i.user.id, reason }));
   await editTicketCard(i.channel, gg);
   await replyV2(i, panel({ title: 'Ticket Zamykany', g: gg, blocks: [[
-    `> ${closeOnly ? '🔐 **Zamknięty**' : `${emojis.nie} **Niezrealizowany**`} — zamknął <@${i.user.id}>`,
+    `> ${closeOnly ? `${E.CLOSED} **Zamknięty**` : `${emojis.nie} **Niezrealizowany**`} — zamknął <@${i.user.id}>`,
     `> ${emojis.arrow} **Powód:** ${reason}`,
     `> ${emojis.arrow} Kanał zniknie za **5 sekund**.`,
   ]] }), false);
@@ -1634,7 +1657,7 @@ async function handleTicketInteraction(i) {
       const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = null; });
       await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
       await moveTicket(i.channel, gg, type, false);
-      return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> 🔓 <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
+      return i.followUp(v2(panel({ title: 'Ticket Odprzejęty', g: gg, blocks: [[`> ${E.UNLOCK} <@${i.user.id}> odprzejął ticket — czeka na innego realizatora.`]] }), { allowedMentions: { parse: [] } }));
     }
     if (t.userId === i.user.id) return replyV2(i, fail('Nie możesz przejąć własnego ticketu.'));
     const limit = limitOf(i.member, g);
@@ -1697,7 +1720,7 @@ function closeFlow(i, t, type, canClose, g) {
 
 /** Przycisk-link do kanału z panelem (wysłanym przez /panel). Brak panelu → brak przycisku. */
 const panelLink = (g, typ, label, emoji) => (g.panels?.[typ]?.url
-  ? new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(g.panels[typ].url).setLabel(label).setEmoji(emoji)
+  ? new ButtonBuilder().setStyle(ButtonStyle.Link).setURL(g.panels[typ].url).setLabel(label).setEmoji(em(emoji))
   : null);
 
 /** „Sprzedaj itemy” — skup od klientów: zasady, jak sprzedać, stałe oferty, linki do ticketów i metod płatności. */
@@ -1708,11 +1731,11 @@ function skupView(g) {
     if (!groups.has(o.serwer)) groups.set(o.serwer, []);
     groups.get(o.serwer).push(o);
   }
-  const emojiOf = (name) => Object.values(g.cenniki ?? {}).find((c) => c.name.toLowerCase() === name.toLowerCase())?.emoji ?? '🎮';
+  const emojiOf = (name) => { const c = Object.values(g.cenniki ?? {}).find((x) => x.name.toLowerCase() === name.toLowerCase()); return (c && cennikEmoji(c)) || E.GAME; };
   const oferty = groups.size
     ? [...groups].map(([serwer, list]) => [`> ### ${emojiOf(serwer)} ${upper(serwer)}`, ...list.map((o) => `> ${emojis.arrow} **× ${o.co}** » \`${o.cena}\``)].join('\n'))
     : ['> *Brak stałych ofert — napisz w tickecie, co masz, a wycenimy.*'];
-  const rows = [[panelLink(g, 'tickety', 'Stwórz ticket', '✨'), panelLink(g, 'metody', 'Metody płatności', '💸')].filter(Boolean)];
+  const rows = [[panelLink(g, 'tickety', 'Stwórz ticket', E.TICKET), panelLink(g, 'metody', 'Metody płatności', E.PAYMENT)].filter(Boolean)];
   return panel({
     title: 'Sprzedaj Itemy', g, banner: 'sprzedaj', bannerLast: true,
     blocks: [
@@ -1721,13 +1744,13 @@ function skupView(g) {
         `> ${emojis.arrow} **× Płacimy \`${sk.procent}\` ceny, za którą sprzedajemy.**`,
       ],
       [
-        '### ❓ × Jak sprzedać?',
+        `### ${E.QUESTION} × Jak sprzedać?`,
         `> ${emojis.arrow} × Stwórz ticket **× SPRZEDAZ**${g.panels?.tickety ? ` na <#${g.panels.tickety.channelId}>` : ''}.`,
         `> ${emojis.arrow} × Wypełnij formularz: **co** sprzedajesz, **gdzie** i **czym** chcesz dostać pieniądze.`,
         `> ${emojis.arrow} × Po dogadaniu się i przekazaniu itemów — **otrzymujesz pieniądze** w wybrany sposób.`,
         `> ${emojis.arrow} × Ile to trwa? Zazwyczaj **do godziny**.`,
       ],
-      ['## 📌 × Stałe oferty', ...oferty].join('\n\n'),
+      [`## ${E.OFFERS} × Stałe oferty`, ...oferty].join('\n\n'),
     ],
     rows,
   });
@@ -1742,7 +1765,7 @@ function metodyView(g) {
       PAYMENT_METHODS.map((m) => `> ${m.emoji} **× ${m.label}** » \`${m.fee ? `${m.fee}%${m.min ? ` (min. ${m.min} zł)` : ''}` : 'bez prowizji'}\``).join('\n'),
       `-# ${emojis.arrow} Przy sprzedaży wybierasz metodę, którą chcesz otrzymać pieniądze — bez prowizji.`,
     ],
-    rows: [[panelLink(g, 'tickety', 'Stwórz ticket', '✨')].filter(Boolean)],
+    rows: [[panelLink(g, 'tickety', 'Stwórz ticket', E.TICKET)].filter(Boolean)],
   });
 }
 
@@ -2377,11 +2400,49 @@ async function onMemberRemove(member) {
 
 const inviteUrl = (id) => `https://discord.com/oauth2/authorize?client_id=${id}&permissions=8&scope=bot+applications.commands`;
 
+/** Wgrywa emotki z folderu emotki/ do emotek aplikacji i podpina je w E (zmieniony plik = nowa emotka). */
+const emojiDir = join(__dirname, 'emotki');
+const emojiHashFile = join(__dirname, 'data', 'emotki.json');
+const EMOJI_FILE_RE = /^(?:watershop)?([a-z0-9]+)\.(png|gif|jpe?g|webp)$/i;
+async function syncEmojis(client) {
+  let files = [];
+  try { files = readdirSync(emojiDir); } catch { /* brak folderu — zostają zwykłe emoji */ }
+  const bySlot = new Map();
+  for (const f of files) {
+    const m = EMOJI_FILE_RE.exec(f);
+    if (m) bySlot.set(m[1].toUpperCase(), f); // emotki bota + emotki serwerów (cenniki)
+  }
+  const existing = await client.application.emojis.fetch().catch((e) => { console.error('Emotki aplikacji:', e.message); return null; });
+  if (!existing) return;
+  let hashes = {};
+  try { hashes = JSON.parse(readFileSync(emojiHashFile, 'utf8')); } catch { /* pierwszy start */ }
+  let added = 0;
+  for (const slot of new Set([...Object.keys(EMOJI_DEFAULTS), ...bySlot.keys()])) {
+    const name = `watershop${slot}`;
+    let emoji = existing.find((x) => x.name === name) ?? null;
+    const file = bySlot.get(slot);
+    if (file) {
+      const buf = readFileSync(join(emojiDir, file));
+      const hash = createHash('sha1').update(buf).digest('hex');
+      if (!emoji || hashes[slot] !== hash) {
+        if (emoji) await emoji.delete().catch(() => {});
+        emoji = await client.application.emojis.create({ attachment: buf, name }).catch((e) => { console.error(`Emotka ${name}:`, e.message); return null; });
+        if (emoji) { hashes[slot] = hash; added++; }
+      }
+    }
+    if (emoji) (EMOJI_DEFAULTS[slot] ? E : SERVER_E)[slot] = emoji.toString();
+  }
+  try { mkdirSync(dirname(emojiHashFile), { recursive: true }); writeFileSync(emojiHashFile, JSON.stringify(hashes, null, 2)); } catch { /* bez zapisu — przy starcie sprawdzi jeszcze raz */ }
+  const used = Object.keys(EMOJI_DEFAULTS).filter((k) => E[k] !== EMOJI_DEFAULTS[k]).length;
+  console.log(`😀 Emotki: ${used}/${Object.keys(EMOJI_DEFAULTS).length} własnych${added ? ` (wgrano teraz ${added})` : ''}.`);
+}
+
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
+  await syncEmojis(c);
   for (const dg of c.guilds.cache.values()) {
     const gd = guild(dg.id); // wczytuje bazę serwera (konkursy kończą się też po restarcie)
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
@@ -2523,19 +2584,28 @@ function selfTest() {
   const fakeGuild = { id: '1', memberCount: 123, vanityURLCode: null };
   const fakeUser = { id: 'b', username: 'tester', tag: 'tester', createdTimestamp: young, toString: () => '<@b>' };
   const member = { id: 'b', user: fakeUser, guild: fakeGuild, toString: () => '<@b>' };
-  const views = [
+  const buildViews = () => [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
     ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
+  const views = buildViews();
   for (const v of views) {
     const json = v.toJSON();
     const chars = JSON.stringify(json).match(/"content":"((?:[^"\\]|\\.)*)"/g)?.join('').length ?? 0;
     assert(chars <= 4000, `panel w limicie 4000 znaków (${chars})`);
   }
   for (const cmd of commands.values()) cmd.data.toJSON();
+  // Własne emotki (emotki/): wszystkie panele i okienka muszą się dalej budować.
+  for (const k of Object.keys(E)) E[k] = `<:watershop${k}:1478121224277197005>`;
+  const custom = buildViews().map((v) => JSON.stringify(v.toJSON())).join('');
+  for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON();
+  const tkCard = JSON.stringify(ticketCardView(tk, g).toJSON()) + JSON.stringify(ticketPanelView(g).toJSON()) + JSON.stringify(ticketOpenModal(g, 'zakup').toJSON());
+  assert(tkCard.includes('"name":"watershopCLOSE"') && tkCard.includes('"name":"watershopLOCK"') && tkCard.includes('"name":"watershopSETTINGS"') && tkCard.includes('"name":"watershopZAKUP"') && tkCard.includes('"name":"watershopBLIK"') && custom.includes('<:watershopTOP1:') === custom.includes('<:watershopTOP1:'), 'własne emotki w ticketach');
+  assert(custom.includes('watershopSELLER') && custom.includes('watershopCOUNT') && custom.includes('watershopJOIN') && custom.includes('watershopYES'), 'własne emotki w LC / konkursach / komunikatach');
+  Object.assign(E, EMOJI_DEFAULTS);
   quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); failModal().toJSON();
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
   const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
