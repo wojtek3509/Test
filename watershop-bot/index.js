@@ -1752,9 +1752,22 @@ async function sellerVisibility(channel, g, t, claimerId, claimed) {
   if (claimed) {
     await channel.permissionOverwrites.edit(claimerId, allow, { reason: 'Ticket przejęty' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
     if (roleId) await channel.permissionOverwrites.edit(roleId, { ViewChannel: false }, { reason: 'Ticket przejęty — inni realizatorzy nie widzą' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
-    for (const id of t.sellerAccess ?? []) if (id !== claimerId && id !== t.userId) await channel.permissionOverwrites.delete(id, 'Ticket przejęty — inni realizatorzy nie widzą').catch(() => {});
+    // Każdy inny realizator dostaje osobny zakaz widzenia — działa nawet, gdy ma inną rolę z dostępem (nie działa tylko na Administratora).
+    // W tle, żeby kłódka nie lagowała (Discord pozwala na kilka zmian uprawnień na sekundę).
+    const role = roleId ? channel.guild.roles.cache.get(roleId) : null;
+    const others = [...(role ? role.members.values() : [])].filter((m) => m.id !== claimerId && m.id !== t.userId && !m.user.bot
+      && !m.permissions.has(PermissionFlagsBits.Administrator));
+    updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].deniedIds = others.map((m) => m.id); });
+    (async () => {
+      for (const m of others) {
+        if (guild(channel.guildId).tickets[channel.id]?.claimedBy !== claimerId) return; // odprzejęty w międzyczasie
+        await channel.permissionOverwrites.edit(m.id, { ViewChannel: false }, { reason: 'Ticket przejęty — inni realizatorzy nie widzą' }).catch((e) => console.error('Ticket (uprawnienia):', e.message));
+      }
+    })();
   } else {
     if (claimerId !== t.userId) await channel.permissionOverwrites.delete(claimerId, 'Ticket odprzejęty').catch(() => {});
+    for (const id of guild(channel.guildId).tickets[channel.id]?.deniedIds ?? []) await channel.permissionOverwrites.delete(id, 'Ticket odprzejęty').catch(() => {});
+    updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].deniedIds = []; });
     updateGuild(channel.guildId, (x) => { if (x.tickets[channel.id]) x.tickets[channel.id].sellerAccess = []; });
     await applySellerAccess(channel, channel.guildId);
   }
@@ -2104,18 +2117,23 @@ async function handleTicketInteraction(i) {
     await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, gg), allowedMentions: { parse: [] } }), attachments: [] });
     await moveTicket(i.channel, gg, type, true);
     await sellerVisibility(i.channel, gg, t, i.user.id, true);
-    // Diagnostyka: kto z realizatorów dalej widzi przejęty ticket i dlaczego.
-    {
+    await i.followUp({ components: [claimView(gg, i.user.id, t.userId, i.member.displayAvatarURL({ size: 256 }), limit)], flags: V2, allowedMentions: { users: [t.userId] } });
+    setTimeout(async () => {
+    // Diagnostyka (po 30 s, gdy zakazy już się ustawiły): kto z realizatorów dalej widzi przejęty ticket i dlaczego.
+    if (guild(i.guildId).tickets[i.channelId]?.claimedBy !== i.user.id) return;
+    try {
       const role = gg.settings.sellerRoleId ? i.guild.roles.cache.get(gg.settings.sellerRoleId) : null;
-      const still = role ? [...role.members.values()].filter((m) => m.id !== i.user.id && m.id !== t.userId && i.channel.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel)) : [];
+      const fresh = await i.channel.fetch(true).catch(() => i.channel);
+      const still = role ? [...role.members.values()].filter((m) => m.id !== i.user.id && m.id !== t.userId && fresh.permissionsFor(m)?.has(PermissionFlagsBits.ViewChannel)) : [];
       if (still.length) {
         const why = (m) => m.permissions.has(PermissionFlagsBits.Administrator) ? 'ma Administratora'
           : (gg.settings.ownerRoleIds ?? []).some((r) => m.roles.cache.has(r)) ? 'ma rolę ownera'
             : 'inna rola/uprawnienie na kanale';
         console.warn(`⚠️ Przejęty ticket #${i.channel.name} dalej widzą: ${still.map((m) => `${m.user.tag} (${why(m)})`).join(', ')}`);
       }
-    }
-    return i.followUp({ components: [claimView(gg, i.user.id, t.userId, i.member.displayAvatarURL({ size: 256 }), limit)], flags: V2, allowedMentions: { users: [t.userId] } });
+    } catch (e) { console.error('Diagnostyka ticketu:', e.message); }
+    }, 30_000);
+    return;
   }
 
   if (action === 'settings') return replyV2(i, ticketSettingsView(g));
