@@ -1,4 +1,4 @@
-// Water Shop™ Bot: powitania, zaproszenia, konkursy, „Czy legit”, cenniki i kalkulator walut (Components V2).
+// Water Shop™ Bot: powitania, zaproszenia, konkursy, „Czy legit”, cenniki, kalkulator, tickety zakupu, legit checki i dzienne LC (Components V2).
 // Zaproszenie liczy się tylko wtedy, gdy konto osoby, która weszła, ma więcej niż miesiąc (30 dni).
 // Uruchomienie: npm install && node index.js      (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFile
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ActionRowBuilder,
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -28,6 +29,7 @@ import {
   TextDisplayBuilder,
   TextInputBuilder,
   TextInputStyle,
+  parseEmoji,
 } from 'discord.js';
 
 
@@ -94,10 +96,14 @@ function defaultGuild() {
       rulesChannelId: null, rulesUrl: null, autoroleId: null,
       minAccountDays: DEFAULT_MIN_ACCOUNT_DAYS,
       ownerRoleIds: [], verifyRoleId: null,
+      ticketCategoryId: null, sellerRoleId: null, lcChannelId: null, dailyLcChannelId: null,
       czyLegit: { channelId: null, messageId: null }, // panel „Czy legit” (nowy albo podpięty stary)
     },
     invites: {}, // userId -> { regular, left, fake, bonus }
     joins: {},   // memberId -> { inviterId, vanity, code, fake, left, at, accountAt }
+    tickets: {},  // channelId -> { number, userId, tryb, pln, waluta, metoda, claimedBy, status, … }
+    dailyLc: {},  // 'RRRR-MM-DD' -> { count, amount, messageId }
+    counters: { ticket: 0, lc: 0 },
     cenniki: {},  // key -> { key, name, rate, rate50, unit, panel: { channelId, messageId } }
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
@@ -116,6 +122,9 @@ function guild(id) {
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
       g.cenniki = saved.cenniki ?? {};
+      g.tickets = saved.tickets ?? {};
+      g.dailyLc = saved.dailyLc ?? {};
+      g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
       g.readOnly = true;
@@ -276,10 +285,10 @@ const fail = (text) => notice(`### ${emojis.no} × ${text}`);
 
 
 // ─── Banery (folder banery/ obok index.js) ─────────────────────────────
-// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png, regulamin.png, weryfikacja.png (też .jpg/.webp/.gif).
+// Pliki: witamy.png, zaproszenia.png, konkurs.png, czy-legit.png, cenniki.png, kalkulator.png, regulamin.png, weryfikacja.png, tickety.png (też .jpg/.webp/.gif).
 
 const bannerDir = join(__dirname, 'banery');
-const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja'];
+const BANNER_KEYS = ['witamy', 'zaproszenia', 'konkurs', 'czy-legit', 'cenniki', 'kalkulator', 'regulamin', 'weryfikacja', 'tickety'];
 const BANNER_RE = /^(?:baner[-_ ]?)?(.+?)(?:\s*\(\d+\))?\.(jpe?g|png|webp|gif)$/i;
 const simplify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -432,6 +441,10 @@ function settingsView(g) {
       ['Rola weryfikacji', roleRef(s.verifyRoleId)],
       ['Ownerzy (cenniki)', ['właściciel serwera', ...(s.ownerRoleIds ?? []).map((r) => `<@&${r}>`)].join(', ')],
       ['Min. wiek konta', code(daysPl(s.minAccountDays))],
+      ['Kategoria ticketów', chRef(s.ticketCategoryId)],
+      ['Realizatorzy', roleRef(s.sellerRoleId)],
+      ['Kanał legit checków', `${chRef(s.lcChannelId)} · ostatni #${g.counters?.lc ?? 0}`],
+      ['Kanał dzienne LC', chRef(s.dailyLcChannelId)],
       ['Czy legit', s.czyLegit?.messageId ? `<#${s.czyLegit.channelId}> \`${s.czyLegit.messageId}\`` : '`brak`'],
       ['Banery', code(BANNER_KEYS.filter((k) => findBannerFile(k)).join(', ') || 'brak')],
     ], '-# Podgląd powitania: `/powitania test`'],
@@ -692,7 +705,7 @@ function cennikView(c, g) {
         `> ${emojis.arrow} **Za 1 PLN w zakupach od ${PROG_50} PLN:** ${code(`${rate50Text(c)}${unit}`)}${bonus ? ` · **+${String(bonus).replace('.', ',')}% więcej** 💎` : ''}`,
       ],
       [`**${emojis.gift} Ile dostaniesz:**`, ...examples],
-      `-# ${emojis.arrow} Dokładnie policzysz przyciskiem poniżej — wynik widzisz tylko Ty. Cennik czyta też kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
+      `-# ${emojis.arrow} Dokładnie policzysz przyciskiem poniżej — wynik widzisz tylko Ty. Cennik jest automatycznie odczytywany podczas tworzenia ticketa zakupu oraz przez kalkulator walut.${c.updatedAt ? ` Aktualizacja: ${ts(c.updatedAt, 'R')}.` : ''}`,
     ],
     rows: [
       [
@@ -992,9 +1005,385 @@ async function handleWeryfikacja(i) {
 }
 
 
+
+// ─── Tickety + Legit check + Dzienne LC (jak w PLN Exchange) ──────────
+// Panel: menu ZAKUP / SPRZEDAŻ / ODBIÓR NAGRODY / PROBLEM/PYTANIE → okienko „Tworzenie ticketa” → kanał ticketu.
+// Zakup: za ile, na jakim serwerze (z cenników), czym płacisz (z prowizją) — bot liczy, ile klient otrzyma.
+// Realizator: Przejmij → Zamknij → Zrealizowane (okienko: kwota, ile waluty, serwer, metoda) albo Niezrealizowane (powód).
+// Zrealizowane = karta LEGIT CHECK #N na kanale LC, licznik w nazwie kanału, panel DZIENNE LC odświeżony.
+
+// Metody płatności: prowizja w % i minimalna prowizja w PLN (odejmowana od kwoty przed przeliczeniem na walutę).
+// Emoji możesz podmienić na własne '<:nazwa:id>'.
+const PAYMENT_METHODS = [
+  { key: 'blik', label: 'BLIK', emoji: '📱', fee: 0, min: 0 },
+  { key: 'kodblik', label: 'KOD BLIK', emoji: '🔢', fee: 10, min: 3 },
+  { key: 'psc', label: 'PAYSAFECARD Z PARAGONEM', emoji: '🔴', fee: 15, min: 3 },
+  { key: 'pscnp', label: 'PAYSAFECARD BEZ PARAGONU', emoji: '🔴', fee: 20, min: 3 },
+  { key: 'paypal', label: 'PAYPAL', emoji: '🅿️', fee: 10, min: 3 },
+  { key: 'mypsc', label: 'MYPSC', emoji: '🔵', fee: 25, min: 10 },
+  { key: 'ltc', label: 'LTC', emoji: '🪙', fee: 0, min: 0 },
+];
+const methodOf = (key) => PAYMENT_METHODS.find((m) => m.key === key) ?? null;
+const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PLN)` : ''}` : '0% prowizji');
+/** Prowizja w PLN od kwoty (z minimum, nie więcej niż kwota). */
+const feeFor = (m, pln) => (m?.fee ? Math.min(pln, Math.max(Math.round(pln * m.fee) / 100, m.min)) : 0);
+
+const TICKET_TYPES = {
+  zakup:   { label: 'ZAKUP', desc: 'Kliknij, aby coś zakupić.', emoji: '💸', prefix: '🛒〢zakup', title: 'Zakup' },
+  sprzedaz: { label: 'SPRZEDAZ', desc: 'Kliknij, aby coś sprzedać.', emoji: '💵', prefix: '💵〢sprzedaz', title: 'Sprzedaż' },
+  nagroda: { label: 'ODBIÓR NAGRODY', desc: 'Kliknij, aby odebrać nagrodę.', emoji: '🎁', prefix: '🎁〢nagroda', title: 'Odbiór Nagrody' },
+  pomoc:   { label: 'PROBLEM/PYTANIE', desc: 'Kliknij, aby uzyskać pomoc.', emoji: '❗', prefix: '❗〢pomoc', title: 'Problem / Pytanie' },
+};
+const warsawDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+const isSeller = (member, g) => isOwner(member, g) || member.permissions.has(PermissionFlagsBits.ManageGuild)
+  || Boolean(g.settings.sellerRoleId && member.roles.cache.has(g.settings.sellerRoleId));
+
+/** Tytuł z miniaturką (ikona serwera) po prawej — jak na kartach LC. */
+function titleWithThumb(c, text, lines, iconUrl) {
+  const body = [title(text), ...lines].join('\n');
+  if (iconUrl) {
+    c.addSectionComponents((s) => s.addTextDisplayComponents((t) => t.setContent(body)).setThumbnailAccessory((th) => th.setURL(iconUrl)));
+  } else c.addTextDisplayComponents((t) => t.setContent(body));
+}
+
+function ticketPanelView(g) {
+  return panel({
+    title: 'Stwórz Ticket', g, banner: 'tickety',
+    blocks: [
+      [
+        `> ${emojis.arrow} **Chcesz coś kupić, sprzedać, odebrać nagrodę albo masz pytanie?** Wybierz opcję z listy poniżej.`,
+        `> ${emojis.arrow} Przy zakupie bot od razu policzy, **ile otrzymasz** według aktualnego cennika.`,
+      ],
+      `-# ${emojis.arrow} Tworząc ticket akceptujesz regulamin. Transakcje tylko przez ticket — DM nie są ubezpieczone.`,
+    ],
+    rows: [[ticketTypeSelect()]],
+  });
+}
+
+const ticketTypeSelect = () => new StringSelectMenuBuilder().setCustomId('tk:type').setPlaceholder('❌ | Nic jeszcze nie wybrałeś!')
+  .addOptions(Object.entries(TICKET_TYPES).map(([value, t]) => ({ label: `× ${t.label}`, value, description: t.desc, emoji: parseEmoji(t.emoji) })));
+
+const serverSelect = (g, required = true) => new StringSelectMenuBuilder().setCustomId('tryb').setPlaceholder('❌ × Nie wybrano żadnego dostępnego serwera').setRequired(required)
+  .addOptions(Object.values(g.cenniki).slice(0, MAX_CENNIKI).map((c) => ({ label: upper(c.name).slice(0, 100), value: c.key, ...(c.emoji ? { emoji: parseEmoji(c.emoji) } : {}) })));
+
+function ticketOpenModal(g, type = 'zakup') {
+  const text = (id, label, placeholder, paragraph = false, required = true, max = 100) => new LabelBuilder().setLabel(label).setTextInputComponent(
+    new TextInputBuilder().setCustomId(id).setStyle(paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short).setPlaceholder(placeholder).setMaxLength(max).setRequired(required));
+  const hasServers = Object.keys(g.cenniki).length > 0;
+  const m = new ModalBuilder().setCustomId(`tk:form:${type}`).setTitle('Tworzenie ticketa');
+  if (type === 'zakup') {
+    return m.addLabelComponents(
+      text('pln', 'Za ile?', 'Przykład: 150', false, true, 12),
+      new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g)),
+      new LabelBuilder().setLabel('Czym płacisz?').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('metoda').setPlaceholder('❌ × Nie wybrano metody płatności')
+        .addOptions(PAYMENT_METHODS.map((x) => ({ label: `${x.label} - ${feeText(x)}`.slice(0, 100), value: x.key, emoji: parseEmoji(x.emoji) })))),
+    );
+  }
+  if (type === 'sprzedaz') {
+    return m.addLabelComponents(
+      text('co', 'Co sprzedajesz?', 'Przykład: 500k waluty, itemy…', true, true, 300),
+      ...(hasServers ? [new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g))] : []),
+      text('cena', 'Ile chcesz za to?', 'Przykład: 50 PLN', false, false, 50),
+    );
+  }
+  if (type === 'nagroda') {
+    return m.addLabelComponents(
+      text('za_co', 'Za co nagroda?', 'Przykład: konkurs, zaproszenia', false, true, 100),
+      ...(hasServers ? [new LabelBuilder().setLabel('Na jakim serwerze?').setStringSelectMenuComponent(serverSelect(g, false))] : []),
+      text('nick', 'Twój nick w grze', 'Przykład: Steve123', false, true, 40),
+    );
+  }
+  return m.addLabelComponents(text('opis', 'Opisz problem / pytanie', 'Napisz, w czym możemy pomóc…', true, true, 1000));
+}
+
+function ticketCardView(t, g) {
+  const type = TICKET_TYPES[t.type ?? 'zakup'];
+  const status = t.status === 'done' ? `${emojis.tak} **Zrealizowany**` : t.status === 'failed' ? `${emojis.nie} **Niezrealizowany**`
+    : t.status === 'closed' ? '🔐 **Zamknięty**' : t.claimedBy ? `🔒 Przejęty przez <@${t.claimedBy}>` : '⏳ Czeka na obsługę';
+  const open = !t.status;
+  const buttons = open ? [[
+    t.claimedBy
+      ? new ButtonBuilder().setCustomId('tk:unclaim').setLabel('Odprzejmij').setEmoji('🔓').setStyle(ButtonStyle.Secondary)
+      : new ButtonBuilder().setCustomId('tk:claim').setLabel('Przejmij').setEmoji('🔒').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('tk:close').setLabel('Zamknij').setEmoji('🔐').setStyle(ButtonStyle.Danger),
+  ]] : [];
+  const row = (label, value) => `> ${emojis.arrow} **${label}:** ${value}`;
+  const details = {
+    zakup: () => [
+      row('Za ile', code(fmtPln(t.pln))),
+      row('Serwer', upper(t.tryb)),
+      row('Czym płaci', `${code(t.metoda)}${t.fee ? ` · prowizja ${code(fmtPln(t.fee))}` : ''}`),
+      row('Otrzyma', `${code(fmtGame(t.waluta, t.unit))}${t.plus50 ? ` (stawka ${PROG_50}+)` : ''}`),
+    ],
+    sprzedaz: () => [row('Co sprzedaje', t.co), t.tryb ? row('Serwer', upper(t.tryb)) : null, t.cena ? row('Cena', code(t.cena)) : null],
+    nagroda: () => [row('Za co', t.zaCo), t.tryb ? row('Serwer', upper(t.tryb)) : null, row('Nick w grze', code(t.nick))],
+    pomoc: () => [row('Opis', t.opis)],
+  }[t.type ?? 'zakup']();
+  return panel({
+    title: `${type.title} #${t.number}`, g,
+    blocks: [
+      [row('Klient', `<@${t.userId}>`), ...details],
+      row('Status', status),
+      open && (t.type ?? 'zakup') === 'zakup' ? `-# ${emojis.arrow} Realizator przejmie ticket i poda dane do płatności. Nie wysyłaj pieniędzy przed przejęciem ticketu.` : null,
+      open && t.type !== 'zakup' ? `-# ${emojis.arrow} Obsługa zaraz się odezwie. Prosimy o cierpliwość — bez pingowania.` : null,
+    ],
+    rows: buttons,
+  });
+}
+
+function lcCardView(lc, g, iconUrl) {
+  const c = new ContainerBuilder().setAccentColor(ACCENT);
+  titleWithThumb(c, `Legit Check #${lc.number}`, [`> Dziękujemy za kolejny zakup na naszym serwerze ✨`], iconUrl);
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((t) => t.setContent([
+    `**🤝 Sprzedawca**\n<@${lc.sellerId}>`,
+    `**🛒 Klient**\n<@${lc.clientId}>`,
+    `**💸 Kwota**\n${fmtPln(lc.pln).replace(',', '.')}`,
+    `**💧 Kupiona waluta**\n${lc.walutaText}`,
+    `**📦 Serwer**\n${upper(lc.tryb)}`,
+    `**🔎 Metoda płatności**\n${lc.metoda}`,
+  ].join('\n')));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((t) => t.setContent(`${footerText()} ・ ${ts(lc.at, 'f')}`));
+  const row = new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('lc:ok').setLabel('Zakup został potwierdzony').setStyle(ButtonStyle.Success).setDisabled(true));
+  return [c, row];
+}
+
+function dailyLcView(day, d, iconUrl) {
+  const [y, m, dd] = day.split('-').map(Number);
+  const noon = Date.UTC(y, m - 1, dd, 11); // południe w Polsce — data bez przesunięć strefy
+  const c = new ContainerBuilder().setAccentColor(ACCENT);
+  titleWithThumb(c, 'Dzienne LC', [
+    `> 🔢 × **Łączna liczba legitchecków:** ${code(d.count)}`,
+    `> 💰 × **Łączna kwota:** ${code(`${fmtNum(Math.round(d.amount * 100) / 100)} PLN`)}`,
+    `> 🗓️ × **Data:** ${ts(noon, 'D')}`,
+  ], iconUrl);
+  c.addTextDisplayComponents((t) => t.setContent('- 💖 × **Dziękujemy za zaufanie!**'));
+  c.addSeparatorComponents((sp) => sp.setDivider(true));
+  c.addTextDisplayComponents((t) => t.setContent(footerText('dzienne lc')));
+  return c;
+}
+
+function doneModal(t) {
+  const input = (id, label, value, placeholder) => new LabelBuilder().setLabel(label).setTextInputComponent(
+    new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setValue(String(value ?? '').slice(0, 40)).setPlaceholder(placeholder).setMaxLength(40).setRequired(true));
+  return new ModalBuilder().setCustomId('tk:doneform').setTitle(`Zrealizowano zakup #${t.number}`).addLabelComponents(
+    input('pln', 'KWOTA (PLN):', String(t.pln).replace('.', ','), 'Np. 15'),
+    input('waluta', 'ILE WALUTY KUPIŁ:', fmtShort(t.waluta) + (t.unit ? ` ${t.unit}` : ''), 'Np. 165k albo 4 odłamki'),
+    input('tryb', 'SERWER / TRYB:', t.tryb, 'Np. Anarchia Lifesteal'),
+    input('metoda', 'METODA PŁATNOŚCI:', t.metoda, 'Np. KOD BLIK'),
+  );
+}
+
+function failModal(closeOnly = false) {
+  return new ModalBuilder().setCustomId(closeOnly ? 'tk:closeform' : 'tk:failform').setTitle(closeOnly ? 'Zamknij ticket — powód' : 'Niezrealizowany — powód').addLabelComponents(
+    new LabelBuilder().setLabel('POWÓD:').setTextInputComponent(
+      new TextInputBuilder().setCustomId('reason').setStyle(TextInputStyle.Paragraph).setPlaceholder(closeOnly ? 'Np. sprawa załatwiona' : 'Np. klient nie odpisuje').setMaxLength(300).setRequired(true)));
+}
+
+// Liczniki w nazwach kanałów: Discord pozwala zmienić nazwę 2 razy na 10 min — zmiana idzie najpóźniej po 5 min, z najnowszą liczbą.
+const renameQueue = new Map();
+function counterName(name, n, sep) {
+  const re = sep === '→' ? /→\s*\d+$/ : /[•·]\s*\d+$/;
+  return re.test(name) ? name.replace(re, `${sep}${n}`) : `${name}${sep}${n}`;
+}
+function bumpChannelCounter(channel, n, sep) {
+  if (!channel?.setName) return;
+  const q = renameQueue.get(channel.id) ?? { last: 0, timer: null, n };
+  q.n = n;
+  renameQueue.set(channel.id, q);
+  if (q.timer) return;
+  const run = () => {
+    q.timer = null; q.last = Date.now();
+    const next = counterName(channel.name, q.n, sep);
+    if (next !== channel.name) channel.setName(next, 'Licznik').catch((e) => console.warn('Licznik w nazwie kanału:', e.message));
+  };
+  const wait = Math.max(0, q.last + 5 * 60_000 - Date.now());
+  if (!wait) run(); else q.timer = setTimeout(run, wait);
+}
+
+/** Panel DZIENNE LC dla dzisiejszego dnia: tworzy (nowy dzień) albo odświeża. */
+async function refreshDailyLc(dg) {
+  const g = guild(dg.id);
+  const chId = g.settings.dailyLcChannelId;
+  if (!chId) return;
+  const ch = await dg.channels.fetch(chId).catch(() => null);
+  if (!ch) return;
+  const day = warsawDay();
+  const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
+  const view = dailyLcView(day, d, dg.iconURL?.({ size: 256 }) ?? null);
+  const old = d.messageId ? await ch.messages.fetch(d.messageId).catch(() => null) : null;
+  if (old) await old.edit(v2(view)).catch((e) => console.error('Dzienne LC (edycja):', e.message));
+  else {
+    const msg = await ch.send(v2(view)).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
+    if (msg) updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...(x.dailyLc[day] ?? { count: 0, amount: 0 }), messageId: msg.id }; });
+  }
+  bumpChannelCounter(ch, d.count, '•');
+}
+
+/** O północy (czas polski) nowy panel DZIENNE LC; stare dni zostają z liczbami tamtego dnia. */
+function startDailyLcTimer(client) {
+  let lastDay = warsawDay();
+  setInterval(() => {
+    const day = warsawDay();
+    if (day === lastDay) return;
+    lastDay = day;
+    for (const dg of client.guilds.cache.values()) refreshDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message));
+  }, 30_000);
+}
+
+async function openTicket(i, type) {
+  const g = guild(i.guildId);
+  const tt = TICKET_TYPES[type] ? type : 'zakup';
+  const val = (id) => { try { return i.fields.getTextInputValue(id)?.trim() ?? ''; } catch { return ''; } };
+  const sel = (id) => { try { return i.fields.getStringSelectValues(id)?.[0] ?? null; } catch { return null; } };
+  const c = sel('tryb') ? g.cenniki[sel('tryb')] : null;
+  let extra = {};
+  if (tt === 'zakup') {
+    const m = methodOf(sel('metoda'));
+    const pln = parseAmount(val('pln'));
+    if (!c) return replyV2(i, fail('Wybierz serwer z listy.'));
+    if (!m) return replyV2(i, fail('Wybierz metodę płatności.'));
+    if (!pln || pln < 1) return replyV2(i, fail('Podaj kwotę w PLN, np. `150`.'));
+    const fee = feeFor(m, pln);
+    const r = receiveFor(c, pln - fee);
+    extra = { cennikKey: c.key, tryb: c.name, unit: c.unit, pln, fee, metoda: m.label, waluta: r.amount, plus50: r.plus50 };
+  } else if (tt === 'sprzedaz') extra = { co: val('co').slice(0, 300), tryb: c?.name ?? null, cena: val('cena').slice(0, 50) || null };
+  else if (tt === 'nagroda') extra = { zaCo: val('za_co').slice(0, 100), tryb: c?.name ?? null, nick: val('nick').slice(0, 40) };
+  else extra = { opis: val('opis').slice(0, 1000) };
+  const existing = Object.entries(g.tickets).find(([id, t]) => t.userId === i.user.id && !t.status && i.guild.channels.cache.has(id));
+  if (existing) return replyV2(i, fail(`Masz już otwarty ticket: <#${existing[0]}>`));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  const number = (g.counters.ticket ?? 0) + 1;
+  const me = i.guild.members.me;
+  const allow = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
+  const overwrites = [
+    { id: i.guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+    { id: i.user.id, allow },
+    { id: me.id, allow: [...allow, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages] },
+    ...[g.settings.sellerRoleId, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
+  ];
+  const name = `${TICKET_TYPES[tt].prefix}-${i.user.username}`.toLowerCase().slice(0, 90);
+  const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: g.settings.ticketCategoryId ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
+    .catch((e) => { console.error('Ticket:', e.message); return null; });
+  if (!channel) return i.editReply(v2(fail('Nie mogę utworzyć kanału — bot potrzebuje „Zarządzanie kanałami”.')));
+  const t = { type: tt, number, userId: i.user.id, ...extra, claimedBy: null, openedAt: Date.now(), status: null };
+  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId ? [g.settings.sellerRoleId] : [] } }));
+  updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
+  return i.editReply(v2(ok(`Ticket utworzony: ${channel}`)));
+}
+
+const ticketPing = (t, g) => [`<@${t.userId}>`, g.settings.sellerRoleId ? `<@&${g.settings.sellerRoleId}>` : null].filter(Boolean).join(' ');
+
+async function editTicketCard(channel, g) {
+  const t = g.tickets[channel.id];
+  const msg = t?.cardId ? await channel.messages.fetch(t.cardId).catch(() => null) : null;
+  await msg?.edit({ ...v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { parse: [] } }), attachments: [] }).catch((e) => console.error('Karta ticketu:', e.message));
+}
+
+/** Zrealizowany: karta LEGIT CHECK, licznik LC, dzienne LC, zamknięcie kanału po 10 s. */
+async function completeTicket(i) {
+  const g = guild(i.guildId);
+  const t = g.tickets[i.channelId];
+  if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
+  const pln = parseAmount(i.fields.getTextInputValue('pln'));
+  if (!pln) return replyV2(i, fail('Podaj kwotę w PLN, np. `15`.'));
+  const walutaText = i.fields.getTextInputValue('waluta').trim().slice(0, 40);
+  const tryb = i.fields.getTextInputValue('tryb').trim().slice(0, 60);
+  const metoda = upper(i.fields.getTextInputValue('metoda').trim().slice(0, 30));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  const sellerId = t.claimedBy ?? i.user.id;
+  const day = warsawDay();
+  const gg = updateGuild(i.guildId, (x) => {
+    x.counters.lc = (x.counters.lc ?? 0) + 1;
+    Object.assign(x.tickets[i.channelId], { status: 'done', closedAt: Date.now(), closedBy: i.user.id, pln, walutaText, tryb, metoda, sellerId, lcNumber: x.counters.lc });
+    const d = (x.dailyLc[day] ??= { count: 0, amount: 0 });
+    d.count += 1; d.amount += pln;
+  });
+  const lc = { number: gg.counters.lc, sellerId, clientId: t.userId, pln, walutaText, tryb, metoda, at: Date.now() };
+  const icon = i.guild.iconURL({ size: 256 }) ?? null;
+  const lcCh = gg.settings.lcChannelId ? await i.guild.channels.fetch(gg.settings.lcChannelId).catch(() => null) : null;
+  if (lcCh) {
+    await lcCh.send({ components: lcCardView(lc, gg, icon), flags: V2, allowedMentions: { parse: [] } }).catch((e) => console.error('Legit check:', e.message));
+    bumpChannelCounter(lcCh, lc.number, '→');
+  }
+  await refreshDailyLc(i.guild).catch((e) => console.error('Dzienne LC:', e.message));
+  await editTicketCard(i.channel, gg);
+  await i.channel.send(v2(panel({ title: 'Zakup Zrealizowany', g: gg, blocks: [[
+    `> ${emojis.tak} **Dziękujemy za zakup!** Legit check #${lc.number} trafił na ${lcCh ? `${lcCh}` : 'kanał LC'}.`,
+    `> ${emojis.arrow} Ticket zamknie się za **10 sekund**.`,
+  ]] }))).catch(() => {});
+  const client = await i.client.users.fetch(t.userId).catch(() => null);
+  await client?.send(v2(panel({ title: 'Dziękujemy Za Zakup', g: gg, blocks: [[
+    `> ${emojis.arrow} **Zakup #${t.number}** zrealizowany: ${code(walutaText)} na **${tryb}** za ${code(fmtPln(pln))}.`,
+    `> ${emojis.arrow} Zapraszamy ponownie na **${brand.name}**!`,
+  ]] }))).catch(() => {});
+  setTimeout(() => i.channel.delete('Ticket zrealizowany').catch(() => {}), 10_000);
+  return i.editReply(v2(ok(`Zrealizowano — Legit Check #${lc.number}.`)));
+}
+
+async function failTicket(i, closeOnly = false) {
+  const g = guild(i.guildId);
+  const t = g.tickets[i.channelId];
+  if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
+  const reason = i.fields.getTextInputValue('reason').trim().slice(0, 300);
+  const gg = updateGuild(i.guildId, (x) => Object.assign(x.tickets[i.channelId], { status: closeOnly ? 'closed' : 'failed', closedAt: Date.now(), closedBy: i.user.id, reason }));
+  await editTicketCard(i.channel, gg);
+  await replyV2(i, panel({ title: 'Ticket Zamykany', g: gg, blocks: [[
+    `> ${closeOnly ? '🔐 **Zamknięty**' : `${emojis.nie} **Niezrealizowany**`} — zamknął <@${i.user.id}>`,
+    `> ${emojis.arrow} **Powód:** ${reason}`,
+    `> ${emojis.arrow} Kanał zniknie za **5 sekund**.`,
+  ]] }), false);
+  setTimeout(() => i.channel.delete(closeOnly ? 'Ticket zamknięty' : 'Ticket niezrealizowany').catch(() => {}), 5_000);
+}
+
+async function handleTicketInteraction(i) {
+  const [, action, arg] = i.customId.split(':');
+  const g = guild(i.guildId);
+  if (action === 'type' && i.isStringSelectMenu()) {
+    const type = i.values[0];
+    if ((type === 'zakup') && !Object.keys(g.cenniki).length) return replyV2(i, fail('Sklep nie ma jeszcze cenników.'));
+    await i.showModal(ticketOpenModal(g, type));
+    // Menu wraca do „Nic jeszcze nie wybrałeś!”, żeby dało się wybrać to samo ponownie.
+    return void i.message.edit({ ...v2(ticketPanelView(g)), attachments: [] }).catch(() => {});
+  }
+  if (action === 'form') return openTicket(i, arg);
+  const t = g.tickets[i.channelId];
+  if (!t) return replyV2(i, fail('To nie jest kanał ticketu.'));
+  if (t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
+  if (!isSeller(i.member, g)) return replyV2(i, fail('Tylko realizatorzy mogą to zrobić.'));
+  const canClose = t.claimedBy === i.user.id || isOwner(i.member, g) || i.member.permissions.has(PermissionFlagsBits.ManageGuild);
+  if (action === 'claim') {
+    if (t.claimedBy) return replyV2(i, fail(`Ticket przejął już <@${t.claimedBy}>.`));
+    if (t.userId === i.user.id) return replyV2(i, fail('Nie możesz przejąć własnego ticketu.'));
+    const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = i.user.id; });
+    await i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, g), allowedMentions: { parse: [] } }), attachments: [] });
+    return i.followUp(v2(panel({ title: 'Ticket Przejęty', g: gg, blocks: [[`> 🔒 <@${i.user.id}> przejął ticket i zaraz poda dane do płatności, <@${t.userId}>.`]] }), { allowedMentions: { users: [t.userId] } }));
+  }
+  if (action === 'unclaim') {
+    if (!canClose) return replyV2(i, fail('Odprzejąć może tylko ten, kto przejął, albo owner.'));
+    const gg = updateGuild(i.guildId, (x) => { x.tickets[i.channelId].claimedBy = null; });
+    return i.update({ ...v2(ticketCardView(gg.tickets[i.channelId], gg), { content: ticketPing(t, g), allowedMentions: { parse: [] } }), attachments: [] });
+  }
+  if (!canClose) return replyV2(i, fail(t.claimedBy ? 'Zamknąć może tylko ten, kto przejął ticket, albo owner.' : 'Najpierw przejmij ticket.'));
+  if (action === 'close' && (t.type ?? 'zakup') !== 'zakup') return i.showModal(failModal(true));
+  if (action === 'close') {
+    return replyV2(i, panel({ title: 'Zamknij Ticket', g, blocks: [`> ${emojis.arrow} **Jak zakończył się zakup #${t.number}?**`], rows: [[
+      new ButtonBuilder().setCustomId('tk:done').setLabel('Zrealizowane').setEmoji(emojis.tak).setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId('tk:fail').setLabel('Niezrealizowane').setEmoji(emojis.nie).setStyle(ButtonStyle.Danger),
+    ]] }));
+  }
+  if (action === 'done') return i.showModal(doneModal(t));
+  if (action === 'fail') return i.showModal(failModal());
+  if (action === 'doneform') return completeTicket(i);
+  if (action === 'failform') return failTicket(i);
+  if (action === 'closeform') return failTicket(i, true);
+}
+
 // ─── /panel — wysyłanie paneli ─────────────────────────────────────────
 
 const PANELS = {
+  tickety: { name: 'Tickety', view: ticketPanelView },
   regulamin: { name: 'Regulamin', view: regulaminView },
   weryfikacja: { name: 'Weryfikacja', view: weryfikacjaView },
   kalkulator: { name: 'Kalkulator walut', view: kalkulatorView },
@@ -1184,6 +1573,7 @@ command(
       .addStringOption((o) => o.setName('stawka').setDescription('Ile za 1 PLN, np. 10500 albo 16k').setRequired(true))
       .addStringOption((o) => o.setName('stawka50').setDescription(`Ile za 1 PLN od ${PROG_50} PLN (puste = jak zwykła)`))
       .addStringOption((o) => o.setName('jednostka').setDescription('Np. odłamki, $ (puste = bez)').setMaxLength(20))
+      .addStringOption((o) => o.setName('emoji').setDescription('Emotka serwera na liście w tickecie, np. <:gg:123> albo 🍩').setMaxLength(80))
       .addChannelOption((o) => o.setName('channel').setDescription('Kanał panelu (domyślnie ten)').addChannelTypes(ChannelType.GuildText)))
     .addSubcommand((s) => s.setName('panel').setDescription('Wyślij panel cennika jeszcze raz')
       .addStringOption((o) => o.setName('nazwa').setDescription('Tryb').setRequired(true).setAutocomplete(true))
@@ -1204,8 +1594,10 @@ command(
       const s50 = i.options.getString('stawka50');
       const rate50 = s50 ? parseAmount(s50) : null;
       if (!rate || (s50 && !rate50)) return replyV2(i, fail('Stawka to liczba, np. `10500`, `16k`, `3.5`.'));
+      const em = i.options.getString('emoji')?.trim();
+      if (em && !/^<a?:\w+:\d+>$/.test(em) && /[\w<>:]/.test(em)) return replyV2(i, fail('Emotka: wklej własną jako `<:nazwa:id>` albo zwykłą, np. 🍩.'));
       if (!g.cenniki[key] && Object.keys(g.cenniki).length >= MAX_CENNIKI) return replyV2(i, fail(`Najwyżej ${MAX_CENNIKI} cenników (limit listy w kalkulatorze).`));
-      const c = { key, name, rate, rateText: i.options.getString('stawka').trim().slice(0, 20), rate50, rate50Text: rate50 ? s50.trim().slice(0, 20) : null, unit: i.options.getString('jednostka')?.trim() || null, updatedAt: Date.now(), panel: g.cenniki[key]?.panel ?? null };
+      const c = { key, name, rate, rateText: i.options.getString('stawka').trim().slice(0, 20), rate50, rate50Text: rate50 ? s50.trim().slice(0, 20) : null, unit: i.options.getString('jednostka')?.trim() || null, emoji: i.options.getString('emoji')?.trim() || g.cenniki[key]?.emoji || null, updatedAt: Date.now(), panel: g.cenniki[key]?.panel ?? null };
       const msg = await channel.send(v2(cennikView(c, g)));
       updateGuild(i.guildId, (x) => { x.cenniki[key] = { ...c, panel: { channelId: channel.id, messageId: msg.id } }; });
       return replyV2(i, ok(`Cennik **${name}** gotowy: ${msg.url}`));
@@ -1253,10 +1645,33 @@ command(
       .addRoleOption((o) => o.setName('rola').setDescription('Rola (drugi raz = usuń)').setRequired(true)))
     .addSubcommand((s) => s.setName('weryfikacja').setDescription('Rola nadawana przyciskiem weryfikacji')
       .addRoleOption((o) => o.setName('rola').setDescription('Rola po weryfikacji').setRequired(true)))
+    .addSubcommand((s) => s.setName('tickety').setDescription('Tickety zakupu: kategoria i rola realizatorów')
+      .addChannelOption((o) => o.setName('kategoria').setDescription('Kategoria na tickety').addChannelTypes(ChannelType.GuildCategory))
+      .addRoleOption((o) => o.setName('realizator').setDescription('Rola realizatorów (przejmują i zamykają tickety)')))
+    .addSubcommand((s) => s.setName('lc').setDescription('Legit checki i dzienne LC')
+      .addChannelOption((o) => o.setName('kanal').setDescription('Kanał legit checków (np. #legit-check→2891)').addChannelTypes(ChannelType.GuildText))
+      .addChannelOption((o) => o.setName('dzienne').setDescription('Kanał dzienne LC').addChannelTypes(ChannelType.GuildText))
+      .addIntegerOption((o) => o.setName('numer').setDescription('Numer ostatniego LC (np. 2891 — następny będzie #2892)').setMinValue(0)))
     .addSubcommand((s) => s.setName('pokaz').setDescription('Wszystkie ustawienia')),
   async (i) => {
     const sub = i.options.getSubcommand();
     if (sub === 'pokaz') return replyV2(i, settingsView(guild(i.guildId)));
+    if (sub === 'tickety') {
+      const cat = i.options.getChannel('kategoria'); const role = i.options.getRole('realizator');
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { if (cat) x.settings.ticketCategoryId = cat.id; if (role) x.settings.sellerRoleId = role.id; })));
+    }
+    if (sub === 'lc') {
+      const kanal = i.options.getChannel('kanal'); const dzienne = i.options.getChannel('dzienne'); const numer = i.options.getInteger('numer');
+      // Bez numeru: bierzemy liczbę z nazwy kanału (np. „legit·check→2891”), żeby liczyć dalej.
+      const fromName = kanal ? Number(/(\d+)\s*$/.exec(kanal.name)?.[1] ?? NaN) : NaN;
+      const g = updateGuild(i.guildId, (x) => {
+        if (kanal) x.settings.lcChannelId = kanal.id;
+        if (dzienne) x.settings.dailyLcChannelId = dzienne.id;
+        if (numer != null) x.counters.lc = numer; else if (Number.isFinite(fromName) && !x.counters.lc) x.counters.lc = fromName;
+      });
+      if (dzienne) await refreshDailyLc(i.guild).catch(() => {});
+      return replyV2(i, settingsView(g));
+    }
     const role = i.options.getRole('rola');
     if (sub === 'weryfikacja') return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.verifyRoleId = role.id; })));
     if (i.guild.ownerId !== i.user.id) return replyV2(i, fail('Role ownera ustawia tylko właściciel serwera.'));
@@ -1296,6 +1711,13 @@ async function handleInteraction(i) {
   if ((i.isButton() || i.isModalSubmit()) && i.inGuild() && /^(calc|cennik):/.test(i.customId)) {
     return handleCennikInteraction(i).catch(async (err) => {
       console.error('Kalkulator / cennik:', err);
+      const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
+      if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
+    });
+  }
+  if ((i.isButton() || i.isModalSubmit() || i.isStringSelectMenu()) && i.inGuild() && i.customId.startsWith('tk:')) {
+    return handleTicketInteraction(i).catch(async (err) => {
+      console.error('Ticket:', err);
       const payload = v2(fail('Coś poszło nie tak. Spróbuj ponownie.'), { ephemeral: true });
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
@@ -1429,6 +1851,8 @@ async function onReady(c) {
     console.error('Rejestracja komend nie powiodła się:', err.message);
   }
   startKonkursTimer(c);
+  startDailyLcTimer(c);
+  for (const dg of c.guilds.cache.values()) refreshDailyLc(dg).catch(() => {});
 }
 
 function start() {
@@ -1449,6 +1873,11 @@ function start() {
     setTimeout(() => inviteCache.get(inv.guild?.id)?.delete(inv.code), 10_000);
   });
   client.on(Events.GuildCreate, (dg) => cacheInvites(dg).catch(() => {}));
+  client.on(Events.ChannelDelete, (ch) => {
+    // Ręcznie usunięty kanał ticketu = ticket zamknięty w bazie.
+    const g = ch.guild ? store.get(ch.guild.id) : null;
+    if (g?.tickets?.[ch.id] && !g.tickets[ch.id].status) updateGuild(ch.guild.id, (x) => Object.assign(x.tickets[ch.id], { status: 'deleted', closedAt: Date.now() }));
+  });
   client.login(DISCORD_TOKEN).catch((err) => {
     if (err?.code === 4014 || /disallowed intents/i.test(String(err?.message))) {
       console.error('❌ Włącz „Server Members Intent” w Developer Portal → Bot. Bez tego powitania i zaproszenia nie działają.');
@@ -1519,6 +1948,7 @@ function selfTest() {
   assert(parseAmount('16k') === 16000 && parseAmount('10 500') === 10500 && parseAmount('3,5') === 3.5 && parseAmount('1.5m') === 1_500_000 && parseAmount('200 K') === 200_000 && parseAmount('10.500') === 10500 && parseAmount('20 zł') === 20, 'parsowanie kwot');
   assert(parseAmount('abc') === null && parseAmount('0') === null && parseAmount('-5') === null, 'złe kwoty odrzucone');
   const ls = { key: 'anarchia-lifesteal', name: 'Anarchia Lifesteal', rate: 10500, rate50: 11000, unit: null };
+  ls.emoji = '<:gg:1478121224277197005>';
   const sky = { key: 'minestar-skypvp', name: 'Minestar SkyPvP', rate: 3.5, rate50: 4, unit: 'odłamki' };
   g.cenniki = { [ls.key]: ls, [sky.key]: sky };
   assert(cennikKey('Minestar Łódź SkyPvP!') === 'minestar-lodz-skypvp', 'klucz cennika');
@@ -1536,6 +1966,9 @@ function selfTest() {
   const rv = JSON.stringify(calcResultView(g, ls, 'receive', 20).toJSON());
   assert(rv.includes('210 000 (210k)') && rv.includes('550 000 (550k)'), 'wynik kalkulatora z podpowiedzią 50+');
 
+  const tk = { number: 12, userId: '5', tryb: 'Anarchia Lifesteal', unit: null, pln: 15, waluta: 157500, plus50: false, metoda: 'KOD BLIK', claimedBy: null, status: null, wantText: '157 500 (157.5k)' };
+  const lcx = { number: 2892, sellerId: '7', clientId: '5', pln: 15, walutaText: '157.5k', tryb: 'Anarchia Lifesteal', metoda: 'KOD BLIK', at: now };
+
   // Panele: walidacja w discord.js i limit 4000 znaków.
   const fakeGuild = { id: '1', memberCount: 123, vanityURLCode: null };
   const fakeUser = { id: 'b', username: 'tester', tag: 'tester', createdTimestamp: young, toString: () => '<@b>' };
@@ -1543,6 +1976,7 @@ function selfTest() {
   const views = [
     welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
+    ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '500k', tryb: 'Donut SMP', cena: '40 PLN' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'konkurs', nick: 'Steve' }, g), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
     invitesView(fakeUser, g), invitesRanking(g), settingsView(g), ok('test'), fail('test'),
   ];
@@ -1552,13 +1986,24 @@ function selfTest() {
     assert(chars <= 4000, `panel w limicie 4000 znaków (${chars})`);
   }
   for (const cmd of commands.values()) cmd.data.toJSON();
-  quickCalcModal(ls, 'send').toJSON();
+  quickCalcModal(ls, 'send').toJSON(); for (const ty of Object.keys(TICKET_TYPES)) ticketOpenModal(g, ty).toJSON(); failModal(true).toJSON(); doneModal(tk).toJSON(); failModal().toJSON();
+  assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
+  const lcj = JSON.stringify(lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png').map((x) => x.toJSON()));
+  assert(lcj.includes('Legit Check #2892') && lcj.includes('Sprzedawca') && lcj.includes('15.00 PLN') && lcj.includes('ANARCHIA LIFESTEAL') && lcj.includes('KOD BLIK') && lcj.includes('Zakup został potwierdzony') && lcj.includes('"type":11'), 'karta LC jak na screenie (z miniaturką)');
+  const dj = JSON.stringify(dailyLcView('2026-12-18', { count: 8, amount: 481 }, null).toJSON());
+  assert(dj.includes('legitchecków:** `8`') && dj.includes('`481 PLN`') && dj.includes('Dziękujemy za zaufanie'), 'dzienne LC');
+  assert(fmtGame(receiveFor(ls, 15).amount, null) === tk.wantText, 'ticket liczy walutę z cennika');
+  assert(feeFor(methodOf('blik'), 150) === 0 && feeFor(methodOf('kodblik'), 150) === 15 && feeFor(methodOf('kodblik'), 20) === 3 && feeFor(methodOf('mypsc'), 20) === 10 && feeFor(methodOf('mypsc'), 5) === 5, 'prowizje metod (z minimum)');
+  const tp = JSON.stringify(ticketPanelView(g).toJSON());
+  assert(tp.includes('❌ | Nic jeszcze nie wybrałeś!') && tp.includes('× ZAKUP') && tp.includes('× SPRZEDAZ') && tp.includes('× ODBIÓR NAGRODY') && tp.includes('× PROBLEM/PYTANIE') && tp.includes('Kliknij, aby uzyskać pomoc.'), 'panel ticketów jak na screenie');
+  const om = JSON.stringify(ticketOpenModal(g, 'zakup').toJSON());
+  assert(om.includes('Tworzenie ticketa') && om.includes('Za ile?') && om.includes('Przykład: 150') && om.includes('Na jakim serwerze?') && om.includes('Czym płacisz?') && om.includes('KOD BLIK - 10% prowizji (min. 3 PLN)') && om.includes('ANARCHIA LIFESTEAL'), 'okienko zakupu jak na screenie');
   const owner = (id, roles = []) => ({ id, guild: { ownerId: 'O' }, roles: { cache: new Set(roles) } });
   g.settings.ownerRoleIds = ['R'];
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
-  assert(Object.keys(PANELS).length === 5, '/panel: 5 typów');
+  assert(Object.keys(PANELS).length === 6, '/panel: 6 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }

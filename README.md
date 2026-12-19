@@ -10,7 +10,7 @@ Bot na Discorda do exchange'u z ticketami na Components V2 znajdziesz w [`exchan
 
 ## Watershop bot
 
-Bot na Discorda z powitaniami, zaproszeniami, konkursami, Czy legit, cennikami, kalkulatorem walut, regulaminem i weryfikacją (Components V2) dla Water Shop™ znajdziesz w [`watershop-bot/`](watershop-bot/README.md). Zaproszenie liczy się tylko, gdy konto ma więcej niż miesiąc.
+Bot na Discorda z powitaniami, zaproszeniami, konkursami, Czy legit, cennikami, kalkulatorem walut, ticketami, legit checkami, dziennymi LC, regulaminem i weryfikacją (Components V2) dla Water Shop™ znajdziesz w [`watershop-bot/`](watershop-bot/README.md). Zaproszenie liczy się tylko, gdy konto ma więcej niż miesiąc.
 
 ## Claude Code plugins
 

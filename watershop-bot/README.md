@@ -1,4 +1,4 @@
-# Water Shop™ Bot: powitania, zaproszenia, konkursy, Czy legit, cenniki, kalkulator, regulamin i weryfikacja
+# Water Shop™ Bot: powitania, zaproszenia, konkursy, Czy legit, cenniki, kalkulator, tickety, legit checki, dzienne LC, regulamin i weryfikacja
 
 Bot na Discorda dla **Water Shop™**, cały w **Components V2**, w stylu Water Shop™ (tytuł `🌊 ・ Water Shop™ × …`, fala przed wierszami, stopka `© 2026 Water Shop™`):
 
@@ -57,13 +57,15 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 | `/konkurs lista` | Zarządzanie wiadomościami | Aktywne konkursy |
 | `/czylegit podepnij message` | Zarządzanie serwerem | Podpina istniejącą wiadomość (np. stary panel ze starego bota, z jego reakcjami). Link do wiadomości albo ID, gdy wpisujesz na tym samym kanale |
 | `/czylegit pokaz` | Zarządzanie serwerem | Ile jest reakcji TAK |
-| `/cennik dodaj nazwa stawka [stawka50] [jednostka] [channel]` | ownerzy | Dodaje tryb i wysyła panel cennika. Stawka = ile waluty za 1 PLN (`10500`, `16k`, `3.5`), `stawka50` = ile za 1 PLN od 50 PLN, `jednostka` np. `odłamki` |
+| `/cennik dodaj nazwa stawka [stawka50] [jednostka] [emoji] [channel]` | ownerzy | Dodaje tryb i wysyła panel cennika. Stawka = ile waluty za 1 PLN (`10500`, `16k`, `3.5`), `stawka50` = ile za 1 PLN od 50 PLN, `jednostka` np. `odłamki` |
 | `/cennik panel nazwa [channel]` | ownerzy | Wysyła panel cennika jeszcze raz (np. na inny kanał) |
 | `/cennik usun nazwa` | ownerzy | Usuwa tryb |
 | `/cennik lista` | Zarządzanie serwerem | Wszystkie cenniki |
-| `/panel typ [channel]` | Zarządzanie serwerem | Wysyła panel: **Regulamin**, **Weryfikacja**, **Kalkulator walut**, **Czy legit** (bot dodaje reakcje), **Cenniki (wszystkie tryby)** |
+| `/panel typ [channel]` | Zarządzanie serwerem | Wysyła panel: **Tickety**, **Regulamin**, **Weryfikacja**, **Kalkulator walut**, **Czy legit** (bot dodaje reakcje), **Cenniki (wszystkie tryby)** |
 | `/ustawienia owner rola` | tylko właściciel serwera | Dodaje rolę ownera (drugi raz — zabiera). Ownerzy zmieniają cenniki |
 | `/ustawienia weryfikacja rola` | Administrator | Rola nadawana przyciskiem weryfikacji |
+| `/ustawienia tickety [kategoria] [realizator]` | Administrator | Kategoria na kanały ticketów i rola realizatorów |
+| `/ustawienia lc [kanal] [dzienne] [numer]` | Administrator | Kanał legit checków, kanał dzienne LC i numer ostatniego LC (bez numeru — bot bierze go z nazwy kanału, np. `legit·check→2891`) |
 | `/ustawienia pokaz` | Administrator | Wszystkie ustawienia |
 
 ## Czy legit
@@ -71,6 +73,29 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 Panel `🌊 ・ Water Shop™ × Czy Jesteśmy Legit` z reakcjami <a:watershopCHECKMARK> (TAK) i <a:watershopNIE> (NIE). Reakcja **NIE** = reakcja od razu znika i osoba dostaje **przerwę (timeout) na 3 dni** + wiadomość prywatną z czasem końca. Administracja (Zarządzanie wiadomościami / Administrator) przerwy nie dostaje. Inne reakcje na panelu bot usuwa. Bot potrzebuje uprawnienia **Moderowanie członków** (Administrator je ma), a jego rola musi być **wyżej** niż role osób, którym daje przerwę.
 
 Panel wysyłasz przez `/panel typ:Czy legit`. Stary panel ze 118 reakcjami nie musi znikać: `/czylegit podepnij message:<link do wiadomości>` i bot pilnuje reakcji NIE na nim.
+
+## Tickety
+
+`/ustawienia tickety kategoria:#TICKETY realizator:@Realizator`, potem `/panel typ:Tickety`. Panel ma menu **„❌ | Nic jeszcze nie wybrałeś!”**:
+
+| Opcja | Okienko „Tworzenie ticketa” |
+| --- | --- |
+| **× ZAKUP** — Kliknij, aby coś zakupić. | **Za ile?** (Przykład: 150), **Na jakim serwerze?** (lista z cenników, z emotką serwera), **Czym płacisz?** (metody z prowizją) |
+| **× SPRZEDAZ** — Kliknij, aby coś sprzedać. | Co sprzedajesz?, Na jakim serwerze?, Ile chcesz za to? |
+| **× ODBIÓR NAGRODY** — Kliknij, aby odebrać nagrodę. | Za co nagroda?, Na jakim serwerze?, Twój nick w grze |
+| **× PROBLEM/PYTANIE** — Kliknij, aby uzyskać pomoc. | Opisz problem / pytanie |
+
+Metody płatności i prowizje są w `index.js` w `PAYMENT_METHODS`: BLIK 0%, KOD BLIK 10% (min. 3 PLN), PAYSAFECARD Z PARAGONEM 15%, PAYSAFECARD BEZ PARAGONU 20%, PAYPAL 10% (min. 3 PLN), MYPSC 25% (min. 10 PLN), LTC 0%. Przy zakupie bot odejmuje prowizję od kwoty i z cennika liczy, **ile klient otrzyma** (od 50 PLN po stawce 50+).
+
+Kanał ticketu (`🛒〢zakup-nick`, `💵〢sprzedaz-nick`, `🎁〢nagroda-nick`, `❗〢pomoc-nick`) widzą klient, realizatorzy i ownerzy. Jeden otwarty ticket na osobę.
+- **Przejmij / Odprzejmij** — realizatorzy (rola z `/ustawienia tickety`), ownerzy i osoby z „Zarządzanie serwerem”. Klient nie przejmie własnego ticketu.
+- **Zamknij** — ten, kto przejął, albo owner. W **zakupie** wybór **Zrealizowane / Niezrealizowane**; w pozostałych — okienko z powodem.
+- **Zrealizowane** → okienko: **kwota (PLN), ile waluty kupił, serwer, metoda płatności** (uzupełnione z ticketu — poprawiasz, jeśli coś się zmieniło). Bot wysyła kartę **LEGIT CHECK #N** na kanał LC (sprzedawca, klient, kwota, kupiona waluta, serwer, metoda, przycisk „Zakup został potwierdzony”, ikona serwera), podbija licznik w nazwie kanału (`legit·check→2892`), odświeża **DZIENNE LC**, wysyła klientowi podziękowanie w DM i zamyka kanał po 10 s.
+- **Niezrealizowane** → powód, kanał znika po 5 s.
+
+## Legit checki i dzienne LC
+
+`/ustawienia lc kanal:#legit-check→2891 dzienne:#dzienne-lc` — numeracja idzie dalej od liczby w nazwie kanału (albo podaj `numer`). Panel **DZIENNE LC** (łączna liczba legitchecków, łączna kwota, data, „Dziękujemy za zaufanie!”) jest jeden na dzień: o północy (czas polski) pojawia się nowy, w ciągu dnia odświeża się po każdym LC, a dzisiejsza liczba trafia do nazwy kanału (`dzienne-lc•8`). Discord pozwala zmienić nazwę kanału 2 razy na 10 minut, więc liczniki w nazwach aktualizują się najpóźniej po 5 minutach.
 
 ## Regulamin
 
@@ -105,7 +130,7 @@ Jak w PLN Exchange: panel `🎁 WATERSHOP × KONKURS` z nagrodą, liczbą zwyci�
 
 ## Banery
 
-Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit), `cenniki.png` (panele cenników), `kalkulator.png` (kalkulator), `regulamin.png`, `weryfikacja.png`. Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
+Wrzuć obrazki do folderu `banery/` obok `index.js`: `witamy.png` (powitanie), `zaproszenia.png` (info o zaproszeniu), `konkurs.png` (konkursy), `czy-legit.png` (Czy legit), `cenniki.png` (panele cenników), `kalkulator.png` (kalkulator), `regulamin.png`, `weryfikacja.png`, `tickety.png`. Działają też `.jpg`, `.webp` i `.gif`. Bez plików panele są bez obrazka.
 
 ## Emoji
 
