@@ -551,6 +551,34 @@ function invitesView(user, g) {
   });
 }
 
+/** /sprawdz zaproszenia — pełna lista osób zaproszonych przez użytkownika. */
+const SPRAWDZ_PER_PAGE = 20;
+function invitedListView(user, g, page = 0) {
+  const st = g.invites[user.id] ?? emptyInvites();
+  const all = invitedBy(g, user.id, Infinity);
+  const pages = Math.max(1, Math.ceil(all.length / SPRAWDZ_PER_PAGE));
+  page = Math.min(Math.max(0, page), pages - 1);
+  const rows = all.slice(page * SPRAWDZ_PER_PAGE, (page + 1) * SPRAWDZ_PER_PAGE).map(([id, e], n) => {
+    const status = e.multi ? `${emojis.alert} multikonto` : e.fake ? `${emojis.no} za młode konto` : e.left ? `${emojis.door} wyszedł/a` : `${emojis.yes} liczy się`;
+    return `\`${String(page * SPRAWDZ_PER_PAGE + n + 1).padStart(2, '0')}\` <@${id}> — ${status} · ${ts(e.at)}`;
+  });
+  const c = panel({
+    title: 'Zaproszeni', g,
+    blocks: [
+      line(emojis.mail, `${user} zaprosił/a **${all.length}** osób · liczy się **${inviteTotal(st)}**`),
+      rows.length ? rows.join('\n') : '> *Nikogo jeszcze nie zaprosił/a.*',
+      pages > 1 ? `-# Strona ${page + 1}/${pages}` : null,
+    ],
+  });
+  if (pages > 1) {
+    c.addActionRowComponents(new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`zaproszeni:${user.id}:${page - 1}`).setEmoji(E.PREV).setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+      new ButtonBuilder().setCustomId(`zaproszeni:${user.id}:${page + 1}`).setEmoji(E.NEXT).setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
+    ));
+  }
+  return c;
+}
+
 const TOP_LIMIT = 25;
 function invitesRanking(g) {
   const medals = [E.TOP1, E.TOP2, E.TOP3];
@@ -2968,6 +2996,16 @@ command(
 
 command(
   new SlashCommandBuilder()
+    .setName('sprawdz')
+    .setDescription('Sprawdź użytkownika')
+    .setDMPermission(false)
+    .addSubcommand((s) => s.setName('zaproszenia').setDescription('Kogo zaprosił')
+      .addUserOption((o) => o.setName('osoba').setDescription('Kogo sprawdzić').setRequired(true))),
+  async (i) => replyV2(i, invitedListView(i.options.getUser('osoba'), guild(i.guildId))),
+);
+
+command(
+  new SlashCommandBuilder()
     .setName('zaproszenia')
     .setDescription('Twoje zaproszenia i ranking')
     .setDMPermission(false)
@@ -3685,6 +3723,13 @@ async function handleInteraction(i) {
       if (i.replied || i.deferred) await i.followUp(payload).catch(() => {}); else await i.reply(payload).catch(() => {});
     });
   }
+  if (i.isButton() && i.inGuild() && i.customId.startsWith('zaproszeni:')) {
+    const [, uid, page] = i.customId.split(':');
+    const user = await i.client.users.fetch(uid).catch(() => null);
+    if (!user) return replyV2(i, fail('Nie ma takiego użytkownika.'));
+    await i.deferUpdate();
+    return i.editReply({ ...v2(invitedListView(user, guild(i.guildId), Number(page) || 0)), attachments: [] }).catch((e) => console.error('Zaproszeni:', e.message));
+  }
   if (i.isButton() && i.inGuild() && i.customId.startsWith('zarobki:')) {
     const g = guild(i.guildId);
     if (!isOwner(i.member, g)) return replyV2(i, fail('Tylko ownerzy.'));
@@ -4062,7 +4107,7 @@ function selfTest() {
   const fakeUser = { id: 'b', username: 'tester', tag: 'tester', createdTimestamp: young, toString: () => '<@b>' };
   const member = { id: 'b', user: fakeUser, guild: fakeGuild, toString: () => '<@b>' };
   const buildViews = () => [
-    welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }), inviteJoinView(member, g, { inviterId: 'X' }, ['domyślny awatar', 'młode konto']),
+    welcomeView(member, g), inviteJoinView(member, g, { inviterId: 'X' }), invitedListView(member.user ?? member, g), inviteJoinView(member, g, { inviterId: 'X' }, ['domyślny awatar', 'młode konto']),
     konkursView(konkurs, g), konkursView(konkursEnd, g), konkursParticipantsView(konkursEnd, g), czyLegitView(g), czyLegitDmView(g, now + CZY_LEGIT_TIMEOUT),
     ticketPanelView(g), ticketCardView(tk, g), ticketCardView({ ...tk, claimedBy: '7' }, g), ticketCardView({ ...tk, status: 'done' }, g), ticketCardView({ type: 'sprzedaz', number: 3, userId: '5', co: '1M', tryb: 'Donut SMP', metoda: 'BLIK' }, g), ticketCardView({ type: 'nagroda', number: 4, userId: '5', zaCo: 'za 10 zaproszeń' }, g), ticketSettingsView(g), claimView(g, '7', '5', 'https://cdn.discordapp.com/embed/avatars/0.png', 200), claimView(g, '7', '5', null, null), pscInfoView(g), koloView(g), koloPrizesView(g), koloInvitesView(g, koloStats(g, '1')), dropView(g), nagrodyView({ ...g, cenniki: startCenniki() }), regulaminSprzedawcowView(), adminCennikView({ ...g, cenniki: startCenniki(), skup: { oferty: [{ serwer: 'Anarchia Lifesteal', co: '100 000$', cena: '6 zł' }] } }), procentyView(g), bonusyView(g), zarobkiView(g, Array.from({ length: 25 }, (_, n) => ({ id: String(n + 1), obrot: n, count: n % 2, amount: n ? 10 : 0 })), 1), urlopPanelView(g), memberCardView('Urlop', null, [['Dni', '`3`']]), settlementView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, obrot: 250, count: 5, address: 'ltc1qxyz', ltc: 0.035, ltcPrice: 357, at: 1 }, g), paymentLogView({ id: 'r', guildId: '1', sellerId: '7', amount: 12.5, ltc: 0.035, txid: 'a'.repeat(64), chainNote: 'czeka', sentAt: 1 }, g), rozliczeniaListView({ ...g, rozliczenia: { r: { sellerId: '7', amount: 12.5, status: 'sent' } } }, { id: 'b', guildId: '1', ids: ['r'], at: 1 }), memberCardView('Warn Wystawiony', null, [['Warny', '`3/3`']], 'rangi zabrane'), skupView(g), metodyView(g), notifyDmView(g, { url: 'https://discord.com/channels/1/2' }), ticketCardView({ type: 'pomoc', number: 5, userId: '5', opis: 'pytanie' }, g), lcCardView(lcx, g, 'https://cdn.discordapp.com/icons/1/a.png')[0], lcCardView(lcx, g, null)[0], dailyLcView('2026-12-18', { count: 8, amount: 481 }, 'https://cdn.discordapp.com/icons/1/a.png'),
     cennikView(ls, g), cennikView(sky, g), cennikListView(g), kalkulatorView(g), regulaminView(g), weryfikacjaView(g), ...REGULAMIN.map((x) => regulaminSectionView(g, x)), calcResultView(g, ls, 'receive', 20), calcResultView(g, ls, 'receive', 60), calcResultView(g, sky, 'send', 200), calcResultView(g, ls, 'send', 500_000),
