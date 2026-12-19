@@ -198,6 +198,7 @@ function guild(id) {
       g.settings.dailyLcChannelId ??= DEFAULT_DAILY_LC_CHANNEL;
       g.settings.invitesChannelId ??= DEFAULT_INVITES_CHANNEL;
       g.invites = saved.invites ?? {};
+      g.invitesResetAt = saved.invitesResetAt ?? 0;
       g.joins = saved.joins ?? {};
       g.konkursy = saved.konkursy ?? {};
       g.cenniki = saved.cenniki && Object.keys(saved.cenniki).length ? saved.cenniki : startCenniki();
@@ -248,17 +249,24 @@ function updateGuild(id, fn) { const g = guild(id); fn(g); saveGuild(id); return
 
 const accountAgeDays = (createdAt, now = Date.now()) => (now - createdAt) / DAY_MS;
 
-/** Cofa to, co poprzednie wejście tej osoby dodało zapraszającemu (ponowne wejście nie nabija licznika). */
-function undoJoin(g, memberId) {
-  const old = g.joins[memberId];
-  if (!old?.inviterId || old.inviterId === memberId) return;
-  const st = g.invites[old.inviterId];
-  if (!st) return;
-  if (old.fake) st.fake = Math.max(0, st.fake - 1);
-  else {
-    st.regular = Math.max(0, st.regular - 1);
-    if (old.left) st.left = Math.max(0, st.left - 1);
+/**
+ * Liczniki zaproszeń zawsze przeliczane z listy wejść (g.joins) — ranking, /sprawdz i /zaproszenia pokazują to samo.
+ * Bonus i data resetu zostają. Po /zaproszenia reset liczą się tylko wejścia po resecie.
+ */
+function recountInvites(g) {
+  const old = g.invites ?? {};
+  const next = {};
+  for (const [id, st] of Object.entries(old)) if (st.bonus || st.resetAt) next[id] = { ...emptyInvites(), bonus: st.bonus ?? 0, ...(st.resetAt ? { resetAt: st.resetAt } : {}) };
+  for (const [memberId, e] of Object.entries(g.joins ?? {})) {
+    if (!e.inviterId || e.inviterId === memberId) continue;
+    const resetAt = Math.max(old[e.inviterId]?.resetAt ?? 0, g.invitesResetAt ?? 0);
+    if (e.at <= resetAt) continue;
+    const st = (next[e.inviterId] ??= emptyInvites());
+    if (old[e.inviterId]?.resetAt) st.resetAt = old[e.inviterId].resetAt;
+    if (e.fake) st.fake++;
+    else { st.regular++; if (e.left) st.left++; }
   }
+  g.invites = next;
 }
 
 /**
@@ -266,7 +274,6 @@ function undoJoin(g, memberId) {
  * Konto młodsze niż minAccountDays → zaproszenie „za młode konto” (nie liczy się).
  */
 function applyJoin(g, memberId, found, accountCreatedAt, now = Date.now()) {
-  undoJoin(g, memberId);
   const minDays = g.settings.minAccountDays ?? DEFAULT_MIN_ACCOUNT_DAYS;
   const fake = accountAgeDays(accountCreatedAt, now) < minDays || Boolean(found.multi);
   const inviterId = found.inviterId && found.inviterId !== memberId ? found.inviterId : null;
@@ -274,10 +281,7 @@ function applyJoin(g, memberId, found, accountCreatedAt, now = Date.now()) {
     inviterId, vanity: Boolean(found.vanity), code: found.code ?? null,
     fake, multi: found.multi ?? null, left: false, at: now, accountAt: accountCreatedAt,
   };
-  if (inviterId) {
-    const st = (g.invites[inviterId] ??= emptyInvites());
-    if (fake) st.fake++; else st.regular++;
-  }
+  recountInvites(g);
   return g.joins[memberId];
 }
 
@@ -286,14 +290,15 @@ function applyLeave(g, memberId) {
   const entry = g.joins[memberId];
   if (!entry || entry.left) return entry ?? null;
   entry.left = true;
-  if (entry.inviterId && !entry.fake) (g.invites[entry.inviterId] ??= emptyInvites()).left++;
+  recountInvites(g);
   return entry;
 }
 
 /** Ostatnie osoby zaproszone przez użytkownika. */
 function invitedBy(g, inviterId, limit = 10) {
+  const resetAt = Math.max(g.invites?.[inviterId]?.resetAt ?? 0, g.invitesResetAt ?? 0);
   return Object.entries(g.joins)
-    .filter(([, e]) => e.inviterId === inviterId)
+    .filter(([id, e]) => e.inviterId === inviterId && id !== inviterId && e.at > resetAt)
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, limit);
 }
@@ -3036,10 +3041,14 @@ command(
     const user = i.options.getUser('user');
     if (sub === 'bonus') {
       const amount = i.options.getInteger('amount');
-      return replyV2(i, invitesView(user, updateGuild(i.guildId, (x) => { (x.invites[user.id] ??= emptyInvites()).bonus += amount; })));
+      return replyV2(i, invitesView(user, updateGuild(i.guildId, (x) => { (x.invites[user.id] ??= emptyInvites()).bonus = (x.invites[user.id].bonus ?? 0) + amount; })));
     }
     if (sub === 'reset') {
-      updateGuild(i.guildId, (x) => { if (user) x.invites[user.id] = emptyInvites(); else x.invites = {}; });
+      updateGuild(i.guildId, (x) => {
+        if (user) x.invites[user.id] = { ...emptyInvites(), resetAt: Date.now() };
+        else { x.invites = {}; x.invitesResetAt = Date.now(); }
+        recountInvites(x);
+      });
       return replyV2(i, ok(user ? `Zaproszenia ${user} wyzerowane.` : 'Wszystkie zaproszenia wyzerowane.'));
     }
   },
@@ -3857,6 +3866,21 @@ async function onMemberAdd(member) {
   }
 }
 
+/** Po starcie: kto wyszedł / wrócił, gdy bot był offline — zaproszenia zgodne z tym, kto naprawdę jest na serwerze. */
+async function syncInviteMembers(dg) {
+  const members = await dg.members.fetch().catch((e) => { console.warn(`Zaproszenia (członkowie ${dg.name}):`, e.message); return null; });
+  if (!members) return;
+  let changed = 0;
+  updateGuild(dg.id, (x) => {
+    for (const [id, e] of Object.entries(x.joins ?? {})) {
+      const left = !members.has(id);
+      if (Boolean(e.left) !== left) { e.left = left; changed++; }
+    }
+    recountInvites(x);
+  });
+  console.log(`📩 ${dg.name}: zaproszenia przeliczone${changed ? ` (poprawiono ${changed} wejść/wyjść)` : ''}`);
+}
+
 async function onMemberRemove(member) {
   if (member.user.bot) return;
   // Bez pożegnań — wyjście tylko odejmuje zaproszenie.
@@ -3950,6 +3974,7 @@ async function onReady(c) {
     console.log(`📋 ${dg.name}: cenniki ${Object.keys(guild(dg.id).cenniki).length} (${Object.values(guild(dg.id).cenniki).map((x) => x.name).join(', ')})`);
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
+    await syncInviteMembers(dg);
   }
   const body = [...commands.values()].map((cmd) => cmd.data.toJSON());
   const rest = new REST().setToken(DISCORD_TOKEN);
@@ -4038,6 +4063,15 @@ function selfTest() {
   applyJoin(g, 'e', { inviterId: 'Z' }, now - DAY_MS, now);
   assert(inviteTotal(g.invites.Z) === 1, 'min-wiek 0 = liczy się każde konto');
   g.settings.minAccountDays = 30;
+  {
+    const h = defaultGuild();
+    applyJoin(h, 'p1', { inviterId: 'R' }, old, now - 1000); applyJoin(h, 'p2', { inviterId: 'R' }, old, now - 500); applyLeave(h, 'p1');
+    assert(inviteTotal(h.invites.R) === 1 && invitedBy(h, 'R', Infinity).length === 2, 'ranking = /sprawdz (1 liczy się, 2 na liście)');
+    h.invites.R.bonus = 3; recountInvites(h);
+    assert(inviteTotal(h.invites.R) === 4, 'bonus zostaje po przeliczeniu');
+    h.invites.R = { ...emptyInvites(), resetAt: now }; recountInvites(h);
+    assert(inviteTotal(h.invites.R) === 0 && invitedBy(h, 'R', Infinity).length === 0, 'reset: stare wejścia się nie liczą');
+  }
   applyJoin(g, 'm', { inviterId: 'Q', multi: 'test' }, old, now);
   assert(inviteTotal(g.invites.Q) === 0 && g.invites.Q.fake === 1, 'multikonto się nie liczy');
   const inv = { id: '1', username: 'kacperpvp', globalName: 'Kacper', avatar: 'abc' };
