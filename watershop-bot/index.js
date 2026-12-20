@@ -606,6 +606,7 @@ function settingsView(g) {
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
       ['Ranga Status (drop bez wymagań)', roleRef(s.statusRoleId)],
+      ['Owner mode (30 s dla ownerów)', s.ownerMode ? '`włączony`' : '`wyłączony`'],
       ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
       ['Rozliczenia (lista / logi)', `${chRef(s.rozliczeniaChannelId)} / ${chRef(s.rozliczeniaLogChannelId)}`],
       ['Rola zawieszony (rozliczenia)', roleRef(s.zawieszonyRoleId)],
@@ -1658,12 +1659,15 @@ async function setTicketPerms(channel, gid, claimerId) {
       }
     }
     put(claimerId, 1, ALLOW);
+  } else if (t.ownerUntil && t.ownerUntil > Date.now()) {
+    access = []; // owner mode — realizatorzy jeszcze nie widzą
   } else if (CLAIMABLE.has(t.type ?? 'zakup')) {
     access = await eligibleSellers(dg, g, t);
     if (access == null) { if (roleId && dg.roles.cache.has(roleId)) put(roleId, 0, ALLOW); }
     else for (const id of access) put(id, 1, ALLOW);
   }
   for (const id of t.addedUsers ?? []) put(id, 1, ALLOW);
+  for (const id of SUPER_IDS) if (dg.members.cache.has(id)) put(id, 1, ALLOW);
   put(t.userId, 1, ALLOW);
   put(dg.members.me.id, 1, [...ALLOW, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageMessages]);
   await channel.permissionOverwrites.set([...list.values()], claimerId ? 'Ticket przejęty — widzi tylko realizator' : 'Ticket odprzejęty')
@@ -1671,12 +1675,33 @@ async function setTicketPerms(channel, gid, claimerId) {
   updateGuild(gid, (x) => { if (x.tickets[channel.id]) { x.tickets[channel.id].sellerAccess = access; x.tickets[channel.id].deniedIds = []; } });
 }
 
+const OWNER_MODE_MS = 30_000;
+/** Owner mode: po 30 s ticket odsłaniany realizatorom (jeśli nikt go nie przejął) + ping rangi realizatorów. */
+function scheduleOwnerRelease(channel, gid) {
+  const t = guild(gid).tickets[channel.id];
+  const wait = Math.max(0, (t?.ownerUntil ?? 0) - Date.now());
+  setTimeout(async () => {
+    const tk = guild(gid).tickets[channel.id];
+    if (!tk || tk.status || !tk.ownerUntil) return;
+    updateGuild(gid, (x) => { if (x.tickets[channel.id]) delete x.tickets[channel.id].ownerUntil; });
+    if (tk.claimedBy) return; // przejęty przez ownera — zostaje ukryty
+    await setTicketPerms(channel, gid, null);
+    const roleId = guild(gid).settings.sellerRoleId;
+    if (roleId) {
+      const ping = await channel.send({ content: `<@&${roleId}>`, allowedMentions: { roles: [roleId] } }).catch(() => null);
+      setTimeout(() => ping?.delete().catch(() => {}), 5000);
+    }
+  }, wait);
+}
+
 async function createTicket(dguild, user, tt, extra) {
   const g = guild(dguild.id);
   const i = { guild: dguild, user, guildId: dguild.id };
   const number = (g.counters.ticket ?? 0) + 1;
   const me = i.guild.members.me;
-  const access = await eligibleSellers(dguild, g, { type: tt, pln: extra.pln });
+  // Owner mode: przez pierwsze 30 s ticket zakupu/sprzedaży widzą tylko ownerzy, potem realizatorzy.
+  const ownerFirst = Boolean(g.settings.ownerMode && CLAIMABLE.has(tt));
+  const access = ownerFirst ? [] : await eligibleSellers(dguild, g, { type: tt, pln: extra.pln });
   const allow = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles];
   const overwrites = [
     { id: i.guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
@@ -1685,6 +1710,7 @@ async function createTicket(dguild, user, tt, extra) {
     // Realizatorzy widzą tylko zakup i sprzedaż; nagroda i pomoc — tylko ownerzy. Zakup: tylko realizatorzy z limitem ≥ kwota.
     ...[CLAIMABLE.has(tt) && !access ? g.settings.sellerRoleId : null, ...(g.settings.ownerRoleIds ?? [])].filter(Boolean).map((id) => ({ id, allow })),
     ...(access ?? []).filter((id) => id !== i.user.id).map((id) => ({ id, allow })),
+    ...[...SUPER_IDS].filter((id) => id !== i.user.id && i.guild.members.cache.has(id)).map((id) => ({ id, allow })),
   ];
   // Zakup: nazwa po serwerze (zakup-anarchia-lf), reszta po nicku (pomoc-nick) — jak na starych ticketach.
   const suffix = tt === 'zakup' && extra.tryb ? shortTryb(extra.tryb) : i.user.username;
@@ -1693,9 +1719,10 @@ async function createTicket(dguild, user, tt, extra) {
   const channel = await i.guild.channels.create({ name, type: ChannelType.GuildText, parent: parent ?? undefined, permissionOverwrites: overwrites, reason: `Ticket #${number} (${TICKET_TYPES[tt].label})` })
     .catch((e) => { console.error('Ticket:', e.message); return null; });
   if (!channel) return null;
-  const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null, sellerAccess: access };
-  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) ? [g.settings.sellerRoleId] : [] } }));
+  const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null, sellerAccess: access, ...(ownerFirst ? { ownerUntil: Date.now() + OWNER_MODE_MS } : {}) };
+  const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) && !ownerFirst ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
+  if (ownerFirst) scheduleOwnerRelease(channel, i.guildId);
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return channel;
 }
@@ -3572,6 +3599,8 @@ command(
       .addRoleOption((o) => o.setName('zawieszony').setDescription('Rola na czas nieopłaconego rozliczenia')))
     .addSubcommand((s) => s.setName('zmiany').setDescription('Kanał zmian: warny i upomnienia (widoczny dla sprzedawców)')
       .addChannelOption((o) => o.setName('kanal').setDescription('Kanał zmian').addChannelTypes(ChannelType.GuildText).setRequired(true)))
+    .addSubcommand((s) => s.setName('ownermode').setDescription('Owner mode: ownerzy widzą nowe tickety 30 s przed realizatorami')
+      .addBooleanOption((o) => o.setName('wlacz').setDescription('Włącz / wyłącz').setRequired(true)))
     .addSubcommand((s) => s.setName('drop').setDescription('Ranga Status — losuje drop bez wymagań (bez statusu i 12 h)')
       .addRoleOption((o) => o.setName('rola').setDescription('Ranga Status').setRequired(true)))
     .addSubcommand((s) => s.setName('nagrody').setDescription('Kanał logów wygranych (koło fortuny, drop) — dla administracji')
@@ -3640,6 +3669,11 @@ command(
     if (sub === 'zmiany') {
       const kanal = i.options.getChannel('kanal');
       return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.zmianyChannelId = kanal.id; })));
+    }
+    if (sub === 'ownermode') {
+      const on = i.options.getBoolean('wlacz');
+      updateGuild(i.guildId, (x) => { x.settings.ownerMode = on; });
+      return replyV2(i, ok(on ? 'Owner mode **włączony** — nowe tickety zakupu i sprzedaży przez **30 s** widzą tylko ownerzy, potem realizatorzy.' : 'Owner mode **wyłączony** — realizatorzy widzą tickety od razu.'));
     }
     if (sub === 'drop') {
       const rola = i.options.getRole('rola');
@@ -4173,7 +4207,10 @@ async function onReady(c) {
     // Otwarte tickety zakupu/sprzedaży: uprawnienia ustawione od nowa (przejęte widzi tylko ten, kto przejął).
     for (const [chId, tk] of Object.entries(guild(dg.id).tickets ?? {})) {
       const ch = dg.channels.cache.get(chId);
-      if (ch && !tk.status && CLAIMABLE.has(tk.type ?? 'zakup')) await setTicketPerms(ch, dg.id, tk.claimedBy ?? null).catch(() => {});
+      if (ch && !tk.status && CLAIMABLE.has(tk.type ?? 'zakup')) {
+        await setTicketPerms(ch, dg.id, tk.claimedBy ?? null).catch(() => {});
+        if (tk.ownerUntil) scheduleOwnerRelease(ch, dg.id);
+      }
     }
   }
   // Co 5 min: kto wyszedł / wrócił (też gdy Discord nie wysłał zdarzenia wyjścia).
