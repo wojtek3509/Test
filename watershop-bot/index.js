@@ -1494,7 +1494,7 @@ const prevDay = (day) => { const [y, m, d] = day.split('-').map(Number); return 
 
 /**
  * Dzienne LC: jeden embed na dzień (czas polski), aktualizowany przy każdym potwierdzonym LC.
- * Po 00:00 wysyłany nowy embed na nowy dzień; każdy dzień doliczany do nazwy kanału („dzienne-lc•7”).
+ * Po 00:00 wysyłany nowy embed na nowy dzień. Liczba w nazwie kanału = dzisiejsze LC („dzienne-lc•7”), o północy od 0.
  */
 const dailyLcBusy = new Set();
 const dailyLcWarned = new Set();
@@ -1516,16 +1516,15 @@ async function postDailyLc(dg) {
     if (d.messageId) {
       // Już wysłany dziś — tylko aktualizacja liczb.
       const msg = await ch.messages.fetch(d.messageId).catch(() => null);
-      if (msg) return void await msg.edit({ components: view.components, flags: V2 }).catch((e) => console.error('Dzienne LC (edycja):', e.message));
+      if (msg) {
+        await msg.edit({ components: view.components, flags: V2 }).catch((e) => console.error('Dzienne LC (edycja):', e.message));
+        return void bumpChannelCounter(ch, d.count ?? 0, '•'); // liczba w nazwie = dzisiejsze LC
+      }
     }
     const msg = await ch.send(view).catch((e) => { console.error('Dzienne LC:', e.message); return null; });
     if (!msg) return;
-    const fromName = Number(/(\d+)\s*$/.exec(ch.name)?.[1] ?? 0) || 0;
-    // Nowy dzień = +1 w nazwie kanału. Przy przejściu na embed „na żywo” dzisiejszy dzień był już doliczony.
-    const bump = d.messageId || !g.counters.dailyLcLive ? 0 : 1;
-    const n = Math.max(g.counters?.dailyLc ?? 0, fromName) + bump;
-    updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...(x.dailyLc[day] ?? d), messageId: msg.id }; x.counters.dailyLc = n; x.counters.dailyLcDay = day; x.counters.dailyLcLive = true; });
-    if (bump) bumpChannelCounter(ch, n, '•');
+    updateGuild(dg.id, (x) => { x.dailyLc[day] = { ...(x.dailyLc[day] ?? d), messageId: msg.id }; x.counters.dailyLcDay = day; });
+    bumpChannelCounter(ch, d.count ?? 0, '•'); // nowy dzień → licznik w nazwie od 0
   } finally {
     dailyLcBusy.delete(dg.id);
   }
@@ -1539,8 +1538,9 @@ function startDailyLcTimer(client) {
       if (!g.dailyLc[warsawDay()]?.messageId) { postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message)); continue; }
       // Nazwa kanału nie nadążyła (limit zmian nazwy, brak uprawnień, restart) — ponawiamy, aż liczba się zgodzi.
       const ch = g.settings.dailyLcChannelId ? dg.channels.cache.get(g.settings.dailyLcChannelId) : null;
-      const inName = Number(/(\d+)\s*$/.exec(ch?.name ?? '')?.[1] ?? 0) || 0;
-      if (ch && g.counters.dailyLc && inName < g.counters.dailyLc) bumpChannelCounter(ch, g.counters.dailyLc, '•');
+      const inName = Number(/(\d+)\s*$/.exec(ch?.name ?? '')?.[1] ?? -1);
+      const today = g.dailyLc[warsawDay()]?.count ?? 0;
+      if (ch && inName !== today) bumpChannelCounter(ch, today, '•');
     }
   };
   tick();
