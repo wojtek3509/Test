@@ -1472,14 +1472,16 @@ function bumpChannelCounter(channel, n, sep) {
   const q = renameQueue.get(channel.id) ?? { last: 0, timer: null, n };
   q.n = n;
   renameQueue.set(channel.id, q);
-  if (q.timer) return;
+  if (q.timer || q.busy) return; // zmiana w toku (Discord: max 2 zmiany nazwy na 10 min) — nie dokładamy kolejnych
   const run = () => {
     q.timer = null; q.last = Date.now();
     const next = counterName(channel.name, q.n, sep);
     if (next !== channel.name) {
+      q.busy = true;
       channel.setName(next, 'Licznik')
         .then(() => console.log(`🔢 Licznik kanału: ${next}`))
-        .catch((e) => console.warn(`Licznik w nazwie kanału #${channel.name}: ${e.message} (bot potrzebuje uprawnienia Zarządzanie kanałami)`));
+        .catch((e) => console.warn(`Licznik w nazwie kanału #${channel.name}: ${e.message} (bot potrzebuje uprawnienia Zarządzanie kanałami)`))
+        .finally(() => { q.busy = false; });
     }
   };
   const wait = Math.max(0, q.last + 5 * 60_000 - Date.now());
@@ -1531,7 +1533,16 @@ async function postDailyLc(dg) {
 
 /** Co 30 s: czy jest dzisiejszy embed (po 00:00 czasu polskiego wysyła nowy). */
 function startDailyLcTimer(client) {
-  const tick = () => { for (const dg of client.guilds.cache.values()) if (!guild(dg.id).dailyLc[warsawDay()]?.messageId) postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message)); };
+  const tick = () => {
+    for (const dg of client.guilds.cache.values()) {
+      const g = guild(dg.id);
+      if (!g.dailyLc[warsawDay()]?.messageId) { postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message)); continue; }
+      // Nazwa kanału nie nadążyła (limit zmian nazwy, brak uprawnień, restart) — ponawiamy, aż liczba się zgodzi.
+      const ch = g.settings.dailyLcChannelId ? dg.channels.cache.get(g.settings.dailyLcChannelId) : null;
+      const inName = Number(/(\d+)\s*$/.exec(ch?.name ?? '')?.[1] ?? 0) || 0;
+      if (ch && g.counters.dailyLc && inName < g.counters.dailyLc) bumpChannelCounter(ch, g.counters.dailyLc, '•');
+    }
+  };
   tick();
   setInterval(tick, 30_000);
 }
