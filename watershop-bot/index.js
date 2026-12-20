@@ -158,7 +158,7 @@ function defaultGuild() {
     warns: {},       // userId -> [{ id, by, reason, at }] (3/3 = utrata rang)
     upomnienia: {},  // userId -> [{ id, by, reason, at }]
     kolo: { used: {} },  // koło fortuny: userId -> wykorzystane obroty
-    drop: { last: {} },  // drop: userId -> czas ostatniego losowania // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
+    drop: { last: {}, statusSince: {} }, // statusSince: userId -> od kiedy ma .gg/watershop w statusie  // drop: userId -> czas ostatniego losowania // panel „Sprzedaj itemy”: oferty = [{ serwer, co, cena }]
     konkursy: {}, // messageId -> { prize, liczba, wymagania, endsAt, participants, winners, by, channelId, ended, endedAt }
   };
 }
@@ -221,7 +221,8 @@ function guild(id) {
       g.rozliczeniaBatches = saved.rozliczeniaBatches ?? {};
       applyProwizje(g);
       g.upomnienia = saved.upomnienia ?? {};
-      g.drop = { last: {}, ...(saved.drop ?? {}) };
+      g.drop = { last: {}, statusSince: {}, ...(saved.drop ?? {}) };
+      g.drop.statusSince ??= {};
     } catch (e) {
       console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
       g.readOnly = true;
@@ -604,6 +605,7 @@ function settingsView(g) {
       ['Rangi bonusów', BONUS_TIERS.map((b) => `${b.name} ${roleRef(s.bonusRoles?.[b.name] ?? DEFAULT_BONUS_ROLES[b.name])}`).join(' · ')],
       ['Logi ticketów', chRef(s.ticketLogsChannelId)],
       ['Logi wygranych (koło, drop)', chRef(s.nagrodyLogChannelId)],
+      ['Ranga Status (drop bez wymagań)', roleRef(s.statusRoleId)],
       ['Kanał zmian (warny, upomnienia)', chRef(s.zmianyChannelId)],
       ['Rozliczenia (lista / logi)', `${chRef(s.rozliczeniaChannelId)} / ${chRef(s.rozliczeniaLogChannelId)}`],
       ['Rola zawieszony (rozliczenia)', roleRef(s.zawieszonyRoleId)],
@@ -2220,6 +2222,8 @@ const DROP_PRIZES = [
   { name: '5 zł', chance: 2 }, { name: '2 zł', chance: 3 }, { name: '5k', chance: 10 }, { name: '10k', chance: 5 }, { name: '-10% zniżki', chance: 2 },
 ]; // reszta (78%) — brak wygranej
 const DROP_STATUS_RE = /(discord\.gg|\.gg)\/watershop\b/i;
+const DROP_STATUS_MIN = 12 * 60 * 60_000; // status musi być ustawiony min. 12 h (ranga Status — bez wymagań)
+const STATUS_ROLE_NAME = 'Status';
 /** Nagrody za zaproszenia (panel). */
 const NAGRODY_ZA_ZAPROSZENIA = [
   { serwer: 'Anarchia Lifesteal', key: 'anarchia-lifesteal', list: [[5, '80k'], [10, '200k']] },
@@ -2313,6 +2317,29 @@ function dropView(g) {
 
 const hasShopStatus = (member) => Boolean(member?.presence?.activities?.some((a) => a.type === ActivityType.Custom && DROP_STATUS_RE.test(a.state ?? '')));
 
+/** Ranga Status: kto ją ma, losuje drop bez wymagań (bez statusu i bez 12 h). Ustawiana /ustawienia drop albo tworzona sama. */
+async function statusRole(dg, create = false) {
+  const g = guild(dg.id);
+  const saved = g.settings.statusRoleId && dg.roles.cache.get(g.settings.statusRoleId);
+  if (saved) return saved;
+  let role = dg.roles.cache.find((r) => r.name.toLowerCase() === STATUS_ROLE_NAME.toLowerCase()) ?? null;
+  if (!role && create) role = await dg.roles.create({ name: STATUS_ROLE_NAME, reason: 'Ranga Status — drop bez wymagań' }).catch((e) => { console.error('Ranga Status:', e.message); return null; });
+  if (role) updateGuild(dg.id, (x) => { x.settings.statusRoleId = role.id; });
+  return role;
+}
+
+/** Śledzenie, od kiedy ktoś ma status .gg/watershop. Offline = status niewidoczny → nie kasujemy. */
+function trackShopStatus(member) {
+  if (!member || member.user?.bot) return;
+  const presence = member.presence;
+  if (!presence || presence.status === 'offline') return;
+  const has = hasShopStatus(member);
+  const g = guild(member.guild.id);
+  const since = g.drop.statusSince?.[member.id];
+  if (has && !since) updateGuild(member.guild.id, (x) => { (x.drop.statusSince ??= {})[member.id] = Date.now(); });
+  else if (!has && since) updateGuild(member.guild.id, (x) => { delete x.drop.statusSince[member.id]; });
+}
+
 async function handleKoloDrop(i) {
   const [kind, action] = i.customId.split(':');
   const g = guild(i.guildId);
@@ -2328,8 +2355,17 @@ async function handleKoloDrop(i) {
   }
   // DROP
   const member = await i.guild.members.fetch({ user: i.user.id, withPresences: true }).catch(() => i.member);
-  if (!hasShopStatus(member)) {
-    return replyV2(i, notice(`> 🚫 Aby losować nagrody, musisz mieć w **statusie** ustawione: \`.gg/${brand.vanityFallback}\` lub \`discord.gg/${brand.vanityFallback}\`!\nPo ustawieniu statusu spróbuj ponownie.`));
+  const sRole = await statusRole(i.guild);
+  const vip = Boolean(sRole && member?.roles?.cache?.has(sRole.id));
+  if (!vip) {
+    if (!hasShopStatus(member)) {
+      return replyV2(i, notice(`> 🚫 Aby losować nagrody, musisz mieć w **statusie** ustawione: \`.gg/${brand.vanityFallback}\` lub \`discord.gg/${brand.vanityFallback}\` przez **min. 12 godzin**!\nPo ustawieniu statusu spróbuj ponownie za 12 h.`));
+    }
+    trackShopStatus(member);
+    const since = guild(i.guildId).drop.statusSince?.[i.user.id] ?? Date.now();
+    if (Date.now() - since < DROP_STATUS_MIN) {
+      return replyV2(i, notice(`> ${E.TIMER} Status musi być ustawiony **min. 12 godzin**. Losowanie odblokuje się ${ts(since + DROP_STATUS_MIN, 'R')}.\n-# Nie zmieniaj statusu — usunięcie go liczy czas od nowa.`));
+    }
   }
   const last = g.drop?.last?.[i.user.id] ?? 0;
   if (Date.now() - last < DROP_COOLDOWN) return replyV2(i, notice(`> ${E.TIMER} Kolejne losowanie ${ts(last + DROP_COOLDOWN, 'R')}.`));
@@ -3536,6 +3572,8 @@ command(
       .addRoleOption((o) => o.setName('zawieszony').setDescription('Rola na czas nieopłaconego rozliczenia')))
     .addSubcommand((s) => s.setName('zmiany').setDescription('Kanał zmian: warny i upomnienia (widoczny dla sprzedawców)')
       .addChannelOption((o) => o.setName('kanal').setDescription('Kanał zmian').addChannelTypes(ChannelType.GuildText).setRequired(true)))
+    .addSubcommand((s) => s.setName('drop').setDescription('Ranga Status — losuje drop bez wymagań (bez statusu i 12 h)')
+      .addRoleOption((o) => o.setName('rola').setDescription('Ranga Status').setRequired(true)))
     .addSubcommand((s) => s.setName('nagrody').setDescription('Kanał logów wygranych (koło fortuny, drop) — dla administracji')
       .addChannelOption((o) => o.setName('logi').setDescription('Kanał logów wygranych').addChannelTypes(ChannelType.GuildText).setRequired(true)))
     .addSubcommand((s) => s.setName('tickety').setDescription('Tickety: kategorie i rola realizatorów')
@@ -3602,6 +3640,10 @@ command(
     if (sub === 'zmiany') {
       const kanal = i.options.getChannel('kanal');
       return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.zmianyChannelId = kanal.id; })));
+    }
+    if (sub === 'drop') {
+      const rola = i.options.getRole('rola');
+      return replyV2(i, settingsView(updateGuild(i.guildId, (x) => { x.settings.statusRoleId = rola.id; })));
     }
     if (sub === 'nagrody') {
       const logi = i.options.getChannel('logi');
@@ -4126,6 +4168,8 @@ async function onReady(c) {
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
     await syncInviteMembers(dg);
+    await statusRole(dg, Boolean(guild(dg.id).panels?.drop)); // ranga Status (drop bez wymagań) — tylko tam, gdzie jest panel dropu
+    for (const m of dg.members.cache.values()) trackShopStatus(m); // kto już ma status — liczymy od teraz
     // Otwarte tickety zakupu/sprzedaży: uprawnienia ustawione od nowa (przejęte widzi tylko ten, kto przejął).
     for (const [chId, tk] of Object.entries(guild(dg.id).tickets ?? {})) {
       const ch = dg.channels.cache.get(chId);
@@ -4167,6 +4211,7 @@ function start() {
   client.on(Events.GuildMemberAdd, (m) => onMemberAdd(m).catch(console.error));
   client.on(Events.GuildMemberRemove, (m) => onMemberRemove(m).catch(console.error));
   // Limit w nicku albo ranga realizatora zmienione ręcznie → odśwież widoczność ticketów.
+  client.on(Events.PresenceUpdate, (_old, now) => { try { trackShopStatus(now?.member); } catch (e) { console.error('Status:', e.message); } });
   client.on(Events.GuildMemberUpdate, (before, after) => {
     const roleId = guild(after.guild.id).settings.sellerRoleId;
     if (!roleId) return;
