@@ -2294,10 +2294,13 @@ async function grantPrize(i, source, prizeText) {
     `> ${emojis.arrow} **Wygrana:** ${code(prizeText)}`,
     `> ${emojis.arrow} **Ticket:** ${channel ? `${channel}` : code('nie utworzono')}`,
   ]] }), { allowedMentions: { parse: [] } })).catch((e) => console.error('Log nagród:', e.message));
-  return i.editReply(v2(panel({ title: source, g, blocks: [[
+  const view = panel({ title: source, g, blocks: [[
+    source === 'DROP' ? `> ${E.PERSON} **Użytkownik:** <@${i.user.id}>` : null,
     `> ${E.JOIN} **Gratulacje! Wygrałeś:** ${code(prizeText)}`,
     channel ? `> ${emojis.arrow} Odbierz nagrodę w tickecie: ${channel}` : `> ${emojis.arrow} Utwórz ticket **× ODBIÓR NAGRODY**, aby odebrać nagrodę.`,
-  ]] })));
+  ].filter(Boolean)] });
+  if (source === 'DROP') return dropPublish(i, view);
+  return i.editReply(v2(view));
 }
 
 function dropView(g) {
@@ -2334,12 +2337,30 @@ async function handleKoloDrop(i) {
   updateGuild(i.guildId, (x) => { x.drop.last[i.user.id] = Date.now(); });
   const prize = pickPrize(DROP_PRIZES);
   if (!prize) {
-    return i.editReply(v2(panel({ title: 'DROP', g, blocks: [[
+    return dropPublish(i, panel({ title: 'DROP', g, blocks: [[
       `> ${E.PERSON} **Użytkownik:** <@${i.user.id}>`,
       `> ${E.NO} **Niestety nie wygrałeś, spróbuj ponownie** ${ts(Date.now() + DROP_COOLDOWN, 'R')}`,
-    ]] })));
+    ]] }));
   }
   return grantPrize(i, 'DROP', prize.name);
+}
+
+/** Wynik dropu na kanale (widzą wszyscy), a panel losowania usuwany i wysyłany na nowo pod spodem. */
+const dropRepost = new Map();
+async function dropPublish(i, view) {
+  await i.channel.send(v2(view, { allowedMentions: { users: [i.user.id] } })).catch((e) => console.error('Drop (wynik):', e.message));
+  await i.deleteReply().catch(() => {});
+  // Kilka losowań naraz → panel przenoszony raz, po chwili.
+  clearTimeout(dropRepost.get(i.channelId));
+  dropRepost.set(i.channelId, setTimeout(async () => {
+    dropRepost.delete(i.channelId);
+    const g = guild(i.guildId);
+    const old = g.panels?.drop;
+    if (old?.channelId === i.channelId) await i.channel.messages.delete(old.messageId).catch(() => {});
+    if (i.message && i.message.id !== old?.messageId) await i.message.delete().catch(() => {});
+    const msg = await i.channel.send(v2(dropView(g), { allowedMentions: { parse: [] } })).catch((e) => { console.error('Drop (panel):', e.message); return null; });
+    if (msg) updateGuild(i.guildId, (x) => { x.panels = { ...(x.panels ?? {}), drop: { channelId: msg.channelId, messageId: msg.id, url: msg.url } }; });
+  }, 1500));
 }
 
 function nagrodyView(g) {
