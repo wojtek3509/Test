@@ -1562,11 +1562,13 @@ const prevDay = (day) => { const [y, m, d] = day.split('-').map(Number); return 
  * Po 00:00 wysyłany nowy embed na nowy dzień. Liczba w nazwie kanału = dzisiejsze LC („dzienne-lc•7”), o północy od 0.
  */
 const dailyLcBusy = new Set();
+const dailyLcAgain = new Set();
 const dailyLcWarned = new Set();
 async function postDailyLc(dg) {
   const g = guild(dg.id);
   const chId = g.settings.dailyLcChannelId;
-  if (!chId || dailyLcBusy.has(dg.id)) return;
+  if (!chId) return;
+  if (dailyLcBusy.has(dg.id)) return void dailyLcAgain.add(dg.id); // trwa aktualizacja — zaraz po niej kolejna
   const day = warsawDay();
   const d = g.dailyLc[day] ?? { count: 0, amount: 0 };
   dailyLcBusy.add(dg.id);
@@ -1592,6 +1594,7 @@ async function postDailyLc(dg) {
     bumpChannelCounter(ch, d.count ?? 0, '•'); // nowy dzień → licznik w nazwie od 0
   } finally {
     dailyLcBusy.delete(dg.id);
+    if (dailyLcAgain.delete(dg.id)) postDailyLc(dg).catch((e) => console.error('Dzienne LC:', e.message));
   }
 }
 
@@ -1889,7 +1892,13 @@ async function editTicketCard(channel, g) {
 
 /** Zrealizowany: karta LEGIT CHECK, licznik LC, dzienne LC, zamknięcie kanału po 10 s. */
 /** Zrealizowane: tylko przejęty ticket, ustawiony kanał LC — potem klient musi potwierdzić odbiór. */
+const completing = new Set(); // legit check właśnie wysyłany — dwuklik nie zrobi drugiego
 async function completeTicket(i) {
+  if (completing.has(i.channelId)) return replyV2(i, fail('Legit check już się wysyła.'));
+  completing.add(i.channelId);
+  try { return await sendLegitCheck(i); } finally { completing.delete(i.channelId); }
+}
+async function sendLegitCheck(i) {
   const g = guild(i.guildId);
   const t = g.tickets[i.channelId];
   if (!t || t.status) return replyV2(i, fail('Ten ticket jest już zamknięty.'));
@@ -2328,7 +2337,7 @@ function pickPrize(list, rnd = Math.random()) {
 
 /** Ważne zaproszenia do koła: konto min. 90 dni w chwili wejścia i osoba nadal na serwerze. */
 function koloStats(g, userId) {
-  const valid = Object.values(g.joins ?? {}).filter((j) => j.inviterId === userId && !j.left && j.accountAt != null && (j.at - j.accountAt) >= KOLO_MIN_DAYS * DAY_MS).length;
+  const valid = Object.values(g.joins ?? {}).filter((j) => j.inviterId === userId && !j.left && !j.multi && j.accountAt != null && (j.at - j.accountAt) >= KOLO_MIN_DAYS * DAY_MS).length;
   const used = g.kolo?.used?.[userId] ?? 0;
   const available = Math.max(0, Math.floor(valid / KOLO_INVITES) - used);
   const missing = available > 0 ? 0 : Math.max(1, (used + 1) * KOLO_INVITES - valid);
@@ -2437,8 +2446,9 @@ async function handleKoloDrop(i) {
     const st = koloStats(g, i.user.id);
     if (action === 'invites') return replyV2(i, koloInvitesView(g, st));
     if (!st.available) return replyV2(i, notice(`> ${emojis.arrow} × Zaproś jeszcze **${st.missing}** osobę/y (konto ${KOLO_MIN_DAYS}+ dni, musi zostać na serwerze), aby zdobyć kolejny obrót.`));
-    await i.deferReply({ flags: V2_EPHEMERAL });
+    // Obrót zapisany od razu — drugie szybkie kliknięcie już go nie ma. Gdy Discord nie przyjmie odpowiedzi, wraca.
     updateGuild(i.guildId, (x) => { x.kolo.used[i.user.id] = (x.kolo.used[i.user.id] ?? 0) + 1; });
+    try { await i.deferReply({ flags: V2_EPHEMERAL }); } catch (e) { updateGuild(i.guildId, (x) => { x.kolo.used[i.user.id] -= 1; }); throw e; }
     const prize = pickPrize(KOLO_PRIZES) ?? KOLO_PRIZES[0];
     return grantPrize(i, 'Koło Fortuny', prize.name);
   }
@@ -2458,8 +2468,8 @@ async function handleKoloDrop(i) {
   }
   const last = g.drop?.last?.[i.user.id] ?? 0;
   if (Date.now() - last < DROP_COOLDOWN) return replyV2(i, notice(`> ${E.TIMER} Kolejne losowanie ${ts(last + DROP_COOLDOWN, 'R')}.`));
-  await i.deferReply({ flags: V2_EPHEMERAL });
-  updateGuild(i.guildId, (x) => { x.drop.last[i.user.id] = Date.now(); });
+  updateGuild(i.guildId, (x) => { x.drop.last[i.user.id] = Date.now(); }); // przed odpowiedzią — szybkie klikanie nie da kilku losowań
+  try { await i.deferReply({ flags: V2_EPHEMERAL }); } catch (e) { updateGuild(i.guildId, (x) => { x.drop.last[i.user.id] = last; }); throw e; }
   const prize = pickPrize(DROP_PRIZES);
   if (!prize) {
     return dropPublish(i, panel({ title: 'DROP', g, blocks: [[
@@ -2564,7 +2574,7 @@ async function stripSellerRanks(dg, userId) {
     if (g.settings.sellerRoleId && member.roles.cache.has(g.settings.sellerRoleId)) await member.roles.remove(g.settings.sellerRoleId, `${MAX_WARNS}/${MAX_WARNS} warny`).catch((e) => console.error('Warny — rola:', e.message));
     if (member.nickname && LIMIT_RE.test(member.nickname)) await member.setNickname(stripLimit(member.nickname).slice(0, 32) || null, `${MAX_WARNS}/${MAX_WARNS} warny`).catch(() => {});
   }
-  updateGuild(dg.id, (x) => { delete x.limits[userId]; });
+  updateGuild(dg.id, (x) => { delete x.limits[userId]; forgetRanks(x, userId); });
 }
 
 // ─── CENNIKI — PANEL ADMINISTRACJI (stawki, skup, prowizje + zmiana) ──
@@ -2785,16 +2795,30 @@ async function suspendForSettlement(dg, userId, rid) {
   if (g.settings.zawieszonyRoleId) await member.roles.add(g.settings.zawieszonyRoleId, 'Rozliczenie do zapłaty').catch((e) => console.error('Zawieszenie — rola Zawieszony:', e.message));
   if (member.nickname && LIMIT_RE.test(member.nickname)) await member.setNickname(stripLimit(member.nickname).slice(0, 32) || null, 'Rozliczenie do zapłaty').catch(() => {});
 }
-/** Po zapłacie: rola Zawieszony zdjęta, ranga realizatora i limit wracają. */
+const unpaidOf = (g, userId) => Object.values(g.rozliczenia ?? {}).filter((r) => r.sellerId === userId && r.status !== 'paid');
+/** Rangi zabrane na stałe (3/3 warny, /limit zabierz) — zapłata ani koniec urlopu już ich nie odda. */
+function forgetRanks(x, userId) {
+  for (const r of unpaidOf(x, userId)) r.prev = { ...(r.prev ?? {}), hadSellerRole: false, limit: null };
+  if (x.urlopy?.[userId]) x.urlopy[userId].hadSellerRole = false;
+}
+/** Po zapłacie wszystkich rozliczeń: rola Zawieszony zdjęta, ranga i limit wracają. Zwraca tekst dla realizatora. */
 async function unsuspendAfterSettlement(dg, r) {
   const g = guild(dg.id);
+  const left = unpaidOf(g, r.sellerId);
+  if (left.length) {
+    // Zostało inne rozliczenie — zawieszenie trwa, a zapamiętana ranga i limit przechodzą na nie.
+    updateGuild(dg.id, () => { for (const o of left) o.prev = { ...(o.prev ?? {}), hadSellerRole: Boolean(o.prev?.hadSellerRole || r.prev?.hadSellerRole), limit: o.prev?.limit ?? r.prev?.limit ?? null }; });
+    return `zawieszenie trwa, bo masz jeszcze nieopłacone rozliczenie: **${left.map((o) => fmtPln(o.amount)).join(', ')}**`;
+  }
   const member = await dg.members.fetch(r.sellerId).catch(() => null);
   const prev = r.prev ?? {};
   if (prev.limit != null) updateGuild(dg.id, (x) => { x.limits[r.sellerId] = prev.limit; });
-  if (!member) return;
+  const text = prev.hadSellerRole ? 'zawieszenie zdjęte, ranga i limit wróciły' : 'zawieszenie zdjęte';
+  if (!member) return text;
   if (g.settings.zawieszonyRoleId) await member.roles.remove(g.settings.zawieszonyRoleId, 'Rozliczenie zapłacone').catch(() => {});
   if (prev.hadSellerRole && g.settings.sellerRoleId) await member.roles.add(g.settings.sellerRoleId, 'Rozliczenie zapłacone').catch((e) => console.error('Odwieszenie — rola:', e.message));
   if (prev.limit != null) await member.setNickname(`${limitTag(prev.limit)} ${stripLimit(member.nickname ?? member.user.globalName ?? member.user.username)}`.slice(0, 32), 'Rozliczenie zapłacone').catch(() => {});
+  return text;
 }
 async function refreshPaymentLog(client, guildId, r) {
   if (!r.logChannelId || !r.logMessageId) return;
@@ -2830,11 +2854,12 @@ async function markPaid(client, guildId, id, by) {
   const gg = updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'paid', acceptedBy: by, acceptedAt: Date.now() }));
   const r = gg.rozliczenia[id];
   const dg = client.guilds.cache.get(guildId);
-  if (dg) await unsuspendAfterSettlement(dg, r);
+  const text = (dg && await unsuspendAfterSettlement(dg, r)) || 'zawieszenie zdjęte';
+  updateGuild(guildId, () => { r.paidText = text; });
   await refreshRozliczenia(client, guildId, r);
   await refreshPaymentLog(client, guildId, r);
   const u = await client.users.fetch(r.sellerId).catch(() => null);
-  await u?.send(v2(ok(`Twoja wpłata **${fmtPln(r.amount)}** została **potwierdzona** — zawieszenie zdjęte, ranga i limit wróciły. Dzięki!`))).catch(() => {});
+  await u?.send(v2(ok(`Twoja wpłata **${fmtPln(r.amount)}** została **potwierdzona** — ${text}. Dzięki!`))).catch(() => {});
   return r;
 }
 /** Co 2 min: wysłane (z TXID) rozliczenia sprawdzane na blockchainie, aż transakcja się potwierdzi. */
@@ -3028,7 +3053,7 @@ async function handleRozl(i) {
     const logMsg = await logCh?.send(v2(paymentLogView(gg.rozliczenia[id], gg), { allowedMentions: { parse: [] } })).catch((e) => { console.error('Log rozliczeń:', e.message); return null; });
     if (logMsg) updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { logChannelId: logMsg.channelId, logMessageId: logMsg.id }));
     if (verdict.do === 'pay') {
-      return i.editReply(v2(ok('Wpłata **potwierdzona na blockchainie** — zawieszenie zdjęte, ranga i limit wróciły.')));
+      return i.editReply(v2(ok(`Wpłata **potwierdzona na blockchainie** — ${guild(guildId).rozliczenia[id].paidText ?? 'zawieszenie zdjęte'}.`)));
     }
     await refreshRozliczenia(i.client, guildId, guild(guildId).rozliczenia[id]);
     if (verdict.do === 'manual') return i.editReply(v2(ok('Zgłoszone, ale kwota nie jest **dokładnie** taka jak w rozliczeniu, więc wpłatę musi sprawdzić i zaakceptować **owner**.')));
@@ -3205,8 +3230,9 @@ async function handleUrlop(i) {
   if (action === 'end') {
     if (!g.urlopy?.[i.user.id]) return replyV2(i, fail('Nie jesteś na urlopie.'));
     await i.deferReply({ flags: V2_EPHEMERAL });
+    const back = g.urlopy[i.user.id].hadSellerRole;
     await endUrlop(i.guild, i.user.id);
-    return i.editReply(v2(ok('Urlop zakończony — ranga realizatora wróciła.')));
+    return i.editReply(v2(ok(`Urlop zakończony${!back ? '' : unpaidOf(guild(i.guildId), i.user.id).length ? ' — ranga realizatora wróci po opłaceniu rozliczenia' : ' — ranga realizatora wróciła'}.`)));
   }
   if (action === 'form') {
     const block = urlopBlock(g, i.user.id);
@@ -3240,9 +3266,12 @@ async function endUrlop(dg, userId, auto = false) {
   const u = g.urlopy?.[userId];
   if (!u) return;
   const member = await dg.members.fetch(userId).catch(() => null);
+  // Nieopłacone rozliczenie: ranga wróci dopiero po zapłacie (razem z limitem).
+  const unpaid = unpaidOf(g, userId);
+  if (unpaid.length && u.hadSellerRole) updateGuild(dg.id, () => { for (const r of unpaid) r.prev = { ...(r.prev ?? {}), hadSellerRole: true }; });
   if (member) {
     if (g.settings.urlopRoleId) await member.roles.remove(g.settings.urlopRoleId, 'Koniec urlopu').catch(() => {});
-    if (u.hadSellerRole && g.settings.sellerRoleId) await member.roles.add(g.settings.sellerRoleId, 'Koniec urlopu').catch((e) => console.error('Koniec urlopu — ranga:', e.message));
+    if (u.hadSellerRole && !unpaid.length && g.settings.sellerRoleId) await member.roles.add(g.settings.sellerRoleId, 'Koniec urlopu').catch((e) => console.error('Koniec urlopu — ranga:', e.message));
   }
   updateGuild(dg.id, (x) => { delete x.urlopy[userId]; });
   await postUrlop(dg, memberCardView('Koniec Urlopu', member?.user ?? null, [
@@ -3927,7 +3956,7 @@ command(
         roleId ? `> **${emojis.arrow} × Ranga: <@&${roleId}>**` : null,
       ], notes.length ? `-# ⚠️ ${notes.join(' · ')}` : null] }));
     }
-    updateGuild(i.guildId, (x) => { delete (x.limits ??= {})[user.id]; });
+    updateGuild(i.guildId, (x) => { delete (x.limits ??= {})[user.id]; forgetRanks(x, user.id); });
     if (roleId) await member.roles.remove(roleId, `Zabrał ${i.user.tag}`).catch(() => notes.push('nie mogę zabrać rangi'));
     if (member.nickname && LIMIT_RE.test(member.nickname)) await member.setNickname(base.slice(0, 32) || null, 'Limit zabrany').catch(() => notes.push('nie mogę zmienić nicku'));
     return replyV2(i, ok(`Zabrano limit i rangę realizatora <@${user.id}>.${notes.length ? `\n-# ⚠️ ${notes.join(' · ')}` : ''}`));
@@ -4313,7 +4342,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-19 (cenniki ze zdjęcia, INNE z nazwą serwera)');
+  console.log('🧩 Wersja bota: 2026-12-21 (poprawki: drop, koło, zawieszenia, dzienne LC)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -4368,7 +4397,8 @@ function start() {
   });
   client.on(Events.MessageReactionAdd, (r, u) => onCzyLegitReaction(r, u).catch((e) => console.error('Czy legit:', e.message)));
   client.once(Events.ClientReady, onReady);
-  client.on(Events.InteractionCreate, handleInteraction);
+  client.on(Events.Error, (e) => console.error('Discord:', e?.message ?? e)); // bez tego jeden błąd wyłącza bota
+  client.on(Events.InteractionCreate, (i) => handleInteraction(i).catch((e) => console.error('Interakcja:', e?.message ?? e)));
   client.on(Events.GuildMemberAdd, (m) => onMemberAdd(m).catch(console.error));
   client.on(Events.GuildMemberRemove, (m) => onMemberRemove(m).catch(console.error));
   // Limit w nicku albo ranga realizatora zmienione ręcznie → odśwież widoczność ticketów.
