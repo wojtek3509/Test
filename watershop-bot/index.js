@@ -853,7 +853,7 @@ async function onCzyLegitReaction(reaction, user) {
 
 // ─── Antyspam (pingi i zalewanie czatu) ────────────────────────────────
 // Od razu: wiadomości usunięte + przerwa 1 dzień + wpis na kanale logów (bot robi go sam).
-// Pomijani: administracja, ownerzy, realizatorzy i boty. Pojedynczy ping i zwykła odpowiedź na wiadomość się nie liczą.
+// Pomijani: administracja, ownerzy i boty. Realizatorzy są sprawdzani jak każdy. Pojedynczy ping i zwykła odpowiedź na wiadomość się nie liczą.
 const SPAM = {
   pingWindow: 10_000, pingMessages: 3, pingMin: 2, // 3 wiadomości w 10 s, w każdej 2+ oznaczenia
   floodWindow: 7_000, floodMessages: 6,            // 6 wiadomości w 7 s
@@ -862,6 +862,12 @@ const SPAM = {
 const SPAM_LOG_NAME = 'antyspam-logi';
 const spamRecent = new Map();  // serwer:osoba → ostatnie wiadomości { at, pings, msg }
 const spamCaught = new Map();  // serwer:osoba → kiedy złapany (wiadomości, które jeszcze doszły, też znikają)
+
+/** Kogo antyspam i antylink pomijają. Realizator z samym „Zarządzanie wiadomościami” nie jest administracją. */
+function spamExempt(member, g) {
+  if (isOwner(member, g) || member.permissions.has(PermissionFlagsBits.Administrator) || member.permissions.has(PermissionFlagsBits.ManageGuild)) return true;
+  return isStaff(member) && !member.roles.cache.has(g.settings.sellerRoleId);
+}
 
 /** Powód ('ping' | 'flood') albo null. W ticketach liczą się tylko pingi (klient wysyła kody i zdjęcia seriami). */
 function spamReason(list, now, inTicket) {
@@ -893,7 +899,7 @@ async function onSpamCheck(msg) {
   if (!reason) return;
   spamRecent.delete(key); // od razu — kolejna wiadomość nie odpala tego drugi raz
   const member = msg.member ?? await msg.guild.members.fetch(msg.author.id).catch(() => null);
-  if (!member || isStaff(member) || isSeller(member, g)) return;
+  if (!member || spamExempt(member, g)) return;
 
   spamCaught.set(key, now);
   setTimeout(() => spamCaught.delete(key), 5_000).unref?.();
@@ -1035,7 +1041,7 @@ async function onLinkCheck(message) {
   if (!sure.length && !weak.length && !sites.length) return;
   const g = guild(msg.guild.id);
   const member = msg.member ?? await msg.guild.members.fetch(msg.author.id).catch(() => null);
-  if (member && (isStaff(member) || isOwner(member, g))) return;
+  if (member && spamExempt(member, g)) return;
   const found = await foreignInvite(msg.guild, msg.client, text);
   if (!found) return;
   const error = await msg.delete().then(() => null).catch((e) => (e.code === 10008 ? 'gone' : e.message));
@@ -4550,7 +4556,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-21 (antyspam, antylink, logi)');
+  console.log('🧩 Wersja bota: 2026-12-21 (antyspam także dla realizatorów)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
