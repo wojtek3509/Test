@@ -2949,6 +2949,28 @@ async function scanLtcEsplora(wallet, since) {
 }
 
 // Ethereum: Etherscan (gdy jest etherscanApiKey), a potem Blockscout. Blockscout bywa zablokowany przez Cloudflare na serwerach w centrach danych.
+// Darmowy klucz Etherscan: 3 zapytania na sekundę. Ustawiamy je w kolejce co 0,4 s (razem dla wszystkich zakupów i sprawdzeń).
+const ETHERSCAN_GAP_MS = 400;
+let etherscanQueue = Promise.resolve();
+function etherscanTurn() {
+  const turn = etherscanQueue;
+  etherscanQueue = turn.then(() => hostingDelay(ETHERSCAN_GAP_MS));
+  return turn;
+}
+
+async function etherscanGet(url) {
+  for (let attempt = 0; ; attempt++) {
+    await etherscanTurn();
+    const data = await getJson(url, { timeout: 12_000 });
+    // Limit mógł zostać przekroczony (np. ten sam klucz w innym bocie) - czekamy i próbujemy ponownie.
+    if (attempt < 2 && /rate limit/i.test(`${data?.message} ${typeof data?.result === 'string' ? data.result : ''}`)) {
+      await hostingDelay(1100);
+      continue;
+    }
+    return data;
+  }
+}
+
 async function ethApi(params) {
   const key = hostingConfig.etherscanApiKey;
   const sources = [
@@ -2958,7 +2980,8 @@ async function ethApi(params) {
   const errors = [];
   for (const [name, base] of sources) {
     try {
-      const data = await getJson(base + new URLSearchParams(params), { timeout: 12_000 });
+      const url = base + new URLSearchParams(params);
+      const data = name === 'Etherscan' ? await etherscanGet(url) : await getJson(url, { timeout: 12_000 });
       if (Array.isArray(data?.result)) return data.result;
       if (/no .*(transactions|records|transfers)/i.test(`${data?.message} ${data?.result}`)) return [];
       throw new Error(`${data?.message ?? 'zła odpowiedź'} ${typeof data?.result === 'string' ? data.result : ''}`.trim());
@@ -9486,6 +9509,22 @@ async function hostingTest() {
     i = await purchase('c6', form({ payment: 'eth', email: 'eth@gmail.com' }));
     order = lastOrder('c6');
     assert(order?.status === 'waiting' && order.coin === 'eth', 'z kluczem Etherscan zakup ETH działa');
+    // Limit 3 zapytań na sekundę: odstępy także przy równoczesnych sprawdzeniach, a przekroczenie = ponowna próba.
+    const starts = [];
+    const plainFetch = httpFetch;
+    let limited = 1;
+    hostingDelay = (ms) => new Promise((r) => setTimeout(r, ms / 10));
+    httpFetch = async (url, init) => {
+      if (!url.startsWith('https://api.etherscan.io/')) return plainFetch(url, init);
+      starts.push(performance.now());
+      if (limited-- > 0) return { ok: true, status: 200, text: async () => JSON.stringify({ status: '0', message: 'NOTOK', result: 'Max calls per sec rate limit reached (3/sec)' }) };
+      return plainFetch(url, init);
+    };
+    await Promise.all([1, 2, 3].map(() => scanChain('eth', ETH, new Set(['eth', 'usdc_eth']), Date.now())));
+    httpFetch = plainFetch;
+    hostingDelay = async () => {};
+    assert(starts.length === 10, `9 zapytań + 1 ponowione po limicie (${starts.length})`);
+    assert(starts.slice(1).every((t, n) => t - starts[n] >= ETHERSCAN_GAP_MS / 10 - 2), `odstępy między zapytaniami (${starts.slice(1).map((t, n) => Math.round(t - starts[n]))})`);
     chain.ethTxs = [{ hash: '0xetherscan', to: ETH.toLowerCase(), value: order.units, isError: '0', txreceipt_status: '1', confirmations: '5', timeStamp: String(Math.floor(Date.now() / 1000)), blockNumber: '1' }];
     delete hostingConfig.etherscanApiKey;
     await tick();
