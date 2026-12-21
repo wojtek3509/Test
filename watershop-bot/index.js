@@ -852,20 +852,21 @@ async function onCzyLegitReaction(reaction, user) {
 }
 
 // ─── Antyspam (pingi i zalewanie czatu) ────────────────────────────────
-// Pierwszy raz: wiadomości usunięte + ostrzeżenie. Drugi raz w ciągu godziny: przerwa 10 min.
-// Pomijani: administracja, ownerzy, realizatorzy i boty. Zwykła odpowiedź na wiadomość nie liczy się jako ping.
+// Od razu: wiadomości usunięte + przerwa 1 dzień + wpis na kanale logów (bot robi go sam).
+// Pomijani: administracja, ownerzy, realizatorzy i boty. Pojedynczy ping i zwykła odpowiedź na wiadomość się nie liczą.
 const SPAM = {
-  pingWindow: 20_000, pingMessages: 3, pingTotal: 5, // 3 wiadomości z pingiem albo 5 oznaczeń w 20 s
-  floodWindow: 5_000, floodMessages: 6,              // 6 wiadomości w 5 s
-  strikeWindow: 60 * 60_000, timeout: 10 * 60_000,
+  pingWindow: 10_000, pingMessages: 3, pingMin: 2, // 3 wiadomości w 10 s, w każdej 2+ oznaczenia
+  floodWindow: 7_000, floodMessages: 6,            // 6 wiadomości w 7 s
+  timeout: DAY_MS,
 };
+const SPAM_LOG_NAME = 'antyspam-logi';
 const spamRecent = new Map();  // serwer:osoba → ostatnie wiadomości { at, pings, msg }
-const spamStrikes = new Map(); // serwer:osoba → kiedy było ostrzeżenie
+const spamCaught = new Map();  // serwer:osoba → kiedy złapany (wiadomości, które jeszcze doszły, też znikają)
 
 /** Powód ('ping' | 'flood') albo null. W ticketach liczą się tylko pingi (klient wysyła kody i zdjęcia seriami). */
 function spamReason(list, now, inTicket) {
-  const pinged = list.filter((x) => x.pings > 0 && now - x.at < SPAM.pingWindow);
-  if (pinged.length >= SPAM.pingMessages || pinged.reduce((a, x) => a + x.pings, 0) >= SPAM.pingTotal) return 'ping';
+  const pinged = list.filter((x) => x.pings >= SPAM.pingMin && now - x.at < SPAM.pingWindow);
+  if (pinged.length >= SPAM.pingMessages) return 'ping';
   if (!inTicket && list.filter((x) => now - x.at < SPAM.floodWindow).length >= SPAM.floodMessages) return 'flood';
   return null;
 }
@@ -882,6 +883,7 @@ async function onSpamCheck(msg) {
   const now = Date.now();
   const key = `${msg.guild.id}:${msg.author.id}`;
   const inTicket = Boolean(g.tickets?.[msg.channelId]);
+  if (!inTicket && now - (spamCaught.get(key) ?? 0) < 5_000) return void msg.delete().catch(() => {});
   const list = (spamRecent.get(key) ?? []).filter((x) => now - x.at < SPAM.pingWindow);
   // Wiadomości z ticketu zapamiętane bez „flood”, żeby nie liczyły się do czatu.
   if (!inTicket || countPings(msg)) list.push({ at: now, pings: countPings(msg), msg, inTicket });
@@ -893,23 +895,166 @@ async function onSpamCheck(msg) {
   const member = msg.member ?? await msg.guild.members.fetch(msg.author.id).catch(() => null);
   if (!member || isStaff(member) || isSeller(member, g)) return;
 
-  const again = now - (spamStrikes.get(key) ?? 0) < SPAM.strikeWindow;
-  spamStrikes.set(key, now);
+  spamCaught.set(key, now);
+  setTimeout(() => spamCaught.delete(key), 5_000).unref?.();
   // Najpierw przerwa (przestaje pisać), potem sprzątanie. W ticketach nic nie usuwamy.
-  const muted = again && await member.timeout(SPAM.timeout, reason === 'ping' ? 'Antyspam — pingowanie' : 'Antyspam — zalewanie czatu')
-    .then(() => true).catch((e) => { console.error(`Antyspam — przerwa dla ${msg.author.tag} nie nadana:`, e.message); return false; });
-  for (const x of list) if (!x.inTicket && (reason === 'flood' || x.pings)) x.msg.delete().catch((e) => { if (e.code !== 10008) console.error('Antyspam (usuwanie):', e.message); });
-  console.log(`🛡️ Antyspam: ${msg.author.tag} — ${reason === 'ping' ? 'pingi' : 'zalewanie czatu'} → ${muted ? 'przerwa 10 min' : 'ostrzeżenie'}`);
+  let error = null;
+  const muted = await member.timeout(SPAM.timeout, reason === 'ping' ? 'Antyspam — pingowanie' : 'Antyspam — zalewanie czatu')
+    .then(() => true).catch((e) => { error = e.message; console.error(`Antyspam — przerwa dla ${msg.author.tag} nie nadana (rola bota za nisko albo brak „Wysyłanie na przerwę”):`, e.message); return false; });
+  const bad = list.filter((x) => !x.inTicket && (reason === 'flood' || x.pings >= SPAM.pingMin));
+  for (const x of bad) x.msg.delete().catch((e) => { if (e.code !== 10008) console.error('Antyspam (usuwanie):', e.message); });
+  console.log(`🛡️ Antyspam: ${msg.author.tag} — ${reason === 'ping' ? 'pingi' : 'zalewanie czatu'} → ${muted ? 'przerwa 1 dzień' : 'przerwa nie nadana'}`);
   const info = await msg.channel.send(v2(antyspamView(g, msg.author.id, reason, muted), { allowedMentions: { users: [msg.author.id] } }))
     .catch((e) => { console.error('Antyspam:', e.message); return null; });
   if (info) setTimeout(() => info.delete().catch(() => {}), 15_000);
+  const logCh = await spamLogChannel(msg.guild);
+  await logCh?.send(v2(antyspamLogView(g, { user: msg.author, channelId: msg.channelId, reason, list, removed: bad.length, until: now + SPAM.timeout, error }), { allowedMentions: { parse: [] } }))
+    .catch((e) => console.error('Antyspam (log):', e.message));
+}
+
+/** Kanał logów antyspamu: zapamiętany, znaleziony po nazwie albo utworzony (widzą go ownerzy i administracja). */
+const spamLogCreating = new Map();
+async function spamLogChannel(dg) {
+  const g = guild(dg.id);
+  const saved = g.settings.antyspamLogChannelId && dg.channels.cache.get(g.settings.antyspamLogChannelId);
+  if (saved) return saved;
+  if (spamLogCreating.has(dg.id)) return spamLogCreating.get(dg.id); // dwie osoby naraz → jeden kanał
+  const job = (async () => {
+    const allow = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory];
+    const parent = dg.channels.cache.get(g.settings.ticketLogsChannelId)?.parentId ?? undefined; // obok logów ticketów
+    const ch = dg.channels.cache.find((c) => c.type === ChannelType.GuildText && c.name === SPAM_LOG_NAME)
+      ?? await dg.channels.create({
+        name: SPAM_LOG_NAME, type: ChannelType.GuildText, parent, reason: 'Logi antyspamu',
+        permissionOverwrites: [
+          { id: dg.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: dg.members.me.id, allow },
+          ...(g.settings.ownerRoleIds ?? []).filter((id) => dg.roles.cache.has(id)).map((id) => ({ id, allow })),
+        ],
+      }).catch((e) => { console.error('Kanał logów antyspamu:', e.message); return null; });
+    if (ch) updateGuild(dg.id, (x) => { x.settings.antyspamLogChannelId = ch.id; });
+    return ch;
+  })().finally(() => spamLogCreating.delete(dg.id));
+  spamLogCreating.set(dg.id, job);
+  return job;
+}
+
+function antyspamLogView(g, { user, channelId, reason, list, removed, until, error }) {
+  return panel({ title: 'Antyspam', g, blocks: [[
+    `> ${E.PERSON} **Użytkownik:** <@${user.id}> (${code(user.username)})`,
+    `> ${emojis.arrow} **Powód:** ${code(reason === 'ping' ? `pingi — ${list.filter((x) => x.pings >= SPAM.pingMin).length} wiadomości po ${SPAM.pingMin}+ oznaczenia w ${SPAM.pingWindow / 1000} s` : `spam — ${list.filter((x) => list.at(-1).at - x.at < SPAM.floodWindow).length} wiadomości w ${SPAM.floodWindow / 1000} s`)}`,
+    `> ${emojis.arrow} **Kanał:** <#${channelId}>`,
+    `> ${emojis.arrow} **Usunięte wiadomości:** ${code(removed)}`,
+    error ? `> ${E.WARNING} **Przerwa nie nadana:** ${code(error)}` : `> ${E.TIMER} **Przerwa do:** ${ts(until, 'f')} (${ts(until, 'R')})`,
+  ]] });
 }
 
 function antyspamView(g, userId, reason, muted) {
   const what = reason === 'ping' ? 'nie pinguj tyle razy z rzędu' : 'nie wysyłaj tylu wiadomości naraz';
   return panel({ title: 'Antyspam', g, blocks: [[
     `> ${E.WARNING} <@${userId}>, **${what}**.`,
-    muted ? `> ${emojis.arrow} Dostajesz **przerwę na 10 minut**.` : `> ${emojis.arrow} To **ostrzeżenie** — następnym razem przerwa na 10 minut.`,
+    muted ? `> ${emojis.arrow} Dostajesz **przerwę na 1 dzień**.` : null,
+  ].filter(Boolean)] });
+}
+
+
+// ─── Antylink (zaproszenia na inne serwery) ─────────────────────────────
+// Zaproszenie na inny serwer jest usuwane wszędzie, także w ticketach, po edycji i w przekazanych wiadomościach.
+// Zaproszenia na ten serwer są dozwolone. Pomijani: administracja i ownerzy.
+const HOMOGLYPHS = { а: 'a', е: 'e', о: 'o', р: 'p', с: 'c', ѕ: 's', і: 'i', ԁ: 'd', ɡ: 'g', ı: 'i', ο: 'o', ν: 'v', ι: 'i', ⅾ: 'd', ց: 'g' };
+/** Tekst bez sztuczek: ukryte znaki, ozdobne i podobne litery, %2E, gwiazdki i spoilery. Wielkość liter zostaje (kody ją rozróżniają). */
+const plainText = (str) => String(str ?? '')
+  .replace(/%([0-7][0-9a-f])/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+  .normalize('NFKD').replace(/[\p{M}\p{Cf}]/gu, '')
+  .replace(/[^\x00-\x7f]/g, (ch) => HOMOGLYPHS[ch.toLowerCase()] ?? ch)
+  .replace(/[*~|`<>]/g, '').replace(/\\/g, '/');
+const DOT = String.raw`\s*(?:[.,•·。]|[(\[{]\s*(?:\.|dot|kropka)\s*[)\]}]|\s(?:dot|kropka)\s)\s*`;
+const SLASH = String.raw`\s*(?:[/⁄∕]\s*)+`;
+const INVITE_RES = [
+  new RegExp(String.raw`discord(?:app)?${DOT}(?:gg|com${SLASH}invite)${SLASH}(?:invite${SLASH})?([\w-]{2,})`, 'gi'),
+  new RegExp(String.raw`discord:${SLASH}\S*?invite/([\w-]{2,})`, 'gi'),
+  new RegExp(String.raw`(?<![a-z0-9])\.\s*gg${SLASH}([\w-]{2,})`, 'gi'), // samo „.gg/kod”
+];
+// „discord gg kod” bez kropki i ukośnika — usuwane tylko, gdy taki serwer naprawdę istnieje.
+const INVITE_WEAK = /discord\s*[.,]?\s*gg[\s/:]+([\w-]{2,})/gi;
+const INVITE_SITES = new RegExp(String.raw`(?:dsc${DOT}gg|discord${DOT}(?:me|io|li)|invite${DOT}gg|disboard${DOT}org${SLASH}(?:[a-z]{2}${SLASH})?server|top${DOT}gg${SLASH}(?:[a-z]{2}${SLASH})?servers?|discord${DOT}com${SLASH}servers)${SLASH}([\w-]{2,})`, 'gi');
+
+/** Zaproszenia w tekście: { sure: kody z linków, weak: możliwe kody, sites: linki przez inne strony }. */
+function findInvites(raw) {
+  const scan = (t) => ({
+    sure: [...new Set(INVITE_RES.flatMap((re) => [...t.matchAll(re)].map((m) => m[1])))],
+    weak: [...new Set([...t.matchAll(INVITE_WEAK)].map((m) => m[1]))],
+    sites: [...t.matchAll(INVITE_SITES)].map((m) => m[0].replace(/\s+/g, '')),
+  });
+  const text = plainText(raw);
+  const a = scan(text);
+  if (a.sure.length || a.sites.length) return a;
+  const b = scan(text.replace(/\s+/g, '')); // „d i s c o r d . g g / k o d”
+  return { sure: b.sure, weak: a.weak, sites: b.sites };
+}
+
+const inviteLookup = new Map(); // kod → { at, guildId, name }
+/** Serwer, na który prowadzi kod: { guildId, name }; null = nie wiadomo (wygasłe albo Discord nie odpowiada). */
+async function lookupInvite(client, code) {
+  const hit = inviteLookup.get(code);
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit;
+  const inv = await Promise.race([client.fetchInvite(code).catch(() => null), new Promise((res) => setTimeout(res, 3000, null))]);
+  if (!inv) return null;
+  const res = { at: Date.now(), guildId: inv.guild?.id ?? null, name: inv.guild?.name ?? 'grupa' };
+  if (inviteLookup.size > 500) inviteLookup.clear();
+  inviteLookup.set(code, res);
+  return res;
+}
+
+/** Pierwsze zaproszenie na inny serwer w tekście ({ link, name }) albo null. */
+async function foreignInvite(dg, client, text) {
+  const { sure, weak, sites } = findInvites(text);
+  if (sites.length) return { link: sites[0], name: null };
+  const vanity = (dg.vanityURLCode ?? brand.vanityFallback).toLowerCase();
+  const own = (code) => code.toLowerCase() === vanity || inviteCache.get(dg.id)?.has(code);
+  const toCheck = [...sure.map((code) => [code, true]), ...weak.filter((c) => !sure.includes(c)).map((code) => [code, false])].filter(([code]) => !own(code));
+  if (toCheck.length > 10) return { link: `discord.gg/${toCheck[0][0]}`, name: null };
+  for (const [code, isSure] of toCheck) {
+    const inv = await lookupInvite(client, code);
+    if (inv ? inv.guildId !== dg.id : isSure) return { link: `discord.gg/${code}`, name: inv?.name ?? null };
+  }
+  return null;
+}
+
+/** Cały tekst wiadomości: treść, przekazana wiadomość, ankieta i adresy podglądów (np. skrócony link, który prowadzi do zaproszenia). */
+const messageTexts = (msg) => [
+  msg.content, msg.poll?.question?.text, ...[...(msg.poll?.answers?.values?.() ?? [])].map((a) => a.text), ...(msg.embeds ?? []).map((e) => e.url),
+  ...[...(msg.messageSnapshots?.values?.() ?? [])].flatMap((m) => [m.content, ...(m.embeds ?? []).map((e) => e.url)]),
+].filter(Boolean);
+
+async function onLinkCheck(message) {
+  const msg = message.partial ? await message.fetch().catch(() => null) : message;
+  if (!msg?.guild || !msg.author || msg.author.bot || msg.webhookId || msg.system) return;
+  const text = messageTexts(msg).join('\n');
+  if (!text) return;
+  const { sure, weak, sites } = findInvites(text);
+  if (!sure.length && !weak.length && !sites.length) return;
+  const g = guild(msg.guild.id);
+  const member = msg.member ?? await msg.guild.members.fetch(msg.author.id).catch(() => null);
+  if (member && (isStaff(member) || isOwner(member, g))) return;
+  const found = await foreignInvite(msg.guild, msg.client, text);
+  if (!found) return;
+  const error = await msg.delete().then(() => null).catch((e) => (e.code === 10008 ? 'gone' : e.message));
+  if (error === 'gone') return; // już usunięta (np. przez antyspam)
+  if (error) console.error('Antylink (usuwanie):', error);
+  console.log(`🛡️ Antylink: ${msg.author.tag} — ${found.link}`);
+  const info = await msg.channel.send(v2(panel({ title: 'Antylink', g, blocks: [`> ${E.WARNING} <@${msg.author.id}>, **nie wysyłaj zaproszeń na inne serwery**.`] }), { allowedMentions: { users: [msg.author.id] } }))
+    .catch((e) => { console.error('Antylink:', e.message); return null; });
+  if (info) setTimeout(() => info.delete().catch(() => {}), 15_000);
+  const logCh = await spamLogChannel(msg.guild);
+  await logCh?.send(v2(antylinkLogView(g, msg.author, msg.channelId, found, error), { allowedMentions: { parse: [] } })).catch((e) => console.error('Antylink (log):', e.message));
+}
+
+function antylinkLogView(g, user, channelId, found, error) {
+  return panel({ title: 'Antylink', g, blocks: [[
+    `> ${E.PERSON} **Użytkownik:** <@${user.id}> (${code(user.username)})`,
+    `> ${emojis.arrow} **Zaproszenie:** ${code(found.link.slice(0, 100))}${found.name ? ` — ${code(found.name)}` : ''}`,
+    `> ${emojis.arrow} **Kanał:** <#${channelId}>`,
+    error ? `> ${E.WARNING} **Wiadomość nie usunięta:** ${code(error)}` : `> ${emojis.arrow} **Wiadomość usunięta**`,
   ]] });
 }
 
@@ -4405,7 +4550,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-21 (antyspam)');
+  console.log('🧩 Wersja bota: 2026-12-21 (antyspam, antylink, logi)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -4418,6 +4563,7 @@ async function onReady(c) {
     for (const cc of Object.values(gd.cenniki)) await refreshCennikPanel(dg, gd, cc); // nowy wygląd na starych panelach
     if (!(await cacheInvites(dg))) console.warn(`⚠️ ${dg.name}: bot nie ma uprawnienia „Zarządzanie serwerem” — nie policzy zaproszeń.`);
     await syncInviteMembers(dg);
+    if (guild(dg.id).settings.sellerRoleId) await spamLogChannel(dg); // kanał logów od razu — tylko na serwerze sklepu
     await statusRole(dg, Boolean(guild(dg.id).panels?.drop)); // ranga Status (drop bez wymagań) — tylko tam, gdzie jest panel dropu
     for (const m of dg.members.cache.values()) trackShopStatus(m); // kto już ma status — liczymy od teraz
     // Otwarte tickety zakupu/sprzedaży: uprawnienia ustawione od nowa (przejęte widzi tylko ten, kto przejął).
@@ -4451,15 +4597,21 @@ async function onReady(c) {
   startDailyLcTimer(c);
 }
 
-function start() {
-  process.on('unhandledRejection', (e) => console.error('Nieobsłużony błąd:', e?.message ?? e));
+function start(readContent = true) {
+  if (readContent) process.on('unhandledRejection', (e) => console.error('Nieobsłużony błąd:', e?.message ?? e));
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.GuildPresences],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.GuildPresences,
+      ...(readContent ? [GatewayIntentBits.MessageContent] : [])], // treść wiadomości — tylko do antylinka
     // Partials: reakcje na starszych wiadomościach (np. podpiętym panelu sprzed restartu).
     partials: [Partials.Message, Partials.Reaction, Partials.User],
   });
   client.on(Events.MessageReactionAdd, (r, u) => onCzyLegitReaction(r, u).catch((e) => console.error('Czy legit:', e.message)));
   client.on(Events.MessageCreate, (m) => onSpamCheck(m).catch((e) => console.error('Antyspam:', e.message)));
+  if (readContent) {
+    const linkCheck = (m) => onLinkCheck(m).catch((e) => console.error('Antylink:', e.message));
+    client.on(Events.MessageCreate, linkCheck);
+    client.on(Events.MessageUpdate, (_old, m) => linkCheck(m)); // zaproszenie dopisane przez edycję
+  }
   client.once(Events.ClientReady, onReady);
   client.on(Events.Error, (e) => console.error('Discord:', e?.message ?? e)); // bez tego jeden błąd wyłącza bota
   client.on(Events.InteractionCreate, (i) => handleInteraction(i).catch((e) => console.error('Interakcja:', e?.message ?? e)));
@@ -4485,6 +4637,11 @@ function start() {
   });
   client.login(DISCORD_TOKEN).catch((err) => {
     if (err?.code === 4014 || /disallowed intents/i.test(String(err?.message))) {
+      if (readContent) {
+        console.warn('⚠️ ANTYLINK NIE DZIAŁA: włącz w Developer Portal → Bot → „Message Content Intent” i zrób restart. Reszta bota uruchamia się normalnie.');
+        client.destroy().catch(() => {});
+        return start(false);
+      }
       console.error('❌ Włącz w Developer Portal → Bot: „Server Members Intent” i „Presence Intent” (drop sprawdza status). Bez tego bot się nie uruchomi.');
     } else console.error('❌ Logowanie nie powiodło się:', err.message);
     process.exit(1);
@@ -4726,11 +4883,19 @@ function selfTest() {
   }
   {
     const m = (ago, pings) => ({ at: now - ago, pings });
-    assert(spamReason([m(8000, 2), m(4000, 2), m(0, 2)], now) === 'ping' && spamReason([m(0, 5)], now) === 'ping', 'antyspam: pingi');
-    assert(!spamReason([m(5000, 2), m(0, 2)], now) && !spamReason([m(30000, 2), m(25000, 2), m(0, 2)], now), 'antyspam: dwa pingi są ok');
-    const six = Array.from({ length: 6 }, (_, n) => m(n * 500, 0));
+    assert(spamReason([m(8000, 2), m(4000, 2), m(0, 2)], now) === 'ping', 'antyspam: pingi po 2 osoby');
+    assert(!spamReason([m(8000, 1), m(4000, 1), m(0, 1)], now) && !spamReason([m(4000, 2), m(0, 9)], now) && !spamReason([m(12000, 2), m(4000, 2), m(0, 2)], now), 'antyspam: pojedyncze pingi są ok');
+    const six = Array.from({ length: 6 }, (_, n) => m((5 - n) * 1300, 0));
     assert(spamReason(six, now) === 'flood' && !spamReason(six, now, true) && !spamReason(six.slice(1), now), 'antyspam: zalewanie');
     antyspamView(g, '1', 'ping', true).toJSON(); antyspamView(g, '1', 'flood', false).toJSON();
+    const inv = (t) => { const f = findInvites(t); return f.sites[0] ?? f.sure[0] ?? null; };
+    for (const t of ['discord.gg/AbC12', 'https://discord.com/invite/AbC12', 'https://canary.discordapp.com/invite/AbC12', 'DISCORD . GG / AbC12', 'discord(dot)gg/AbC12', 'discord dot gg/AbC12',
+      '[klik](https://discord.gg/AbC12)', '||discord.gg/||AbC12', 'dis\u200bcord.gg/AbC12', 'dіsсоrd.gg/AbC12', 'discord%2Egg/AbC12', '𝐝𝐢𝐬𝐜𝐨𝐫𝐝.gg/AbC12', 'discord.gg\\AbC12', 'wbijaj .gg/AbC12', 'd i s c o r d . g g / A b C 1 2',
+      'https://discord.gg/invite/AbC12', 'discord://-/invite/AbC12', '**discord**.gg/AbC12']) assert(inv(t) === 'AbC12', `antylink: ${t} → ${inv(t)}`);
+    assert(inv('dsc.gg/abc') && inv('https://disboard.org/server/123') && inv('https://top.gg/servers/123'), 'antylink: inne strony');
+    for (const t of ['siema co tam', 'gg wp', 'discord.com/channels/1/2', 'mam 10k/20k', 'https://www.op.gg/summoners', 'ile za 50 zł?', 'discord jest spoko', 'gg/wp']) assert(!inv(t) && !findInvites(t).weak.length, `antylink: „${t}” jest ok`);
+    antylinkLogView(g, { id: '1', username: 'x' }, '2', { link: 'discord.gg/x', name: 'Serwer' }, null).toJSON();
+    for (const reason of ['ping', 'flood']) antyspamLogView(g, { user: { id: '1', username: 'x' }, channelId: '2', reason, list: six, removed: 6, until: now, error: reason === 'ping' ? null : 'x' }).toJSON();
   }
   assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();

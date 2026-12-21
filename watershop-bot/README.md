@@ -190,7 +190,7 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
 - `/panel typ:Drop` — przycisk **Wylosuj nagrodę**, raz na 24 h, tylko z `.gg/watershop` albo `discord.gg/watershop` w statusie. Szanse: 5 zł 2%, 2 zł 3%, 5k 10%, 10k 5%, -10% zniżki 2% (reszta — brak wygranej).
 - Wygrana (koło i drop): wynik widzi tylko gracz, bot od razu tworzy mu ticket **ODBIÓR NAGRODY** i wysyła log dla administracji na `/ustawienia nagrody logi:#kanał`.
 - `/panel typ:Nagrody za zaproszenia` — Anarchia Lifesteal (5 → 80k, 10 → 200k), Minestar Sky (5 → 1 lb, 10 → 2 lb + 32 odł).
-- **Drop wymaga „Presence Intent”** w Developer Portal → Bot (obok „Server Members Intent”). Bez tego bot się nie uruchomi.
+- **Drop wymaga „Presence Intent, **Message Content Intent** (antylink)”** w Developer Portal → Bot (obok „Server Members Intent”). Bez tego bot się nie uruchomi.
 - Banery: `banery/kolo-fortuny.png`, `banery/drop.png`, `banery/nagrody.png`.
 
 ## Regulamin sprzedawców, warny i upomnienia
