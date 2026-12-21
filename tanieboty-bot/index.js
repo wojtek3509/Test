@@ -3,7 +3,7 @@
 import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomInt } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -712,9 +712,90 @@ const fileOfKey = (key) => Object.keys(dataFiles).find((f) => dataFiles[f].inclu
 // ID serwera Discord to same cyfry - inne foldery (np. kopie zapasowe) pomijamy.
 const isGuildFolder = (name) => /^\d{5,}$/.test(name);
 
-function writeJson(file, data) {
-  writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2));
+// Zapis najpierw do pliku .tmp, wymuszony na dysk (fsync), dopiero potem podmiana - nagłe wyłączenie serwera nie zostawi połowy pliku.
+function writeText(file, content) {
+  const fd = openSync(`${file}.tmp`, 'w');
+  try {
+    writeFileSync(fd, content);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(`${file}.tmp`, file);
+}
+
+/** Czyta plik bazy. Pusty, ucięty albo z inną zawartością niż obiekt = błąd. */
+function readJsonObject(file) {
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('zła zawartość pliku');
+  return data;
+}
+
+// Kopie zapasowe: data/kopie/<data i godzina UTC>/<ID serwera>/*.json. Co 6 godzin, ostatnie 28 (7 dni).
+const backupRules = { everyHours: 6, keep: 28 };
+const backupRoot = () => join(dataDir, 'kopie');
+const isBackupFolder = (name) => /^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$/.test(name);
+/** Nazwy kopii, od najnowszej. */
+const listBackups = () => (existsSync(backupRoot()) ? readdirSync(backupRoot()).filter(isBackupFolder).sort().reverse() : []);
+const backupTime = (name) => Date.parse(`${name.slice(0, 10)}T${name.slice(11).replace(/-/g, ':')}Z`);
+
+/** Uszkodzone pliki znalezione przy starcie: { guildId, file, from } (from = kopia, z której plik wrócił, albo null). */
+let dbProblems = [];
+
+/** Uszkodzony plik odkładamy obok (nic nie ginie) i bierzemy najnowszą dobrą kopię. */
+function recoverFile(guildId, file, err) {
+  const path = join(dataDir, guildId, file);
+  const broken = `${path}.uszkodzony-${Date.now()}`;
+  renameSync(path, broken);
+  for (const name of listBackups()) {
+    const copy = join(backupRoot(), name, guildId, file);
+    try {
+      const data = readJsonObject(copy);
+      copyFileSync(copy, path);
+      dbProblems.push({ guildId, file, from: name });
+      console.error(`⚠️ Baza: plik ${guildId}/${file} był uszkodzony (${err.message}). Przywrócono kopię z ${name} (UTC). Uszkodzony plik: ${broken}`);
+      return data;
+    } catch {
+      // brak tego pliku w kopii albo kopia też zła - próbujemy starszą
+    }
+  }
+  dbProblems.push({ guildId, file, from: null });
+  console.error(`❌ Baza: plik ${guildId}/${file} jest uszkodzony (${err.message}) i nie ma jego kopii. Bot startuje bez tych danych. Uszkodzony plik: ${broken}`);
+  return {};
+}
+
+/** Kopia całej bazy, jeśli ostatnia jest starsza niż everyHours (restarty nie wypychają starych kopii). Zwraca nazwę albo null. */
+function backupStore(now = Date.now()) {
+  const guilds = Object.keys(store.guilds).filter(isGuildFolder);
+  const [latest] = listBackups();
+  if (!guilds.length || (latest && now - backupTime(latest) < backupRules.everyHours * 3600_000)) return null;
+  flush();
+  const name = new Date(now).toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
+  // Najpierw folder tymczasowy, na końcu właściwa nazwa - przerwana kopia nie udaje pełnej.
+  const tmp = join(backupRoot(), 'w-trakcie');
+  rmSync(tmp, { recursive: true, force: true });
+  for (const guildId of guilds) {
+    mkdirSync(join(tmp, guildId), { recursive: true });
+    for (const file of readdirSync(join(dataDir, guildId))) {
+      if (file.endsWith('.json')) copyFileSync(join(dataDir, guildId, file), join(tmp, guildId, file));
+    }
+  }
+  renameSync(tmp, join(backupRoot(), name));
+  for (const old of listBackups().slice(backupRules.keep)) rmSync(join(backupRoot(), old), { recursive: true, force: true });
+  return name;
+}
+
+function backupLoop() {
+  const run = () => {
+    try {
+      const name = backupStore();
+      if (name) console.log(`🗄️ Kopia zapasowa bazy: data/kopie/${name} (kopii: ${listBackups().length})`);
+    } catch (err) {
+      console.error(`⚠️ Kopia zapasowa bazy nie powiodła się: ${err.message}`);
+    }
+  };
+  run();
+  setInterval(run, 30 * 60_000);
 }
 
 /** Wczytuje bazę. Stary plik data/db.json (sprzed podziału) jest przenoszony do nowych plików i zostaje jako db.json.stary. */
@@ -725,7 +806,16 @@ function loadStore() {
       if (!entry.isDirectory() || !isGuildFolder(entry.name)) continue;
       const g = {};
       for (const file of readdirSync(join(dataDir, entry.name))) {
-        if (file.endsWith('.json')) Object.assign(g, JSON.parse(readFileSync(join(dataDir, entry.name, file), 'utf8')));
+        if (!file.endsWith('.json')) continue;
+        let data;
+        try {
+          data = readJsonObject(join(dataDir, entry.name, file));
+        } catch (err) {
+          // Błąd odczytu z dysku (uprawnienia itp.) to nie uszkodzona treść - wtedy nic nie ruszamy.
+          if (err.code) throw err;
+          data = recoverFile(entry.name, file, err);
+        }
+        Object.assign(g, data);
       }
       loaded.guilds[entry.name] = g;
     }
@@ -745,6 +835,8 @@ function loadStore() {
 // saveTimer musi istnieć przed loadStore() - przeniesienie starego db.json od razu zapisuje pliki (flush).
 let saveTimer = null;
 let store = { guilds: {} };
+/** Ostatnio zapisana treść plików - na dysk idą tylko te, które się zmieniły. */
+const writtenFiles = new Map();
 store = loadStore();
 // Tylko do testu startu (node index.js --tylko-baza): wczytaj/przenieś bazę i zakończ.
 if (process.argv.includes('--tylko-baza')) {
@@ -764,7 +856,13 @@ function flush() {
     mkdirSync(dir, { recursive: true });
     const files = {};
     for (const [key, value] of Object.entries(g)) (files[fileOfKey(key)] ??= {})[key] = value;
-    for (const [file, content] of Object.entries(files)) writeJson(join(dir, file), content);
+    for (const [file, data] of Object.entries(files)) {
+      const path = join(dir, file);
+      const content = JSON.stringify(data, null, 2);
+      if (writtenFiles.get(path) === content && existsSync(path)) continue;
+      writeText(path, content);
+      writtenFiles.set(path, content);
+    }
   }
 }
 
@@ -790,6 +888,7 @@ function guild(id) {
   g.hosting.orders ??= {};
   g.hosting.servers ??= {};
   g.hosting.usedTx ??= [];
+  g.hosting.unknownTx ??= [];
   return g;
 }
 
@@ -1844,6 +1943,7 @@ const hostingApi = () => ({
 });
 const hostingReady = () => Boolean(hostingConfig.panelUrl && hostingConfig.apiKey);
 const panelUrl = () => String(hostingConfig.panelUrl ?? '').replace(/\/+$/, '');
+const insecurePanelUrl = (url) => /^http:\/\//i.test(url) && !/^http:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url);
 const walletFor = (coinKey) => hostingConfig.wallets?.[cryptoCoins[coinKey]?.chain] || null;
 const planOf = (id) => hostingPlans.find((p) => p[2] === id) ?? hostingPlans[0];
 const planPln = (id) => parseFloat(String(planOf(id)[1]).replace(',', '.').replace(/[^\d.]/g, ''));
@@ -3000,6 +3100,73 @@ async function fulfilOrder(client, guildId, o) {
   await syncOrder(client, guildId, o);
 }
 
+const dbProblemView = (list) =>
+  [
+    `### ⚠️ ${x} Uszkodzony plik bazy`,
+    ...list.map((p) => point(p.from ? `\`${p.file}\` - przywrócony z kopii z ${ts(backupTime(p.from), 'f')}. Zmiany po tej godzinie przepadły.` : `\`${p.file}\` - **nie ma kopii**, bot działa bez tych danych.`)),
+    '-# Uszkodzone pliki zostały w folderze data/<ID serwera>/ z dopiskiem „uszkodzony”.',
+  ].join('\n');
+
+// Po wygaśnięciu albo anulowaniu bot jeszcze przez 6 h (co 5 minut) patrzy, czy wpłata nie przyszła spóźniona.
+// Wpłaty poniżej minPln (spam na Solanie, resztki) są pomijane.
+const strayRules = { watchHours: 6, everyMinutes: 5, minPln: 0.5 };
+const lastStrayScan = new Map();
+const watchedOrder = (o, now) => ['expired', 'cancelled'].includes(o.status) && !o.txid && now - o.endedAt < strayRules.watchHours * 3600_000;
+
+const txExplorer = {
+  ltc: (tx) => `https://litecoinspace.org/tx/${tx}`,
+  eth: (tx) => `https://etherscan.io/tx/${tx}`,
+  sol: (tx) => `https://solscan.io/tx/${tx}`,
+};
+
+/** Kwota bez zbędnych zer na końcu: 0.012000 → 0.012. */
+const shortUnits = (units, decimals) => unitsToString(units, decimals).replace(/\.?0+$/, '');
+
+function strayPaymentView(tx, candidates) {
+  const coin = cryptoCoins[tx.coin];
+  const hash = String(tx.txid).split(':')[0];
+  const pln = (Number(tx.units) / 10 ** coin.decimals) * candidates[0].rate;
+  const lines = candidates.slice(0, 5).map((o) => {
+    const diff = tx.units - BigInt(o.units);
+    const amount =
+      diff === 0n ? '**kwota się zgadza**, ale wpłata przyszła po czasie' : `miało być \`${o.amount}\` (${diff > 0n ? 'za dużo' : 'za mało'} o \`${shortUnits(diff > 0n ? diff : -diff, coin.decimals)}\`)`;
+    const status = { expired: ' • wygasło', cancelled: ' • anulowane' }[o.status] ?? '';
+    const what = o.renew ? `przedłużenie serwera \`#${o.renew}\`` : `${langLabel(o.lang)}, ${planOf(o.plan)[0]}`;
+    return point(`<@${o.userId}> • \`${o.id}\`${status} • ${what}${o.email ? ` • \`${o.email}\`` : ''}\n${amount}`);
+  });
+  return [
+    `### ⚠️ ${x} Nierozpoznana wpłata krypto`,
+    row('Kwota', `\`${shortUnits(tx.units, coin.decimals)} ${coin.label}\` (${coin.network}) ≈ ${pln.toFixed(2)} zł`),
+    row('Transakcja', `[\`${hash.slice(0, 12)}…\`](${txExplorer[coin.chain](hash)}) • ${ts(tx.time, 'f')}`),
+    '',
+    `**${candidates.length === 1 ? 'Możliwe zamówienie' : 'Możliwe zamówienia'}:**`,
+    ...lines,
+    candidates.length > 5 ? `-# i ${candidates.length - 5} innych (/hosting zamowienia)` : null,
+    '',
+    point('Bot **nie zrealizował** tej wpłaty. Dopytaj klienta, a potem użyj `/hosting utworz` albo `/hosting przedluz`.'),
+    '-# Jeśli to Twoja inna wpłata na ten portfel (np. za bota), zignoruj tę wiadomość.',
+  ]
+    .filter((l) => l !== null)
+    .join('\n');
+}
+
+/** Wpłaty na portfel, które nie pasują do żadnego zamówienia → jeden alert na transakcję. */
+async function reportStrayPayments(client, guildId, txs, orders, used) {
+  const g = guild(guildId);
+  for (const tx of txs) {
+    if (used.has(tx.txid) || g.hosting.unknownTx.includes(tx.txid)) continue;
+    const candidates = orders
+      .filter((o) => o.coin === tx.coin && !o.txid && tx.time >= o.createdAt - 2 * 60_000)
+      .filter((o) => (Number(tx.units) / 10 ** cryptoCoins[tx.coin].decimals) * o.rate >= strayRules.minPln)
+      // Najpierw zamówienie z najbliższą kwotą.
+      .sort((a, b) => Math.abs(Number(tx.units - BigInt(a.units))) - Math.abs(Number(tx.units - BigInt(b.units))));
+    if (!candidates.length) continue;
+    updateGuild(guildId, (gg) => (gg.hosting.unknownTx = [...gg.hosting.unknownTx, tx.txid].slice(-500)));
+    console.warn(`⚠️ Hosting: nierozpoznana wpłata ${shortUnits(tx.units, cryptoCoins[tx.coin].decimals)} ${cryptoCoins[tx.coin].label}, tx ${tx.txid}, możliwe zamówienia: ${candidates.map((o) => o.id).join(', ')}`);
+    await hostingLog(client, guildId, strayPaymentView(tx, candidates), colors.warning);
+  }
+}
+
 async function processOrders(client, guildId) {
   const g = guild(guildId);
   const now = Date.now();
@@ -3018,12 +3185,23 @@ async function processOrders(client, guildId) {
     const key = `${cryptoCoins[o.coin].chain}|${o.wallet}`;
     groups.set(key, [...(groups.get(key) ?? []), o]);
   }
+  // Niedawno zakończone bez wpłaty: rzadsze sprawdzanie, tylko pod kątem spóźnionych wpłat.
+  const watched = new Map();
+  for (const o of orders.filter((o) => watchedOrder(o, now))) {
+    const key = `${cryptoCoins[o.coin].chain}|${o.wallet}`;
+    if (now - (lastStrayScan.get(`${guildId}|${key}`) ?? 0) < strayRules.everyMinutes * 60_000) continue;
+    watched.set(key, [...(watched.get(key) ?? []), o]);
+    if (!groups.has(key)) groups.set(key, []);
+  }
   const used = new Set(g.hosting.usedTx);
   for (const [key, list] of groups) {
     const [chain, wallet] = key.split('|');
+    const late = watched.get(key) ?? [];
+    const all = [...list, ...late];
+    if (late.length) lastStrayScan.set(`${guildId}|${key}`, now);
     let txs;
     try {
-      txs = await scanChain(chain, wallet, new Set(list.map((o) => o.coin)), Math.min(...list.map((o) => o.createdAt)) - 10 * 60_000);
+      txs = await scanChain(chain, wallet, new Set(all.map((o) => o.coin)), Math.min(...all.map((o) => o.createdAt)) - 10 * 60_000);
     } catch (err) {
       warnOnce(`scan:${chain}`, `⚠️ Hosting: nie mogę sprawdzić sieci ${chain.toUpperCase()} (${err.message}). Ponowię za 30 s.`);
       continue;
@@ -3056,6 +3234,7 @@ async function processOrders(client, guildId) {
         await syncOrder(client, guildId, o);
       }
     }
+    await reportStrayPayments(client, guildId, txs, all, used);
   }
 
   // 'creating' zostaje tylko po restarcie bota w trakcie tworzenia - external_id chroni przed duplikatem.
@@ -7751,6 +7930,7 @@ function databaseTest() {
   const savedStore = store;
   const tmp = mkdtempSync(join(tmpdir(), 'tanieboty-db-'));
   const log = console.log;
+  const logError = console.error;
   console.log = () => {};
   try {
     dataDir = tmp;
@@ -7802,6 +7982,36 @@ function databaseTest() {
     mkdirSync(join(tmp, 'kopie'), { recursive: true });
     assert(Object.keys(loadStore().guilds).length === 1, 'inne foldery w data/ są pomijane');
 
+    // 2b. Kopie zapasowe: co 6 h, najwyżej 28, uszkodzony plik wraca z najnowszej dobrej kopii.
+    console.error = () => {};
+    const t0 = Date.parse('2026-01-01T00:00:00Z');
+    const first = backupStore(t0);
+    assert(first === '2026-01-01_00-00-00' && backupTime(first) === t0, `nazwa kopii (${first})`);
+    assert(readJsonObject(join(tmp, 'kopie', first, GID, 'opinie.json')).reviews.length === 2, 'kopia zawiera dane');
+    assert(backupStore(t0 + 5 * 3600_000) === null, 'przed upływem 6 h bez nowej kopii (restarty)');
+    store.guilds[GID].reviews.push({ number: 3, content: 'Super' });
+    const second = backupStore(t0 + 6 * 3600_000);
+    writeFileSync(join(tmp, 'kopie', second, GID, 'opinie.json'), ''); // najnowsza kopia też zła → starsza
+    for (const bad of ['{"reviews": [{"num', '', 'null']) {
+      dbProblems = [];
+      writeFileSync(join(tmp, GID, 'opinie.json'), bad);
+      const back = loadStore().guilds[GID];
+      assert(back.reviews.length === 2 && back.counter === 7, `uszkodzony plik (${bad || 'pusty'}) → dane z kopii, reszta bez zmian`);
+      assert(dbProblems.length === 1 && dbProblems[0].from === first && dbProblemView(dbProblems).includes('opinie.json'), 'informacja o uszkodzonym pliku');
+    }
+    assert(readdirSync(join(tmp, GID)).filter((f) => f.startsWith('opinie.json.uszkodzony-')).length >= 1, 'uszkodzony plik zachowany');
+    for (let k = 2; k < 40; k++) backupStore(t0 + k * 6 * 3600_000);
+    assert(listBackups().length === backupRules.keep && !listBackups().includes(first), 'stare kopie są usuwane');
+    dbProblems = [];
+
+    // 2c. Uszkodzony plik bez żadnej kopii: bot i tak startuje (osobny proces).
+    const brokenDir = join(tmp, 'zepsuta');
+    mkdirSync(join(brokenDir, GID), { recursive: true });
+    writeFileSync(join(brokenDir, GID, 'opinie.json'), '{"reviews": [');
+    writeFileSync(join(brokenDir, GID, 'tickety.json'), '{"counter": 9}');
+    const brokenRun = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--tylko-baza'], { env: { ...process.env, TANIEBOTY_DATA_DIR: brokenDir }, encoding: 'utf8' });
+    assert(brokenRun.status === 0 && brokenRun.stdout.includes('BAZA OK: 1') && brokenRun.stderr.includes('opinie.json jest uszkodzony'), `start z uszkodzonym plikiem: ${brokenRun.stderr}`);
+
     // 3. Prawdziwy start bota (osobny proces) ze starym db.json - przeniesienie przy starcie nie może się wysypać.
     const startDir = join(tmp, 'start');
     mkdirSync(startDir);
@@ -7819,11 +8029,14 @@ function databaseTest() {
     assert(again.status === 0 && again.stdout.includes('BAZA OK: 1'), 'drugi start: odczyt z nowych plików');
   } finally {
     console.log = log;
+    console.error = logError;
+    dbProblems = [];
+    writtenFiles.clear();
     dataDir = savedDir;
     store = savedStore;
     rmSync(tmp, { recursive: true, force: true });
   }
-  console.log('✅ Test bazy: osobne pliki, przeniesienie db.json, zapis i odczyt OK');
+  console.log('✅ Test bazy: osobne pliki, przeniesienie db.json, zapis i odczyt, kopie zapasowe, uszkodzone pliki OK');
 }
 
 // ─── Test /weryfikacja (symulacja istniejącego serwera) ────────────────
@@ -8889,6 +9102,10 @@ async function hostingTest() {
     chain.ltcTxs = [{ txid: 'ltcwrong', vout: [{ scriptpubkey_address: LTC, value: Number(order.units) + 1 }], status: { confirmed: false } }];
     await tick();
     assert(order.status === 'waiting', 'inna kwota nie jest zaliczana');
+    const strayLogs = (tx) => logs.filter((l) => l.includes('NIEROZPOZNANA WPŁATA') && l.includes(tx));
+    assert(strayLogs('ltcwrong').length === 1 && strayLogs('ltcwrong')[0].includes(order.id) && strayLogs('ltcwrong')[0].includes('za dużo o `0.00000001`'), `zła kwota → alert dla admina (${logs.at(-1)})`);
+    await tick();
+    assert(strayLogs('ltcwrong').length === 1, 'jeden alert na transakcję');
     chain.ltcTxs.push({ txid: 'ltcgood', vout: [{ scriptpubkey_address: 'ltc1qinny', value: 5 }, { scriptpubkey_address: LTC, value: Number(order.units) }], status: { confirmed: false } });
     await tick();
     assert(order.status === 'seen' && order.txid === 'ltcgood' && order.confirmations === 0, 'wpłata wykryta w mempoolu');
@@ -9183,6 +9400,33 @@ async function hostingTest() {
     assert(order.status === 'failed' && logs.at(-1).includes('NIE ZOSTAŁO ZREALIZOWANE') && logs.at(-1).includes('/hosting utworz'), 'brak jajka → admin dostaje powiadomienie');
     hostingConfig.eggs = savedEggs;
 
+    // 12b. Spóźniona wpłata: zamówienie wygasło, klient zapłacił później → alert, bez tworzenia serwera.
+    chain.ltcTxs = [];
+    chain.ltcTip++;
+    await purchase('c7', form({ email: 'pozny@gmail.com' }));
+    order = lastOrder('c7');
+    order.createdAt -= 60 * 60_000;
+    order.expiresAt = Date.now() - 6 * 60_000;
+    lastStrayScan.clear();
+    await tick();
+    assert(order.status === 'expired', 'zamówienie wygasło');
+    const lateTx = (txid, value) => ({ txid, vout: [{ scriptpubkey_address: LTC, value }], status: { confirmed: true, block_height: chain.ltcTip, block_time: Math.floor(Date.now() / 1000) } });
+    chain.ltcTxs = [lateTx('ltcpozna', Number(order.units)), lateTx('ltcpyl', 100)];
+    await tick();
+    assert(!strayLogs('ltcpozna').length, 'wygasłe zamówienia sprawdzane rzadziej (co 5 minut)');
+    lastStrayScan.clear();
+    const serversBeforeLate = panel.servers.length;
+    await tick();
+    assert(strayLogs('ltcpozna').length === 1 && strayLogs('ltcpozna')[0].includes('kwota się zgadza') && strayLogs('ltcpozna')[0].includes('pozny@gmail.com'), 'spóźniona wpłata → alert');
+    assert(!strayLogs('ltcpyl').length, 'pył (poniżej 0,50 zł) bez alertu');
+    assert(order.status === 'expired' && panel.servers.length === serversBeforeLate, 'spóźniona wpłata nie tworzy serwera sama');
+    order.endedAt -= 7 * 3600_000;
+    chain.ltcTxs.push(lateTx('ltcdawno', Number(order.units) + 5));
+    lastStrayScan.clear();
+    await tick();
+    assert(strayLogs('ltcdawno').every((l) => !l.includes(order.id)), 'po 6 h od wygaśnięcia koniec sprawdzania');
+    assert(insecurePanelUrl('http://194.92.50.117') && !insecurePanelUrl('https://panel.tanieboty.xyz') && !insecurePanelUrl('http://172.18.0.1'), 'ostrzeżenie o panelu bez https');
+
     // 13. /hosting test.
     const diag = await hostingDiagnostics();
     assert(diag.length === 10 && diag.every((l) => l.startsWith('✅')), `diagnostyka: wszystko OK\n${diag.join('\n')}`);
@@ -9192,9 +9436,10 @@ async function hostingTest() {
     hostingDelay = savedDelay;
     eggCache.clear();
     priceCache = { at: 0, data: {} };
+    lastStrayScan.clear();
     delete store.guilds[GID];
   }
-  console.log('✅ Test hostingu: zakup krypto (LTC, ETH, USDC, SOL), ręczny, terminy, blokada, przedłużenie, komendy OK');
+  console.log('✅ Test hostingu: zakup krypto (LTC, ETH, USDC, SOL), nierozpoznane wpłaty, ręczny, terminy, blokada, przedłużenie, komendy OK');
 }
 
 
@@ -9402,9 +9647,19 @@ async function onReady(ready) {
     giveawayTicker(ready);
     counterLoop(ready);
     hostingLoop(ready);
+    backupLoop();
+    // Uszkodzone pliki bazy znalezione przy starcie: informacja także na kanale logów (nie tylko w konsoli).
+    for (const guildId of new Set(dbProblems.map((p) => p.guildId))) {
+      const list = dbProblems.filter((p) => p.guildId === guildId);
+      hostingLog(ready, guildId, dbProblemView(list), colors.danger).catch(console.error);
+    }
   }
   if (hostingReady()) {
     const coins = Object.keys(cryptoCoins).filter(walletFor);
+    // Bez https klucz API panelu idzie otwartym tekstem. Adresy lokalne (ten sam serwer) są w porządku.
+    if (insecurePanelUrl(panelUrl())) {
+      console.warn(`⚠️ Hosting: panelUrl (${panelUrl()}) jest bez https - klucz API leci niezaszyfrowany. Wpisz w config.json adres https://… (np. https://panel.tanieboty.xyz).`);
+    }
     console.log(`🖥️ Hosting: panel ${panelUrl()} • automatyczny zakup: ${coins.length ? coins.map((k) => cryptoCoins[k].label + (k.includes('_') ? `/${cryptoCoins[k].network.split(' ')[0]}` : '')).join(', ') : 'brak portfeli'}`);
   } else {
     console.warn('⚠️ Hosting: brak konfiguracji panelu (config.json → hosting) - działa tylko zakup ręczny bez tworzenia serwerów.');

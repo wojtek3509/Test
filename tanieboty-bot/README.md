@@ -99,6 +99,8 @@ Każdy serwer Discord ma folder `data/<ID serwera>/` z osobnymi plikami:
 
 Przy pierwszym starcie nowej wersji stary `data/db.json` jest przenoszony do tych plików sam i zostaje jako `data/db.json.stary`. Plików nie edytuj, gdy bot działa (Stop → edycja → Start). Kopia zapasowa: pobierz cały folder `data`.
 
+**Kopie zapasowe:** co 6 godzin bot zapisuje całą bazę w `data/kopie/<data i godzina UTC>/` i trzyma ostatnie 28 kopii (7 dni). Gdy plik bazy jest uszkodzony, bot przy starcie sam przywraca go z najnowszej dobrej kopii, a uszkodzony zostawia obok z dopiskiem `uszkodzony`. Kopie leżą na tym samym serwerze co bot, więc co jakiś czas pobierz folder `data/` na swój komputer.
+
 ## Personalizacja
 
 Na początku `index.js`, w sekcji **KONFIGURACJA**:
@@ -132,7 +134,7 @@ Konto w panelu: jeśli klient ma już konto połączone ze swoim Discordem, każ
 1. Bot przelicza cenę na krypto po aktualnym kursie i dodaje **unikalną końcówkę kwoty** (np. `0.01250417 LTC`). Po niej rozpoznaje wpłatę na Twój jeden adres. W DM wysyła adres, kwotę, kod QR i przyciski „Skopiuj adres” i „Skopiuj kwotę”.
 2. Klient ma 30 minut na wpłatę. Bot co 30 sekund sprawdza blockchain przez darmowe publiczne API (Litecoin: litecoinspace.org, zapasowo BlockCypher; Ethereum: Blockscout; Solana RPC). Kursy PLN pobiera z Coinbase, a gdy nie odpowiada, z CoinGecko (opcjonalnie `coingeckoApiKey`, darmowy klucz „Demo”).
 3. Po **2 potwierdzeniach** (LTC, ETH) albo statusie **finalized** (Solana) bot sam zakłada konto w panelu, tworzy serwer (256 MB RAM, 1 GB dysku, 25% CPU) i wysyła klientowi w DM link, login i hasło. Log trafia na `logi-hosting`.
-4. Zła kwota nie jest zaliczana. Takie wpłaty i wygasłe zamówienia sprawdzasz ręcznie w tickecie, a serwer tworzysz komendą `/hosting utworz`.
+4. Zła albo spóźniona wpłata nie jest zaliczana, ale bot wysyła na kanał logów hostingu alert **Nierozpoznana wpłata krypto** z kwotą, linkiem do transakcji i zamówieniami, do których może należeć (sprawdza też przez 6 h po wygaśnięciu lub anulowaniu zamówienia). Po wyjaśnieniu z klientem użyj `/hosting utworz` albo `/hosting przedluz`. Wpłaty poniżej 0,50 zł są pomijane, a wpłata w innej walucie niż w zamówieniu nie jest wykrywana.
 
 **⏳ Ręczny (BLIK albo krypto):** otwiera się ticket. Przy BLIK-u numer telefonu podajesz klientowi w tickecie (bot przypomina, żeby nie płacił przed Twoją wiadomością), a przy krypto bot pokazuje adres portfela. Po sprawdzeniu wpłaty admin klika **✅ Potwierdź płatność i utwórz serwer**. Bot tworzy serwer, wysyła klientowi dane w DM i prosi o voucha, jak przy „Zrealizowane”. Inny język: tworzysz serwer sam w panelu i przypisujesz go komendą `/hosting dodaj`.
 
@@ -163,6 +165,6 @@ Konto w panelu: jeśli klient ma już konto połączone ze swoim Discordem, każ
 5. **Portfele**: adresy w `wallets.ltc`, `wallets.eth` (ETH i USDC na Ethereum) i `wallets.sol` (SOL i USDC na Solanie). Pusty adres wyłącza daną sieć w zakupie automatycznym.
 6. Zrestartuj bota i uruchom `/hosting test`. Wszystko powinno być na zielono.
 
-`panelUrl` to adres panelu. Jeśli bot działa na tym samym serwerze co panel i `/hosting test` nie łączy się z publicznym IP, wpisz `http://172.18.0.1` (adres hosta widziany z kontenera). Solana: bot sam przełącza się między `api.mainnet-beta.solana.com`, `solana-rpc.publicnode.com` i `solana.drpc.org`. Możesz podać własny serwer w `solRpc` (np. darmowy klucz z Helius). Opcjonalnie: `etherscanApiKey` (darmowy klucz Etherscan zamiast Blockscout) i `api` (własne adresy API: `ltc`, `ltcBlockcypher`, `eth`, `ethRpc`, `sol`, `coinbase`, `prices`, `qr`).
+`panelUrl` to adres panelu, zawsze z `https://` (bez tego klucz API leci niezaszyfrowany i bot ostrzega o tym w konsoli). Jeśli bot działa na tym samym serwerze co panel i `/hosting test` nie łączy się z publicznym IP, wpisz `http://172.18.0.1` (adres hosta widziany z kontenera, ruch nie wychodzi poza serwer). Solana: bot sam przełącza się między `api.mainnet-beta.solana.com`, `solana-rpc.publicnode.com` i `solana.drpc.org`. Możesz podać własny serwer w `solRpc` (np. darmowy klucz z Helius). Opcjonalnie: `etherscanApiKey` (darmowy klucz Etherscan zamiast Blockscout) i `api` (własne adresy API: `ltc`, `ltcBlockcypher`, `eth`, `ethRpc`, `sol`, `coinbase`, `prices`, `qr`).
 
 Klucze API i config.json trzymaj tylko na swoim serwerze bota. Nie dawaj klientom dostępu do tego serwera.
