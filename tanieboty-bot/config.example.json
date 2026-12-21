@@ -5,6 +5,7 @@
     "panelUrl": "https://panel.tanieboty.xyz",
     "apiKey": "",
     "clientApiKey": "",
+    "etherscanApiKey": "",
     "locationId": 1,
     "eggs": {
       "nodejs": { "nest": 0, "egg": 0 },

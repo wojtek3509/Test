@@ -2587,6 +2587,30 @@ async function createCryptoOrder(guildId, userId, form) {
   return order;
 }
 
+/** Powiadomienie admina o tym samym problemie najwyżej raz na 6 godzin. */
+const adminAlertAt = new Map();
+async function alertAdminOnce(client, guildId, key, content) {
+  const id = `${guildId}:${key}`;
+  if (Date.now() - (adminAlertAt.get(id) ?? 0) < 6 * 3600_000) return;
+  adminAlertAt.set(id, Date.now());
+  await hostingLog(client, guildId, content, colors.danger);
+}
+
+const chainDownView = (chain, err, consequence) =>
+  [`### ⚠️ ${x} Nie mogę sprawdzić wpłat ${chain.toUpperCase()}`, row('Błąd', `\`${String(err.message).replace(/`/g, '').slice(0, 250)}\``), point(consequence), '-# Sprawdź: /hosting test'].join('\n');
+
+/** Czy bot widzi teraz wpłaty na portfel? Jeśli nie - nie bierzemy zamówienia, bo wpłata klienta przeszłaby niezauważona. */
+async function ensurePaymentVisible(client, guildId, coinKey) {
+  const { chain } = cryptoCoins[coinKey];
+  try {
+    await scanChain(chain, walletFor(coinKey), new Set([coinKey]), Date.now());
+  } catch (err) {
+    console.error(`Hosting: zakup ${coinKey} zatrzymany, sieć ${chain.toUpperCase()} nie odpowiada:`, err.message);
+    await alertAdminOnce(client, guildId, `zakup:${chain}`, chainDownView(chain, err, 'Zakup automatyczny tą kryptowalutą jest wstrzymany do czasu naprawy. Klienci mogą wybrać inną albo zakup ręczny.'));
+    throw userError(`Płatność ${payLabel(coinKey)} jest chwilowo niedostępna. Wybierz inną kryptowalutę albo zakup ręczny.`);
+  }
+}
+
 async function onAutoPurchase(i, guildId, form) {
   if (!hostingReady()) return replyV2(i, fail('Automatyczny zakup jest chwilowo wyłączony. Wybierz **⏳ zakup ręczny**.'));
   if (!walletFor(form.payment)) return replyV2(i, fail(`Płatność ${payLabel(form.payment)} jest chwilowo niedostępna. Wybierz inną kryptowalutę albo zakup ręczny.`));
@@ -2595,6 +2619,7 @@ async function onAutoPurchase(i, guildId, form) {
   }
   await i.deferReply({ flags: V2_EPHEMERAL });
   try {
+    await ensurePaymentVisible(i.client, guildId, form.payment);
     if (!form.renew) {
       // Sprawdzamy wszystko przed płatnością, żeby klient nie zapłacił za coś, czego bot nie utworzy.
       await eggInfo(form.lang).catch((err) => {
@@ -2923,13 +2948,25 @@ async function scanLtcEsplora(wallet, since) {
   return out;
 }
 
+// Ethereum: Etherscan (gdy jest etherscanApiKey), a potem Blockscout. Blockscout bywa zablokowany przez Cloudflare na serwerach w centrach danych.
 async function ethApi(params) {
   const key = hostingConfig.etherscanApiKey;
-  const base = key ? `https://api.etherscan.io/v2/api?chainid=1&apikey=${encodeURIComponent(key)}&` : `${hostingApi().eth}?`;
-  const data = await getJson(base + new URLSearchParams(params));
-  if (Array.isArray(data?.result)) return data.result;
-  if (/no .*(transactions|records|transfers)/i.test(`${data?.message} ${data?.result}`)) return [];
-  throw new Error(`ETH API: ${data?.message ?? '?'} ${typeof data?.result === 'string' ? data.result : ''}`.trim());
+  const sources = [
+    ...(key ? [['Etherscan', `https://api.etherscan.io/v2/api?chainid=1&apikey=${encodeURIComponent(key)}&`]] : []),
+    ['Blockscout', `${hostingApi().eth}?`],
+  ];
+  const errors = [];
+  for (const [name, base] of sources) {
+    try {
+      const data = await getJson(base + new URLSearchParams(params), { timeout: 12_000 });
+      if (Array.isArray(data?.result)) return data.result;
+      if (/no .*(transactions|records|transfers)/i.test(`${data?.message} ${data?.result}`)) return [];
+      throw new Error(`${data?.message ?? 'zła odpowiedź'} ${typeof data?.result === 'string' ? data.result : ''}`.trim());
+    } catch (err) {
+      errors.push(`${name}: ${/just a moment|cloudflare/i.test(err.message) ? `HTTP ${err.status ?? 403}, blokada Cloudflare` : err.message.slice(0, 100)}`);
+    }
+  }
+  throw new Error(`${errors.join(' | ')}${key ? '' : ' • wpisz darmowy klucz `etherscanApiKey` w config.json → hosting'}`);
 }
 
 let ethTip = { at: 0, n: 0 };
@@ -3129,7 +3166,7 @@ function strayPaymentView(tx, candidates) {
   const lines = candidates.slice(0, 5).map((o) => {
     const diff = tx.units - BigInt(o.units);
     const amount =
-      diff === 0n ? '**kwota się zgadza**, ale wpłata przyszła po czasie' : `miało być \`${o.amount}\` (${diff > 0n ? 'za dużo' : 'za mało'} o \`${shortUnits(diff > 0n ? diff : -diff, coin.decimals)}\`)`;
+      diff === 0n ? (tx.time > o.expiresAt ? '**kwota się zgadza**, ale wpłata przyszła po czasie' : '**kwota się zgadza**, ale bot nie zauważył jej na czas') : `miało być \`${o.amount}\` (${diff > 0n ? 'za dużo' : 'za mało'} o \`${shortUnits(diff > 0n ? diff : -diff, coin.decimals)}\`)`;
     const status = { expired: ' • wygasło', cancelled: ' • anulowane' }[o.status] ?? '';
     const what = o.renew ? `przedłużenie serwera \`#${o.renew}\`` : `${langLabel(o.lang)}, ${planOf(o.plan)[0]}`;
     return point(`<@${o.userId}> • \`${o.id}\`${status} • ${what}${o.email ? ` • \`${o.email}\`` : ''}\n${amount}`);
@@ -3204,6 +3241,10 @@ async function processOrders(client, guildId) {
       txs = await scanChain(chain, wallet, new Set(all.map((o) => o.coin)), Math.min(...all.map((o) => o.createdAt)) - 10 * 60_000);
     } catch (err) {
       warnOnce(`scan:${chain}`, `⚠️ Hosting: nie mogę sprawdzić sieci ${chain.toUpperCase()} (${err.message}). Ponowię za 30 s.`);
+      // Ktoś może właśnie płacić, a bot tego nie widzi - admin musi o tym wiedzieć.
+      if (list.length) {
+        await alertAdminOnce(client, guildId, `skan:${chain}`, chainDownView(chain, err, `Klienci z zamówieniem w toku: ${list.map((o) => `<@${o.userId}>`).join(', ')}. Sprawdź wpłaty w portfelu ręcznie.`));
+      }
       continue;
     }
     for (const o of list) {
@@ -8917,7 +8958,8 @@ async function hostingTest() {
     }
     if (url === 'https://litecoinspace.org/api/blocks/tip/height') return [200, chain.ltcTip];
     if (url === `https://litecoinspace.org/api/address/${LTC}/txs`) return [200, chain.ltcTxs];
-    if (url.startsWith('https://eth.blockscout.com/api?')) {
+    if (url.startsWith('https://eth.blockscout.com/api?') && chain.blockscoutDown) return [403, '<!DOCTYPE html><html><title>Just a moment...</title><style>*{box-sizing:border-box}</style></html>'];
+    if (url.startsWith('https://eth.blockscout.com/api?') || url.startsWith('https://api.etherscan.io/v2/api?chainid=1&apikey=klucz-test&')) {
       const q = new URL(url).searchParams;
       assert(q.get('address') === ETH, 'ETH: zapytanie o właściwy adres');
       const list = { txlist: chain.ethTxs, txlistinternal: chain.ethInternal, tokentx: chain.ethTokens }[q.get('action')];
@@ -9427,6 +9469,33 @@ async function hostingTest() {
     assert(strayLogs('ltcdawno').every((l) => !l.includes(order.id)), 'po 6 h od wygaśnięcia koniec sprawdzania');
     assert(insecurePanelUrl('http://194.92.50.117') && !insecurePanelUrl('https://panel.tanieboty.xyz') && !insecurePanelUrl('http://172.18.0.1'), 'ostrzeżenie o panelu bez https');
 
+    // 12c. Blockscout zablokowany przez Cloudflare: bez klucza Etherscan zakup ETH wstrzymany, z kluczem działa.
+    chain.blockscoutDown = true;
+    adminAlertAt.clear();
+    const ordersBefore = Object.keys(g.hosting.orders).length;
+    for (let n = 0; n < 2; n++) {
+      i = await purchase('c6', form({ payment: 'eth', email: 'eth@gmail.com' }));
+      assert(J(i.replies.at(-1)).includes('chwilowo niedostępna'), `ETH nie działa → klient nie dostaje adresu (${J(i.replies.at(-1))})`);
+    }
+    assert(Object.keys(g.hosting.orders).length === ordersBefore, 'bez zamówienia, którego wpłaty bot nie zobaczy');
+    const downLogs = () => logs.filter((l) => l.includes('NIE MOGĘ SPRAWDZIĆ WPŁAT ETH'));
+    assert(downLogs().length === 1 && downLogs()[0].includes('blokada Cloudflare') && downLogs()[0].includes('etherscanApiKey'), `jeden alert dla admina (${downLogs()})`);
+    const ethDiag = (await hostingDiagnostics()).find((l) => l.includes('ETH'));
+    assert(ethDiag.startsWith('❌') && ethDiag.includes('etherscanApiKey') && !ethDiag.includes('box-sizing'), `/hosting test: czytelny błąd (${ethDiag})`);
+    hostingConfig.etherscanApiKey = 'klucz-test';
+    i = await purchase('c6', form({ payment: 'eth', email: 'eth@gmail.com' }));
+    order = lastOrder('c6');
+    assert(order?.status === 'waiting' && order.coin === 'eth', 'z kluczem Etherscan zakup ETH działa');
+    chain.ethTxs = [{ hash: '0xetherscan', to: ETH.toLowerCase(), value: order.units, isError: '0', txreceipt_status: '1', confirmations: '5', timeStamp: String(Math.floor(Date.now() / 1000)), blockNumber: '1' }];
+    delete hostingConfig.etherscanApiKey;
+    await tick();
+    assert(order.status === 'waiting' && downLogs().length === 2 && downLogs()[1].includes('<@c6>'), 'sieć padła w trakcie zamówienia → alert z klientem');
+    hostingConfig.etherscanApiKey = 'klucz-test';
+    await tick();
+    assert(order.status === 'done', 'wpłata wykryta przez Etherscan');
+    delete hostingConfig.etherscanApiKey;
+    chain.blockscoutDown = false;
+
     // 13. /hosting test.
     const diag = await hostingDiagnostics();
     assert(diag.length === 10 && diag.every((l) => l.startsWith('✅')), `diagnostyka: wszystko OK\n${diag.join('\n')}`);
@@ -9437,6 +9506,7 @@ async function hostingTest() {
     eggCache.clear();
     priceCache = { at: 0, data: {} };
     lastStrayScan.clear();
+    adminAlertAt.clear();
     delete store.guilds[GID];
   }
   console.log('✅ Test hostingu: zakup krypto (LTC, ETH, USDC, SOL), nierozpoznane wpłaty, ręczny, terminy, blokada, przedłużenie, komendy OK');
