@@ -1189,11 +1189,11 @@ function applyProwizje(g) {
 // ─── BONUSY (poziomy za wydatki) ────────────────────────────────────
 // Suma zrealizowanych zakupów klienta → poziom → dodatkowa waluta za każde 1 zł przy zakupach na Anarchia LifeSteal.
 const BONUS_TIERS = [
-  { name: '250+', min: 500, bonus: 50 },
-  { name: '500+', min: 1000, bonus: 100 },
-  { name: '1000+', min: 2000, bonus: 155 },
-  { name: '2500+', min: 3000, bonus: 300 },
-  { name: '5000+', min: 5000, bonus: 500 },
+  { name: '250+', min: 250, bonus: 30 },
+  { name: '500+', min: 500, bonus: 70 },
+  { name: '1000+', min: 1000, bonus: 125 },
+  { name: '2500+', min: 2500, bonus: 180 },
+  { name: '5000+', min: 5000, bonus: 250 },
 ];
 const BONUS_CENNIK = 'anarchia-lifesteal';
 // Rangi poziomów na serwerze Water Shop™ (można zmienić: /ustawienia bonusy).
@@ -2769,7 +2769,7 @@ function zarobkiView(g, rows, page) {
   });
 }
 
-const MIN_ROZLICZENIE = 10; // najmniej do oddania w rozliczeniu (zł), nawet gdy z procentów wychodzi mniej
+const MIN_ROZLICZENIE = 5; // najmniej do oddania w rozliczeniu (zł), nawet gdy z procentów wychodzi mniej
 const ROZL_WARN_AFTER = DAY_MS; // nieopłacone 24 h po wysłaniu → automatyczny warn
 
 /** Warn (jak /warn): zapis, karta na kanale zmian + DM, przy 3/3 rangi zabrane. */
@@ -3481,7 +3481,7 @@ command(
       if (m && isOwner(m, g)) ownerIds.add(id);
     }
     if (i.options.getSubcommand() !== 'stan' && !i.deferred) await i.deferReply({ flags: V2_EPHEMERAL });
-    // Każdy realizator płaci min. 10 zł — także ten, kto nic nie zrobił.
+    // Każdy realizator płaci min. 5 zł — także ten, kto nic nie zrobił.
     const sellers = (await zarobkiRows(i.guild)).map((r) => { const u = unsettledOf(g, r.id); return [r.id, { ...u, procentAmount: u.amount, amount: r.amount }]; });
     if (i.options.getSubcommand() === 'stan') {
       await i.deferReply({ flags: V2_EPHEMERAL }).catch(() => {});
@@ -4405,7 +4405,7 @@ function selfTest() {
   { const bg = { tickets: { a: { userId: 'k', status: 'done', pln: 600 }, b: { userId: 'k', status: 'done', pln: 500 }, c: { userId: 'k', status: 'failed', pln: 999 } } };
     const ls = startCenniki()['anarchia-lifesteal'];
     const w = withBonus(bg, 'k', ls, 0, 10, { amount: 105000 });
-    assert(clientSpent(bg, 'k') === 1100 && bonusTier(1100).name === '500+' && bonusTier(499) === null && bonusTier(5000).name === '5000+' && w.bonus === 1000 && w.waluta === 106000 && withBonus(bg, 'k', startCenniki()['anarchia-boxpvp'], 0, 10, { amount: 90000 }).bonus === 0, 'bonusy za wydatki'); }
+    assert(clientSpent(bg, 'k') === 1100 && bonusTier(1100).name === '1000+' && bonusTier(249) === null && bonusTier(250).name === '250+' && bonusTier(5000).name === '5000+' && w.bonus === 1250 && w.waluta === 106250 && withBonus(bg, 'k', startCenniki()['anarchia-boxpvp'], 0, 10, { amount: 90000 }).bonus === 0, 'bonusy za wydatki'); }
   assert(shortTryb('Anarchia Lifesteal') === 'anarchia-lf' && shortTryb('Minestar Skypvp') === 'minestar-sky' && shortTryb('Anarchia Boxpvp') === 'anarchia-box', 'krótkie nazwy kanałów');
   assert(counterName('⭐・legit·check➔2894→2895', 2896, '→') === '⭐・legit·check➔2896' && counterName('⭐・legit·check➔2894', 2895, '→') === '⭐・legit·check➔2895' && counterName('dzienne-lc•4•5', 6, '•') === 'dzienne-lc•6', 'licznik: zachowana strzałka, naprawa sklejonych');
   assert(counterName('⭐・legit·check→2891', 2892, '→') === '⭐・legit·check→2892' && counterName('📅・dzienne-lc•2', 3, '•') === '📅・dzienne-lc•3' && counterName('dzienne-lc', 1, '•') === 'dzienne-lc•1', 'liczniki w nazwach kanałów');
