@@ -163,6 +163,8 @@ Na górze `index.js`, w obiekcie `emojis`. Są już emotki Water Shop™: `water
 
 Zapisują się w `data/serwery/<ID serwera>.json`. Zapis idzie najpierw do pliku tymczasowego, więc przerwany zapis nie psuje bazy.
 
+Kopie są w `data/kopie/<ID serwera>/`: `ostatnia.json` (każdy zapis) oraz godzinowe (24 najnowsze i po jednej z 7 dni). Gdy baza jest uszkodzona, bot sam wczytuje najnowszą dobrą kopię, a zepsuty plik odkłada obok jako `.uszkodzony-…`.
+
 ## Sprzedaj itemy (skup) i Metody płatności
 
 - `/panel typ:Sprzedaj itemy` — panel skupu: min. wartość, ile płacicie, „Jak sprzedać?”, **stałe oferty** (pogrupowane po serwerze) i przyciski-linki **Stwórz ticket** / **Metody płatności**, które przenoszą na kanały z tymi panelami.
@@ -209,7 +211,7 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
   - Rolę Zawieszony utwórz sama. Odbierz jej wgląd w kategorie ticketów i kanał z panelem ticketów, jeśli nie chcesz, żeby je widziała.
 - `/rozliczenia wyslij adres:<adres LTC>` — każdy sprzedawca (bez ownerów) dostaje w DM kwotę w zł i w **LTC** (kurs z CoinGecko/CryptoCompare).
   - Do czasu zapłaty: rola Zawieszony, zabrana ranga realizatora i limit, nie może tworzyć ticketów.
-- Sprzedawca klika **Wysłane** i wpisuje **TXID**. Bot sprawdza transakcję na blockchainie (litecoinspace.org, zapasowo BlockCypher): czy poszła na podany adres, czy kwota się zgadza (2% luzu) i czy TXID nie był już użyty.
+- Sprzedawca klika **Wysłane** i wpisuje **TXID**. Bot sprawdza transakcję na blockchainie (litecoinspace.org, zapasowo BlockCypher): czy poszła na podany adres, czy jest nowsza niż rozliczenie, czy kwota zgadza się co do końcówki (każdy ma inną) i czy TXID nie był już użyty. Kwota zbliżona (min. 98%), ale niedokładna, czeka na **Akceptuj** ownera.
   - Po potwierdzeniu: ✅ na liście, rola Zawieszony zdjęta, ranga i limit wracają.
   - Niepotwierdzone transakcje bot sprawdza co 2 minuty.
   - Owner może też ręcznie kliknąć **Akceptuj** w logach.

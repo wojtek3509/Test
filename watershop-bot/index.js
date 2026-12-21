@@ -2,7 +2,7 @@
 // Zaproszenie liczy się tylko wtedy, gdy konto osoby, która weszła, ma więcej niż miesiąc (30 dni).
 // Uruchomienie: npm install && node index.js      (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -120,6 +120,7 @@ const DEFAULT_INVITES_CHANNEL = '1442885873149415544'; // kanał info o zaprosze
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const guildsDir = join(__dirname, 'data', 'serwery');
+const kopieDir = join(__dirname, 'data', 'kopie'); // kopie baz: ostatnia.json (każdy zapis) + jedna na godzinę
 const store = new Map();
 
 const emptyInvites = () => ({ regular: 0, left: 0, fake: 0, bonus: 0 });
@@ -186,61 +187,122 @@ function startCenniki() {
   }));
 }
 
+/** Baza z zapisanego pliku. Rzuca błąd, gdy plik jest uszkodzony. */
+function parseGuild(text) {
+  const saved = JSON.parse(text);
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('to nie jest baza serwera');
+  const g = defaultGuild();
+  Object.assign(g.settings, saved.settings ?? {});
+  g.settings.czyLegit ??= { channelId: null, messageId: null };
+  g.settings.dailyLcChannelId ??= DEFAULT_DAILY_LC_CHANNEL;
+  g.settings.invitesChannelId ??= DEFAULT_INVITES_CHANNEL;
+  g.invites = saved.invites ?? {};
+  g.invitesResetAt = saved.invitesResetAt ?? 0;
+  g.joins = saved.joins ?? {};
+  g.konkursy = saved.konkursy ?? {};
+  g.cenniki = saved.cenniki && Object.keys(saved.cenniki).length ? saved.cenniki : startCenniki();
+  g.tickets = saved.tickets ?? {};
+  g.limits = saved.limits ?? {};
+  g.przejecia = saved.przejecia ?? {};
+  g.urlopy = saved.urlopy ?? {};
+  g.urlopyHist = saved.urlopyHist ?? {};
+  g.dailyLc = saved.dailyLc ?? {};
+  g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
+  g.panels = saved.panels ?? {};
+  g.skup = { ...g.skup, ...(saved.skup ?? {}) };
+  if (!g.skup.oferty?.length) g.skup.oferty = START_SKUP.map((o) => ({ ...o }));
+  for (const o of g.skup.oferty) if (o.serwer === 'Anarchia Boxpvp' && o.co === '10 000$' && o.cena === '1 zł') o.co = '25 000$'; // nowa stawka Box
+  g.kolo = { used: {}, ...(saved.kolo ?? {}) };
+  g.warns = saved.warns ?? {};
+  g.prowizje = saved.prowizje ?? {};
+  g.procenty = saved.procenty && !Array.isArray(saved.procenty) ? saved.procenty : {};
+  g.rozliczenia = saved.rozliczenia ?? {};
+  g.rozliczeniaBatches = saved.rozliczeniaBatches ?? {};
+  applyProwizje(g);
+  g.upomnienia = saved.upomnienia ?? {};
+  g.drop = { last: {}, statusSince: {}, ...(saved.drop ?? {}) };
+  g.drop.statusSince ??= {};
+  return g;
+}
+
+/** Kopie bazy od najnowszej: ostatnia.json, potem godzinowe. */
+function kopieOf(id) {
+  let files = [];
+  try { files = readdirSync(join(kopieDir, id)); } catch { /* brak kopii */ }
+  const hourly = files.filter((f) => /^\d{4}-\d\d-\d\dT\d\d\.json$/.test(f)).sort().reverse();
+  return [...(files.includes('ostatnia.json') ? ['ostatnia.json'] : []), ...hourly];
+}
+
 function guild(id) {
   if (store.has(id)) return store.get(id);
-  const g = defaultGuild();
   const file = join(guildsDir, `${id}.json`);
+  let g = null;
   if (existsSync(file)) {
-    try {
-      const saved = JSON.parse(readFileSync(file, 'utf8'));
-      Object.assign(g.settings, saved.settings ?? {});
-      g.settings.czyLegit ??= { channelId: null, messageId: null };
-      g.settings.dailyLcChannelId ??= DEFAULT_DAILY_LC_CHANNEL;
-      g.settings.invitesChannelId ??= DEFAULT_INVITES_CHANNEL;
-      g.invites = saved.invites ?? {};
-      g.invitesResetAt = saved.invitesResetAt ?? 0;
-      g.joins = saved.joins ?? {};
-      g.konkursy = saved.konkursy ?? {};
-      g.cenniki = saved.cenniki && Object.keys(saved.cenniki).length ? saved.cenniki : startCenniki();
-      g.tickets = saved.tickets ?? {};
-      g.limits = saved.limits ?? {};
-      g.przejecia = saved.przejecia ?? {};
-      g.urlopy = saved.urlopy ?? {};
-      g.urlopyHist = saved.urlopyHist ?? {};
-      g.dailyLc = saved.dailyLc ?? {};
-      g.counters = { ticket: 0, lc: 0, ...(saved.counters ?? {}) };
-      g.panels = saved.panels ?? {};
-      g.skup = { ...g.skup, ...(saved.skup ?? {}) };
-      if (!g.skup.oferty?.length) g.skup.oferty = START_SKUP.map((o) => ({ ...o }));
-      for (const o of g.skup.oferty) if (o.serwer === 'Anarchia Boxpvp' && o.co === '10 000$' && o.cena === '1 zł') o.co = '25 000$'; // nowa stawka Box
-      g.kolo = { used: {}, ...(saved.kolo ?? {}) };
-      g.warns = saved.warns ?? {};
-      g.prowizje = saved.prowizje ?? {};
-      g.procenty = saved.procenty && !Array.isArray(saved.procenty) ? saved.procenty : {};
-      g.rozliczenia = saved.rozliczenia ?? {};
-      g.rozliczeniaBatches = saved.rozliczeniaBatches ?? {};
-      applyProwizje(g);
-      g.upomnienia = saved.upomnienia ?? {};
-      g.drop = { last: {}, statusSince: {}, ...(saved.drop ?? {}) };
-      g.drop.statusSince ??= {};
-    } catch (e) {
-      console.error(`⚠️ Baza: uszkodzony plik ${file} (${e.message}) — zostawiam go, zaczynam od pustej bazy w pamięci.`);
-      g.readOnly = true;
-    }
+    const text = readFileSync(file, 'utf8'); // błąd odczytu dysku → wyjątek, nic nie nadpisujemy
+    try { g = parseGuild(text); } catch (e) { g = recoverGuild(id, file, e); }
   }
+  g ??= defaultGuild();
   store.set(id, g);
   return g;
 }
 
+/** Uszkodzona baza: plik odkładany na bok, wczytywana najnowsza dobra kopia. Zapisywanie działa dalej. */
+function recoverGuild(id, file, err) {
+  console.error(`⚠️ Baza: uszkodzony plik ${file} (${err.message}).`);
+  let g = null;
+  for (const f of kopieOf(id)) {
+    try {
+      g = parseGuild(readFileSync(join(kopieDir, id, f), 'utf8'));
+      console.error(`✅ Baza: przywrócona z kopii ${f}.`);
+      break;
+    } catch (e) { console.error(`⚠️ Baza: kopia ${f} też jest uszkodzona (${e.message}).`); }
+  }
+  if (!g) console.error('❌ Baza: brak dobrej kopii — zaczynam od pustej. Nowe dane będą zapisywane.');
+  if (!process.argv.includes('--check')) {
+    const aside = `${file}.uszkodzony-${Date.now()}`;
+    renameSync(file, aside);
+    console.error(`   Uszkodzony plik zostaje w ${aside}.`);
+    g ??= defaultGuild();
+    writeGuild(id, g);
+  }
+  return g;
+}
+
+/** Zapis przez plik tymczasowy, z wypchnięciem na dysk — przerwany zapis nie psuje pliku. */
+function writeAtomic(file, text) {
+  const tmp = `${file}.tmp`;
+  const fd = openSync(tmp, 'w');
+  try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(tmp, file);
+}
+
+const KOPIE_HOURS = 24; // tyle najnowszych kopii godzinowych zostaje…
+const KOPIE_DAYS = 7;   // …oraz ostatnia kopia z każdego z tylu dni
+function writeGuild(id, g) {
+  mkdirSync(guildsDir, { recursive: true });
+  const text = JSON.stringify(g, null, 2);
+  writeAtomic(join(guildsDir, `${id}.json`), text);
+  try {
+    const dir = join(kopieDir, id);
+    mkdirSync(dir, { recursive: true });
+    writeAtomic(join(dir, 'ostatnia.json'), text);
+    const hour = join(dir, `${new Date().toISOString().slice(0, 13)}.json`);
+    if (existsSync(hour)) return;
+    writeAtomic(hour, text);
+    const days = new Set();
+    kopieOf(id).filter((f) => f !== 'ostatnia.json').forEach((f, n) => {
+      const day = f.slice(0, 10);
+      const keep = n < KOPIE_HOURS || (!days.has(day) && days.size < KOPIE_DAYS);
+      days.add(day);
+      if (!keep) unlinkSync(join(dir, f));
+    });
+  } catch (e) { console.error('⚠️ Baza: kopia zapasowa nie zapisana:', e.message); }
+}
+
 function saveGuild(id) {
   const g = store.get(id);
-  if (!g || g.readOnly || process.argv.includes('--check')) return;
-  mkdirSync(guildsDir, { recursive: true });
-  const file = join(guildsDir, `${id}.json`);
-  const tmp = `${file}.tmp`;
-  const { readOnly, ...data } = g;
-  writeFileSync(tmp, JSON.stringify(data, null, 2));
-  renameSync(tmp, file);
+  if (!g || process.argv.includes('--check')) return;
+  writeGuild(id, g);
 }
 
 function updateGuild(id, fn) { const g = guild(id); fn(g); saveGuild(id); return g; }
@@ -2652,7 +2714,7 @@ async function ltcPricePln() {
   }
   return null;
 }
-/** Ile LTC poszło na adres w tej transakcji i czy jest potwierdzona. null = API niedostępne. */
+/** Ile (w litoshi) poszło na adres w tej transakcji, czy i kiedy potwierdzona. null = API niedostępne. */
 async function checkLtcTx(txid, address) {
   try {
     const res = await fetch(`https://litecoinspace.org/api/tx/${txid}`, { signal: AbortSignal.timeout(8000) });
@@ -2660,7 +2722,7 @@ async function checkLtcTx(txid, address) {
     if (res.ok) {
       const j = await res.json();
       const sat = (j.vout ?? []).filter((o) => o.scriptpubkey_address === address).reduce((a, o) => a + (o.value ?? 0), 0);
-      return { found: true, ltc: sat / 1e8, confirmed: Boolean(j.status?.confirmed) };
+      return { found: true, sat, ltc: sat / 1e8, confirmed: Boolean(j.status?.confirmed), time: j.status?.block_time ? j.status.block_time * 1000 : null };
     }
   } catch { /* zapasowe API */ }
   try {
@@ -2669,7 +2731,7 @@ async function checkLtcTx(txid, address) {
     if (res.ok) {
       const j = await res.json();
       const sat = (j.outputs ?? []).filter((o) => (o.addresses ?? []).includes(address)).reduce((a, o) => a + (o.value ?? 0), 0);
-      return { found: true, ltc: sat / 1e8, confirmed: (j.confirmations ?? 0) > 0 };
+      return { found: true, sat, ltc: sat / 1e8, confirmed: (j.confirmations ?? 0) > 0, time: Date.parse(j.confirmed ?? '') || null };
     }
   } catch { /* brak */ }
   return null;
@@ -2680,6 +2742,37 @@ async function ltcCovers(r, got) {
   const price = await ltcPricePln();
   return price ? got * price >= r.amount * 0.98 : false;
 }
+
+/** Kwota LTC z unikalną końcówką — żadne inne rozliczenie jej nie ma, więc wiadomo, czyja to wpłata. */
+function uniqueLtc(g, base) {
+  const used = new Set(Object.values(g.rozliczenia ?? {}).filter((r) => r.ltc).map((r) => Math.round(r.ltc * 1e6)));
+  const micro = Math.ceil(base * 1e6);
+  for (const range of [99, 999, 9999]) {
+    const free = Array.from({ length: range }, (_, n) => micro + n + 1).filter((n) => !used.has(n));
+    if (free.length) return free[Math.floor(Math.random() * free.length)] / 1e6;
+  }
+  return micro / 1e6;
+}
+const LTC_TIME_SLACK = 10 * 60_000; // zegary górników bywają lekko cofnięte
+const litoshi = (r) => Math.round(r.ltc * 1e8);
+/**
+ * Ocena wpłaty. do: 'pay' (zaliczyć), 'wait' (czeka na potwierdzenie), 'manual' (decyduje owner), 'reject'.
+ * Automatycznie przechodzi tylko dokładna, unikalna kwota wysłana po wystawieniu rozliczenia.
+ */
+function judgeLtc(g, r, txid, res, covers) {
+  const others = Object.values(g.rozliczenia ?? {}).filter((x) => x.id !== r.id);
+  if (others.some((x) => x.status === 'paid' && x.txid === txid)) return { do: 'reject', why: 'Ten **TXID** był już użyty w innym rozliczeniu.' };
+  if (!res) return { do: 'wait' };
+  if (!res.found) return { do: 'reject', why: 'Nie widzę tej transakcji na blockchainie Litecoin — sprawdź TXID.' };
+  if (!(res.sat > 0)) return { do: 'reject', why: `Ta transakcja nie wysyła nic na adres ${code(r.address)}.` };
+  if (res.confirmed && res.time && res.time < r.at - LTC_TIME_SLACK) return { do: 'reject', why: `Ta wpłata jest z ${ts(res.time, 'f')}, czyli **sprzed** tego rozliczenia (${ts(r.at, 'f')}).` };
+  if (r.ltcUnique && res.sat === litoshi(r)) return { do: !res.confirmed ? 'wait' : res.time ? 'pay' : 'manual' };
+  if (others.some((x) => x.ltcUnique && x.address === r.address && res.sat === litoshi(x))) return { do: 'reject', why: 'Kwota tej wpłaty należy do **innego rozliczenia**.' };
+  if (!covers) return { do: 'reject', why: `Na adres poszło ${code(`${ltcFixed(res.ltc)} LTC`)}, a rozliczenie to ${code(r.ltc ? `${ltcFixed(r.ltc)} LTC` : fmtPln(r.amount))}. Napisz do ownera.` };
+  return { do: 'manual' };
+}
+const chainNoteOf = (r, res, verdict) => (!res ? 'API niedostępne — sprawdzę ponownie'
+  : `${res.sat / 1e8} LTC • ${res.confirmed ? 'potwierdzona' : 'czeka na potwierdzenie'}${verdict.do === 'manual' ? ` • ${E.WARNING} **kwota inna niż dokładna z rozliczenia — sprawdź, czyja to wpłata**` : ''}`);
 
 /** Zawieszenie do zapłaty rozliczenia: ranga realizatora i limit zabrane, rola Zawieszony. Stan zapamiętany. */
 async function suspendForSettlement(dg, userId, rid) {
@@ -2703,18 +2796,43 @@ async function unsuspendAfterSettlement(dg, r) {
   if (prev.hadSellerRole && g.settings.sellerRoleId) await member.roles.add(g.settings.sellerRoleId, 'Rozliczenie zapłacone').catch((e) => console.error('Odwieszenie — rola:', e.message));
   if (prev.limit != null) await member.setNickname(`${limitTag(prev.limit)} ${stripLimit(member.nickname ?? member.user.globalName ?? member.user.username)}`.slice(0, 32), 'Rozliczenie zapłacone').catch(() => {});
 }
+async function refreshPaymentLog(client, guildId, r) {
+  if (!r.logChannelId || !r.logMessageId) return;
+  const ch = await client.channels.fetch(r.logChannelId).catch(() => null);
+  const msg = ch ? await ch.messages.fetch(r.logMessageId).catch(() => null) : null;
+  await msg?.edit({ ...v2(paymentLogView(r, guild(guildId)), { allowedMentions: { parse: [] } }), attachments: [] }).catch(() => {});
+}
+/** Ponowne sprawdzenie zgłoszonej wpłaty (timer): zaliczenie, przekazanie ownerowi albo odrzucenie. */
+async function recheckPayment(client, guildId, id) {
+  const { txid, address } = guild(guildId).rozliczenia[id];
+  const res = await checkLtcTx(txid, address);
+  const covers = res?.found ? await ltcCovers(guild(guildId).rozliczenia[id], res.ltc) : false;
+  const g = guild(guildId);
+  const r = g.rozliczenia[id];
+  if (r.status !== 'sent' || r.txid !== txid) return; // w międzyczasie zaakceptowane albo poprawiony TXID
+  const verdict = judgeLtc(g, r, txid, res, covers);
+  if (verdict.do === 'pay') return void await markPaid(client, guildId, id, 'blockchain');
+  if (verdict.do === 'wait') return;
+  if (verdict.do === 'reject' && res && !res.found && Date.now() - r.sentAt < 60 * 60_000) return; // świeża — może się jeszcze pojawić
+  if (verdict.do === 'manual') {
+    updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { manual: true, chainNote: chainNoteOf(r, res, verdict) }));
+  } else {
+    updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'pending', txid: null, chainNote: `${E.NO} odrzucona — ${verdict.why}` }));
+    const u = await client.users.fetch(r.sellerId).catch(() => null);
+    await u?.send(v2(fail(`Wpłata za rozliczenie **${fmtPln(r.amount)}** odrzucona. ${verdict.why}`))).catch(() => {});
+  }
+  await refreshRozliczenia(client, guildId, guild(guildId).rozliczenia[id]);
+  await refreshPaymentLog(client, guildId, guild(guildId).rozliczenia[id]);
+}
 /** Oznacza jako zapłacone (blockchain albo owner), odwiesza i odświeża DM, listę i log. */
 async function markPaid(client, guildId, id, by) {
+  if (guild(guildId).rozliczenia[id]?.status === 'paid') return guild(guildId).rozliczenia[id];
   const gg = updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'paid', acceptedBy: by, acceptedAt: Date.now() }));
   const r = gg.rozliczenia[id];
   const dg = client.guilds.cache.get(guildId);
   if (dg) await unsuspendAfterSettlement(dg, r);
   await refreshRozliczenia(client, guildId, r);
-  if (r.logChannelId && r.logMessageId) {
-    const ch = await client.channels.fetch(r.logChannelId).catch(() => null);
-    const msg = ch ? await ch.messages.fetch(r.logMessageId).catch(() => null) : null;
-    await msg?.edit({ ...v2(paymentLogView(r, gg), { allowedMentions: { parse: [] } }), attachments: [] }).catch(() => {});
-  }
+  await refreshPaymentLog(client, guildId, r);
   const u = await client.users.fetch(r.sellerId).catch(() => null);
   await u?.send(v2(ok(`Twoja wpłata **${fmtPln(r.amount)}** została **potwierdzona** — zawieszenie zdjęte, ranga i limit wróciły. Dzięki!`))).catch(() => {});
   return r;
@@ -2730,9 +2848,8 @@ function startRozliczeniaTimer(client) {
           await giveWarn(dg, r.sellerId, 'auto', `Nie zapłacone rozliczenie ${fmtPln(r.amount)} w 24 h`).catch((e) => console.error('Auto-warn:', e.message));
           continue;
         }
-        if (r.status !== 'sent' || !r.txid) continue;
-        const res = await checkLtcTx(r.txid, r.address);
-        if (res?.found && res.confirmed && await ltcCovers(r, res.ltc)) await markPaid(client, dg.id, r.id, 'blockchain').catch((e) => console.error('Rozliczenia (blockchain):', e.message));
+        if (r.status !== 'sent' || !r.txid || r.manual) continue;
+        await recheckPayment(client, dg.id, r.id).catch((e) => console.error('Rozliczenia (blockchain):', e.message));
       }
     }
   }, 120_000).unref?.();
@@ -2789,6 +2906,7 @@ const RZ_STATUS = {
   sent: () => `${E.TIMER} **wysłane** — czeka na potwierdzenie w blockchainie`,
   paid: () => `${E.YES} **zapłacone**`,
 };
+const rzStatus = (r) => (r.status === 'sent' && r.manual ? `${E.TIMER} **wysłane** — czeka na ownera` : RZ_STATUS[r.status ?? 'pending']());
 function settlementView(r, g, { forLog = false } = {}) {
   const status = r.status ?? 'pending';
   return panel({
@@ -2798,9 +2916,9 @@ function settlementView(r, g, { forLog = false } = {}) {
       `> ${emojis.arrow} **Zrealizowane zakupy:** ${code(r.count)} na łączną kwotę ${code(fmtPln(r.obrot))}`,
       `> ${emojis.arrow} **Do oddania (procenty od serwerów):** **${code(fmtPln(r.amount))}**${r.procentAmount != null && r.procentAmount < r.amount ? ` • minimum ${fmtPln(MIN_ROZLICZENIE)} (z procentów: ${fmtPln(r.procentAmount)})` : ''}`,
       !forLog && status === 'pending' ? `> ${E.WARNING} **Termin:** ${ts(r.at + ROZL_WARN_AFTER, 'f')} (${ts(r.at + ROZL_WARN_AFTER, 'R')}) — po terminie **automatyczny warn**.` : null,
-      r.ltc ? `> ${E.LTC} **Kwota LTC:** **${code(`${ltcFixed(r.ltc)} LTC`)}** • kurs ${code(`1 LTC = ${fmtPln(r.ltcPrice)}`)}` : `> ${E.LTC} **Kwota LTC:** ${code('kurs niedostępny')} — wyślij równowartość **${code(fmtPln(r.amount))}**`,
+      r.ltc ? `> ${E.LTC} **Kwota LTC:** **${code(`${ltcFixed(r.ltc)} LTC`)}** • kurs ${code(`1 LTC = ${fmtPln(r.ltcPrice)}`)}${r.ltcUnique && !forLog ? `\n> ${E.WARNING} Wyślij **dokładnie tyle** — końcówka jest tylko Twoja, po niej bot pozna wpłatę. Prowizję sieci dolicz osobno.` : ''}` : `> ${E.LTC} **Kwota LTC:** ${code('kurs niedostępny')} — wyślij równowartość **${code(fmtPln(r.amount))}**`,
       `> ${E.LTC} **Adres LTC:** ${code(r.address)}`,
-      `> ${emojis.arrow} **Status:** ${RZ_STATUS[status]()}${r.txid ? ` • TXID ${code(`${r.txid.slice(0, 10)}…`)}` : ''}`,
+      `> ${emojis.arrow} **Status:** ${rzStatus(r)}${r.txid ? ` • TXID ${code(`${r.txid.slice(0, 10)}…`)}` : ''}`,
       `> -# ${forLog ? `Wysłano ${ts(r.at, 'f')}.` : status === 'paid' ? 'Rozliczenie **zapłacone** — zawieszenie zdjęte, dziękujemy!' : 'Do czasu zapłaty masz **zawieszenie** (bez rangi i limitu). Po wysłaniu LTC kliknij **Wysłane** i wpisz **TXID** — bot sam sprawdzi wpłatę na blockchainie.'}`,
     ]],
     rows: forLog || status === 'paid' ? [] : [[
@@ -2825,7 +2943,7 @@ function rozliczeniaListView(g, batch) {
         `> **${emojis.arrow} ×** Do zapłaty łącznie ${code(fmtPln(total))} · zostało ${code(fmtPln(left))}`,
         `> -# Adres LTC: ${code(batch.address ?? '-')} · kwotę w LTC każdy ma w DM. Kto zapłaci (potwierdzenie na blockchainie) — dostaje ✅ i wraca mu ranga z limitem.`,
       ],
-      rows.slice(0, 30).map((r, n) => `\`${String(n + 1).padStart(2, '0')}\` · <@${r.sellerId}> · **${fmtPln(r.amount)}** · ${RZ_STATUS[r.status ?? 'pending']()}${r.dm === false && (r.status ?? 'pending') === 'pending' ? ' · DM zablokowane — zgłoś przyciskiem' : ''}`).join('\n') || '> Brak rozliczeń.',
+      rows.slice(0, 30).map((r, n) => `\`${String(n + 1).padStart(2, '0')}\` · <@${r.sellerId}> · **${fmtPln(r.amount)}** · ${rzStatus(r)}${r.dm === false && (r.status ?? 'pending') === 'pending' ? ' · DM zablokowane — zgłoś przyciskiem' : ''}`).join('\n') || '> Brak rozliczeń.',
     ],
     rows: [[new ButtonBuilder().setCustomId(`rozl:report:${batch.guildId}:${batch.id}`).setLabel(all ? 'Wszyscy zapłacili' : 'Wysłałem — wpisz TXID')
       .setEmoji(em(E.MONEY)).setStyle(all ? ButtonStyle.Secondary : ButtonStyle.Success).setDisabled(all)]],
@@ -2843,7 +2961,9 @@ function paymentLogView(r, g) {
       `> ${emojis.arrow} **TXID:** ${r.txid ? `[${r.txid.slice(0, 16)}…](https://litecoinspace.org/tx/${r.txid})` : code('-')}`,
       r.chainNote ? `> ${emojis.arrow} **Blockchain:** ${r.chainNote}` : null,
       `> ${emojis.arrow} **Zgłoszono:** ${ts(r.sentAt, 'f')}`,
-      paid ? `> ${emojis.arrow} **Potwierdził:** ${r.acceptedBy === 'blockchain' ? code('blockchain (automatycznie)') : `<@${r.acceptedBy}>`} • ${ts(r.acceptedAt, 'f')}` : `> -# Bot sprawdza transakcję co 2 min i sam ją zaakceptuje po potwierdzeniu. Coś nie tak? **Owner** może kliknąć **Akceptuj.**`,
+      paid ? `> ${emojis.arrow} **Potwierdził:** ${r.acceptedBy === 'blockchain' ? code('blockchain (automatycznie)') : `<@${r.acceptedBy}>`} • ${ts(r.acceptedAt, 'f')}` : r.status === 'pending' ? '> -# Wpłata odrzucona — sprzedawca musi podać poprawny TXID.'
+        : r.manual ? '> -# Bot **nie** zaliczy jej sam. Sprawdź transakcję i kliknij **Akceptuj**, jeśli się zgadza.'
+          : '> -# Bot sprawdza transakcję co 2 min i sam ją zaakceptuje po potwierdzeniu. Coś nie tak? **Owner** może kliknąć **Akceptuj.**',
     ]],
     rows: paid ? [] : [[new ButtonBuilder().setCustomId(`rozl:accept:${r.guildId}:${r.id}`).setLabel('Akceptuj').setEmoji(em(E.YES)).setStyle(ButtonStyle.Success)]],
   });
@@ -2892,28 +3012,32 @@ async function handleRozl(i) {
     if (r.status === 'paid') return replyV2(i, ok('Twoje rozliczenie jest już **zaakceptowane.**'));
     const txid = /[0-9a-f]{64}/i.exec(i.fields.getTextInputValue('txt') ?? '')?.[0]?.toLowerCase();
     if (!txid) return replyV2(i, fail('To nie wygląda na **TXID** — 64 znaki (0-9, a-f) z portfela albo link z eksploratora.'));
-    if (Object.values(g.rozliczenia).some((x) => x.id !== id && x.txid === txid)) return replyV2(i, fail('Ten **TXID** był już użyty w innym rozliczeniu.'));
     await i.deferReply({ flags: V2_EPHEMERAL });
     const res = await checkLtcTx(txid, r.address);
-    if (res && !res.found) return i.editReply(v2(fail('Nie widzę tej transakcji na blockchainie Litecoin — sprawdź TXID.')));
-    if (res?.found && !(res.ltc > 0)) return i.editReply(v2(fail(`Ta transakcja nie wysyła nic na adres ${code(r.address)}.`)));
-    if (res?.found && !(await ltcCovers(r, res.ltc))) return i.editReply(v2(fail(`Na adres poszło ${code(`${ltcFixed(res.ltc)} LTC`)}, a rozliczenie to ${code(r.ltc ? `${ltcFixed(r.ltc)} LTC` : fmtPln(r.amount))}. Dopłać różnicę albo napisz do ownera.`)));
-    const chainNote = !res ? 'API niedostępne — sprawdzę ponownie' : res.confirmed ? `${ltcFixed(res.ltc)} LTC • potwierdzona` : `${ltcFixed(res.ltc)} LTC • czeka na potwierdzenie`;
-    const gg = updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'sent', txid, sentAt: Date.now(), chainNote }));
+    const covers = res?.found ? await ltcCovers(r, res.ltc) : false;
+    if (guild(guildId).rozliczenia[id].status === 'paid') return i.editReply(v2(ok('Twoje rozliczenie jest już **zaakceptowane.**')));
+    const verdict = judgeLtc(guild(guildId), r, txid, res, covers);
+    if (verdict.do === 'reject') return i.editReply(v2(fail(verdict.why)));
+    const gg = updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'sent', txid, sentAt: Date.now(), manual: verdict.do === 'manual', chainNote: chainNoteOf(r, res, verdict) }));
+    // Dokładna, potwierdzona kwota zaliczana od razu — zanim ktoś inny poda ten sam TXID.
+    if (verdict.do === 'pay') await markPaid(i.client, guildId, id, 'blockchain');
     const dg = i.client.guilds.cache.get(guildId);
-    const logCh = dg && gg.settings.rozliczeniaLogChannelId ? await dg.channels.fetch(gg.settings.rozliczeniaLogChannelId).catch(() => null) : null;
+    // Bez kanału logów karta z „Akceptuj” idzie na kanał listy (klika tylko owner).
+    const logId = gg.settings.rozliczeniaLogChannelId ?? gg.settings.rozliczeniaChannelId;
+    const logCh = dg && logId ? await dg.channels.fetch(logId).catch(() => null) : null;
     const logMsg = await logCh?.send(v2(paymentLogView(gg.rozliczenia[id], gg), { allowedMentions: { parse: [] } })).catch((e) => { console.error('Log rozliczeń:', e.message); return null; });
     if (logMsg) updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { logChannelId: logMsg.channelId, logMessageId: logMsg.id }));
-    if (res?.found && res.confirmed) {
-      await markPaid(i.client, guildId, id, 'blockchain');
+    if (verdict.do === 'pay') {
       return i.editReply(v2(ok('Wpłata **potwierdzona na blockchainie** — zawieszenie zdjęte, ranga i limit wróciły.')));
     }
     await refreshRozliczenia(i.client, guildId, guild(guildId).rozliczenia[id]);
+    if (verdict.do === 'manual') return i.editReply(v2(ok('Zgłoszone, ale kwota nie jest **dokładnie** taka jak w rozliczeniu, więc wpłatę musi sprawdzić i zaakceptować **owner**.')));
     return i.editReply(v2(ok(`Zgłoszone! ${res ? 'Transakcja jest w sieci — czeka na **potwierdzenie**.' : 'Nie mogę teraz połączyć się z blockchainem.'} Bot sprawdza co 2 min i sam zdejmie zawieszenie.`)));
   }
   if (action === 'accept') {
     if (!i.inGuild() || !isOwner(i.member, g)) return replyV2(i, fail('Wpłaty akceptują tylko **ownerzy.**'));
     if (r.status === 'paid') return replyV2(i, fail(`Już zaakceptowane przez <@${r.acceptedBy}>.`));
+    if (r.txid && Object.values(g.rozliczenia).some((x) => x.id !== id && x.status === 'paid' && x.txid === r.txid)) return replyV2(i, fail('Ten **TXID** zaliczono już w innym rozliczeniu.'));
     await i.deferUpdate();
     await markPaid(i.client, guildId, id, i.user.id);
   }
@@ -3496,7 +3620,7 @@ command(
     const batchId = Date.now().toString(36);
     const ids = []; let dmOk = 0;
     for (const [sellerId, u] of sellers) {
-      const r = { id: `${batchId}${sellerId.slice(-4)}`, guildId: i.guildId, batchId, sellerId, amount: u.amount, procentAmount: u.procentAmount, obrot: u.obrot, count: u.count, tickets: u.ids, dane, address, ltc: ltcPrice ? Math.round((u.amount / ltcPrice) * 1e6) / 1e6 : null, ltcPrice, by: i.user.id, at: Date.now(), status: 'pending' };
+      const r = { id: `${batchId}${sellerId.slice(-4)}`, guildId: i.guildId, batchId, sellerId, amount: u.amount, procentAmount: u.procentAmount, obrot: u.obrot, count: u.count, tickets: u.ids, dane, address, ltc: ltcPrice ? uniqueLtc(guild(i.guildId), u.amount / ltcPrice) : null, ltcUnique: Boolean(ltcPrice), ltcPrice, by: i.user.id, at: Date.now(), status: 'pending' };
       const user = await i.client.users.fetch(sellerId).catch(() => null);
       const dm = user ? await user.send(v2(settlementView(r, g))).catch(() => null) : null;
       if (dm) dmOk++;
@@ -4489,6 +4613,23 @@ function selfTest() {
   assert(isOwner(owner('O'), g) && isOwner(owner('x', ['R']), g) && !isOwner(owner('x', ['admin']), g), 'cenniki zmieniają tylko ownerzy');
   const regAll = REGULAMIN.map((x) => JSON.stringify(regulaminSectionView(g, x).toJSON())).join('');
   assert(!/MCBAZAR/.test(regAll) && regAll.includes('marce Water Shop™') && regAll.includes('300 PLN') && regAll.includes('[F&F]'), 'regulamin: treść, marka Water Shop™');
+  {
+    const at = now - 3_600_000; const A = 'ltc1qxyz';
+    const r1 = { id: '1', address: A, at, amount: 5, ltc: 0.014007, ltcUnique: true, status: 'pending' };
+    const r2 = { ...r1, id: '2', ltc: 0.014055 };
+    const rg = { rozliczenia: { 1: r1, 2: r2 } };
+    const tx = (sat, o = {}) => ({ found: true, sat, ltc: sat / 1e8, confirmed: true, time: now, ...o });
+    const v = (r, res, covers = true) => judgeLtc(rg, r, 't', res, covers).do;
+    assert(v(r1, tx(1400700)) === 'pay' && v(r1, tx(1400700, { confirmed: false, time: null })) === 'wait' && v(r1, null) === 'wait', 'LTC: dokładna kwota');
+    assert(v(r1, tx(1400700, { time: at - 86_400_000 })) === 'reject', 'LTC: stara wpłata odrzucona');
+    assert(v(r1, tx(1405500)) === 'reject' && v(r2, tx(1405500)) === 'pay', 'LTC: cudza wpłata odrzucona');
+    assert(v(r1, tx(1400000)) === 'manual' && v(r1, tx(100), false) === 'reject' && v({ ...r1, ltcUnique: false }, tx(1400700)) === 'manual', 'LTC: niedokładna kwota → owner');
+    r2.status = 'paid'; r2.txid = 't';
+    assert(v(r1, tx(1400700)) === 'reject', 'LTC: użyty TXID');
+    const ug = { rozliczenia: {} };
+    for (let n = 0; n < 150; n++) ug.rozliczenia[n] = { ltc: uniqueLtc(ug, 0.014) };
+    assert(new Set(Object.values(ug.rozliczenia).map((x) => x.ltc)).size === 150, 'LTC: unikalne końcówki');
+  }
   assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
