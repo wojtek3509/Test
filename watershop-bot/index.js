@@ -851,6 +851,69 @@ async function onCzyLegitReaction(reaction, user) {
   await user.send(v2(czyLegitDmView(g, until))).catch(() => {});
 }
 
+// ─── Antyspam (pingi i zalewanie czatu) ────────────────────────────────
+// Pierwszy raz: wiadomości usunięte + ostrzeżenie. Drugi raz w ciągu godziny: przerwa 10 min.
+// Pomijani: administracja, ownerzy, realizatorzy i boty. Zwykła odpowiedź na wiadomość nie liczy się jako ping.
+const SPAM = {
+  pingWindow: 20_000, pingMessages: 3, pingTotal: 5, // 3 wiadomości z pingiem albo 5 oznaczeń w 20 s
+  floodWindow: 5_000, floodMessages: 6,              // 6 wiadomości w 5 s
+  strikeWindow: 60 * 60_000, timeout: 10 * 60_000,
+};
+const spamRecent = new Map();  // serwer:osoba → ostatnie wiadomości { at, pings, msg }
+const spamStrikes = new Map(); // serwer:osoba → kiedy było ostrzeżenie
+
+/** Powód ('ping' | 'flood') albo null. W ticketach liczą się tylko pingi (klient wysyła kody i zdjęcia seriami). */
+function spamReason(list, now, inTicket) {
+  const pinged = list.filter((x) => x.pings > 0 && now - x.at < SPAM.pingWindow);
+  if (pinged.length >= SPAM.pingMessages || pinged.reduce((a, x) => a + x.pings, 0) >= SPAM.pingTotal) return 'ping';
+  if (!inTicket && list.filter((x) => now - x.at < SPAM.floodWindow).length >= SPAM.floodMessages) return 'flood';
+  return null;
+}
+
+/** Ile osób i ról oznaczono (bez siebie, botów i osoby, na której wiadomość się odpowiada). */
+function countPings(msg) {
+  const replied = msg.mentions.repliedUser?.id;
+  return [...msg.mentions.users.values()].filter((u) => !u.bot && u.id !== msg.author.id && u.id !== replied).length + msg.mentions.roles.size;
+}
+
+async function onSpamCheck(msg) {
+  if (!msg.guild || msg.author.bot || msg.webhookId || msg.system) return;
+  const g = guild(msg.guild.id);
+  const now = Date.now();
+  const key = `${msg.guild.id}:${msg.author.id}`;
+  const inTicket = Boolean(g.tickets?.[msg.channelId]);
+  const list = (spamRecent.get(key) ?? []).filter((x) => now - x.at < SPAM.pingWindow);
+  // Wiadomości z ticketu zapamiętane bez „flood”, żeby nie liczyły się do czatu.
+  if (!inTicket || countPings(msg)) list.push({ at: now, pings: countPings(msg), msg, inTicket });
+  spamRecent.set(key, list);
+  if (spamRecent.size > 500) for (const [k, l] of spamRecent) if (!l.length || now - l.at(-1).at > SPAM.pingWindow) spamRecent.delete(k);
+  const reason = spamReason(list, now, inTicket);
+  if (!reason) return;
+  spamRecent.delete(key); // od razu — kolejna wiadomość nie odpala tego drugi raz
+  const member = msg.member ?? await msg.guild.members.fetch(msg.author.id).catch(() => null);
+  if (!member || isStaff(member) || isSeller(member, g)) return;
+
+  const again = now - (spamStrikes.get(key) ?? 0) < SPAM.strikeWindow;
+  spamStrikes.set(key, now);
+  // Najpierw przerwa (przestaje pisać), potem sprzątanie. W ticketach nic nie usuwamy.
+  const muted = again && await member.timeout(SPAM.timeout, reason === 'ping' ? 'Antyspam — pingowanie' : 'Antyspam — zalewanie czatu')
+    .then(() => true).catch((e) => { console.error(`Antyspam — przerwa dla ${msg.author.tag} nie nadana:`, e.message); return false; });
+  for (const x of list) if (!x.inTicket && (reason === 'flood' || x.pings)) x.msg.delete().catch((e) => { if (e.code !== 10008) console.error('Antyspam (usuwanie):', e.message); });
+  console.log(`🛡️ Antyspam: ${msg.author.tag} — ${reason === 'ping' ? 'pingi' : 'zalewanie czatu'} → ${muted ? 'przerwa 10 min' : 'ostrzeżenie'}`);
+  const info = await msg.channel.send(v2(antyspamView(g, msg.author.id, reason, muted), { allowedMentions: { users: [msg.author.id] } }))
+    .catch((e) => { console.error('Antyspam:', e.message); return null; });
+  if (info) setTimeout(() => info.delete().catch(() => {}), 15_000);
+}
+
+function antyspamView(g, userId, reason, muted) {
+  const what = reason === 'ping' ? 'nie pinguj tyle razy z rzędu' : 'nie wysyłaj tylu wiadomości naraz';
+  return panel({ title: 'Antyspam', g, blocks: [[
+    `> ${E.WARNING} <@${userId}>, **${what}**.`,
+    muted ? `> ${emojis.arrow} Dostajesz **przerwę na 10 minut**.` : `> ${emojis.arrow} To **ostrzeżenie** — następnym razem przerwa na 10 minut.`,
+  ]] });
+}
+
+
 /** Link albo ID wiadomości → { channelId, messageId }. */
 function parseMessageRef(str, fallbackChannelId) {
   const link = /channels\/(?:\d+|@me)\/(\d+)\/(\d+)/.exec(str ?? '');
@@ -4342,7 +4405,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-21 (poprawki: drop, koło, zawieszenia, dzienne LC)');
+  console.log('🧩 Wersja bota: 2026-12-21 (antyspam)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -4391,11 +4454,12 @@ async function onReady(c) {
 function start() {
   process.on('unhandledRejection', (e) => console.error('Nieobsłużony błąd:', e?.message ?? e));
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.GuildPresences],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildInvites, GatewayIntentBits.GuildMessages, GatewayIntentBits.GuildMessageReactions, GatewayIntentBits.GuildPresences],
     // Partials: reakcje na starszych wiadomościach (np. podpiętym panelu sprzed restartu).
     partials: [Partials.Message, Partials.Reaction, Partials.User],
   });
   client.on(Events.MessageReactionAdd, (r, u) => onCzyLegitReaction(r, u).catch((e) => console.error('Czy legit:', e.message)));
+  client.on(Events.MessageCreate, (m) => onSpamCheck(m).catch((e) => console.error('Antyspam:', e.message)));
   client.once(Events.ClientReady, onReady);
   client.on(Events.Error, (e) => console.error('Discord:', e?.message ?? e)); // bez tego jeden błąd wyłącza bota
   client.on(Events.InteractionCreate, (i) => handleInteraction(i).catch((e) => console.error('Interakcja:', e?.message ?? e)));
@@ -4659,6 +4723,14 @@ function selfTest() {
     const ug = { rozliczenia: {} };
     for (let n = 0; n < 150; n++) ug.rozliczenia[n] = { ltc: uniqueLtc(ug, 0.014) };
     assert(new Set(Object.values(ug.rozliczenia).map((x) => x.ltc)).size === 150, 'LTC: unikalne końcówki');
+  }
+  {
+    const m = (ago, pings) => ({ at: now - ago, pings });
+    assert(spamReason([m(8000, 2), m(4000, 2), m(0, 2)], now) === 'ping' && spamReason([m(0, 5)], now) === 'ping', 'antyspam: pingi');
+    assert(!spamReason([m(5000, 2), m(0, 2)], now) && !spamReason([m(30000, 2), m(25000, 2), m(0, 2)], now), 'antyspam: dwa pingi są ok');
+    const six = Array.from({ length: 6 }, (_, n) => m(n * 500, 0));
+    assert(spamReason(six, now) === 'flood' && !spamReason(six, now, true) && !spamReason(six.slice(1), now), 'antyspam: zalewanie');
+    antyspamView(g, '1', 'ping', true).toJSON(); antyspamView(g, '1', 'flood', false).toJSON();
   }
   assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
