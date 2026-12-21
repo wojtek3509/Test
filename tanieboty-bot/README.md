@@ -101,6 +101,8 @@ Przy pierwszym starcie nowej wersji stary `data/db.json` jest przenoszony do tyc
 
 **Kopie zapasowe:** co 6 godzin bot zapisuje całą bazę w `data/kopie/<data i godzina UTC>/` i trzyma ostatnie 28 kopii (7 dni). Gdy plik bazy jest uszkodzony, bot przy starcie sam przywraca go z najnowszej dobrej kopii, a uszkodzony zostawia obok z dopiskiem `uszkodzony`. Kopie leżą na tym samym serwerze co bot, więc co jakiś czas pobierz folder `data/` na swój komputer.
 
+**Skasowany folder `data/`:** użyj `/przywroc`. Bot odtworzy kanały i role (po nazwach z `/generuj`), panele, opinie, legit checki, otwarte tickety i hosting klientów (terminy z kanału logów hostingu, dane z panelu). Czego nie znajdzie, wypisze na liście. **Nie używaj wtedy `/generuj` - kasuje wszystkie kanały.**
+
 ## Personalizacja
 
 Na początku `index.js`, w sekcji **KONFIGURACJA**:

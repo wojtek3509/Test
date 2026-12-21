@@ -4328,7 +4328,7 @@ function parseReviewCard(message) {
   const ratings = {};
   for (const cr of reviewCriteria) {
     const line = all.split('\n').find((l) => l.includes(`${cr.label}:**`)) ?? '';
-    ratings[cr.id] = Math.max(1, Math.min(5, (line.match(/⭐/g) ?? []).length || 5));
+    ratings[cr.id] = Math.max(1, Math.min(5, (line.match(/⭐|<a?:gwiazda:\d+>/g) ?? []).length || 5));
   }
   return { userId, product, content, ratings, at: message.createdTimestamp, messageId: message.id };
 }
@@ -4337,7 +4337,7 @@ function parseReviewCard(message) {
  * Odbudowuje bazę z wiadomości na kanałach: opinie z kanału opinii i liczbę vouchy (+rep) z kanału legit checków.
  * Liczniki tylko rosną - nic, co już jest w bazie, nie jest zmniejszane. Zwraca, ile dodano.
  */
-async function rebuildFromChannels(client, guildId) {
+async function rebuildFromChannels(client, guildId, { refresh = true } = {}) {
   const g = guild(guildId);
   const result = { opinie: 0, vouche: null };
   const reviewChannel = g.settings.reviewChannelId ? await client.channels.fetch(g.settings.reviewChannelId).catch(() => null) : null;
@@ -4354,7 +4354,7 @@ async function rebuildFromChannels(client, guildId) {
         gg.reviews.sort((a, b) => a.at - b.at).forEach((r, idx) => (r.number = idx + 1));
       });
       result.opinie = found.length;
-      await refreshPanel(client, guildId, 'opinie');
+      if (refresh) await refreshPanel(client, guildId, 'opinie');
     }
   }
   const lcChannel = g.settings.lcChannelId ? await client.channels.fetch(g.settings.lcChannelId).catch(() => null) : null;
@@ -4373,6 +4373,219 @@ async function rebuildFromChannels(client, guildId) {
  * Odświeża wszystkie wiadomości bota zapisane w bazie: panele, trwające konkursy i karty otwartych ticketów.
  * Dzięki temu zmiany wyglądu (np. nowe emoji) trafiają też do starych wiadomości. Zwraca liczby odświeżonych.
  */
+// ─── Odtwarzanie bazy z Discorda i panelu (/przywroc) ──────────────────
+// Po utracie folderu data/: kanały i role po nazwach z serverLayout, opinie i legit checki z kanałów,
+// otwarte tickety z opisu kanału, a serwery klientów z logów hostingu i panelu. Uzupełnia tylko braki - niczego nie nadpisuje.
+
+/** „✅┃legit-check→3” → „legit-check”, „━━ 💻 ZAMÓWIENIA BOTÓW ━━” → „zamowienia-botow”. */
+const plainName = (name) =>
+  String(name)
+    .toLowerCase()
+    .replace(/ł/g, 'l')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/→\s*\d+/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+
+const ticketTopic = (topic) => {
+  const userId = /\((\d{5,})\)\s*$/.exec(topic ?? '')?.[1];
+  const type = Object.keys(ticketTypes).find((k) => String(topic ?? '').includes(` ${ticketTypes[k].label} • `));
+  return userId && type ? { userId, type } : null;
+};
+
+/** Ustawienia, kanały, role i otwarte tickety. Zwraca { found, missing, tickets }. */
+async function restoreSettings(discordGuild) {
+  const channels = [...(await discordGuild.channels.fetch()).values()].filter(Boolean);
+  const roles = [...(await discordGuild.roles.fetch()).values()];
+  const isText = (ch) => ch.type === ChannelType.GuildText || ch.type === ChannelType.GuildAnnouncement;
+  const isCategory = (ch) => ch.type === ChannelType.GuildCategory;
+  const g = guild(discordGuild.id);
+  const st = g.settings;
+  const found = [];
+  const missing = [];
+  const pick = (current, list, name, label) => {
+    if (current) return current;
+    const hits = list.filter((item) => plainName(item.name) === plainName(name));
+    if (hits.length !== 1) return missing.push(hits.length ? `${label} (kilka o tej samej nazwie)` : label), undefined;
+    found.push(label);
+    return hits[0].id;
+  };
+  const put = (obj, key, value) => value && (obj[key] = value);
+  const text = channels.filter(isText);
+  const categories = channels.filter(isCategory);
+  for (const cat of serverLayout.categories) {
+    if (cat.ticketType) put(st.ticketCategories, cat.ticketType, pick(st.ticketCategories[cat.ticketType], categories, cat.name, `kategoria ${cat.name.toLowerCase()}`));
+    for (const ch of cat.channels) {
+      const name = ch.name ?? counterNames[ch.counter].replace('{n}', '0');
+      if (ch.setting) put(st, ch.setting, pick(st[ch.setting], text, name, plainName(name)));
+      if (ch.ticketLog) put(st.ticketLogs, ch.ticketLog, pick(st.ticketLogs[ch.ticketLog], text, name, name));
+      if (ch.serverLog) put(st.serverLogs, ch.serverLog, pick(st.serverLogs[ch.serverLog], text, name, name));
+    }
+  }
+  st.categoryId ??= st.ticketCategories.bot;
+  st.logChannelId ??= st.ticketLogs.bot;
+  st.counters ??= true;
+
+  // Otwarte tickety: bot zapisuje w opisie kanału rodzaj ticketu i ID klienta.
+  const tickets = [];
+  const staffVotes = new Map();
+  for (const ch of text) {
+    const info = ticketTopic(ch.topic);
+    if (!info) continue;
+    for (const ow of ch.permissionOverwrites?.cache?.values?.() ?? []) {
+      if (ow.type === OverwriteType.Role && ow.allow?.has?.(PermissionFlagsBits.ManageMessages)) staffVotes.set(ow.id, (staffVotes.get(ow.id) ?? 0) + 1);
+    }
+    if (g.tickets[ch.id]) continue;
+    // Karty ticketu bot nie odświeża (messageId „0”) - odpowiedzi klienta z formularza zostają na niej, a w bazie ich nie ma.
+    g.tickets[ch.id] = { channelId: ch.id, guildId: discordGuild.id, number: ++g.counter, type: info.type, userId: info.userId, openedAt: ch.createdTimestamp ?? Date.now(), form: {}, messageId: '0', restored: true };
+    tickets.push(ch.id);
+  }
+  // Rola obsługi: ta, która ma dostęp do otwartych ticketów, a bez ticketów - „Admin”, potem „Administracja”.
+  if (!st.staffRoleId) {
+    const byTickets = [...staffVotes].sort((a, b) => b[1] - a[1]).map(([id]) => id).find((id) => roles.some((r) => r.id === id));
+    const byName = [serverLayout.roles.staff.name, serverLayout.roles.admin.name].map((n) => roles.find((r) => plainName(r.name) === plainName(n))?.id).find(Boolean);
+    if (byTickets ?? byName) (st.staffRoleId = byTickets ?? byName), found.push('rola admina');
+    else missing.push('rola admina');
+  }
+  put(st, 'rulesRoleId', pick(st.rulesRoleId, roles, serverLayout.roles.verified.name, 'rola za regulamin'));
+  put(st, 'clientRoleId', pick(st.clientRoleId, roles, serverLayout.roles.client.name, 'ranga Klient'));
+  save();
+  return { found, missing, tickets };
+}
+
+/** Teksty z komponentów wiadomości bota. */
+function messageTexts(message) {
+  const texts = [];
+  const walk = (n) => {
+    if (Array.isArray(n)) return n.forEach(walk);
+    if (!n || typeof n !== 'object') return;
+    const data = typeof n.toJSON === 'function' ? n.toJSON() : n;
+    if (typeof data.content === 'string') texts.push(data.content);
+    walk(data.components);
+  };
+  walk(message.components ?? []);
+  return texts.join('\n');
+}
+
+/** Wpis o serwerze z logów hostingu (recLine): ID, klient, język i termin. */
+function parseHostingLog(content) {
+  const m = /`#(\d+)` [^\n]*?\*\* <@!?(\d+)> • ([^\n]*?) • do <t:(\d+):f>/.exec(content);
+  if (!m) return null;
+  const lang = Object.keys(hostingLanguages).find((k) => m[3].includes(hostingLanguages[k].label)) ?? 'nodejs';
+  const plan = hostingPlans.find(([name, price]) => content.includes(`${name} - ${price}`))?.[2] ?? null;
+  return { id: Number(m[1]), userId: m[2], lang, plan, expiresAt: Number(m[4]) * 1000 };
+}
+
+/** Serwery klientów: najnowszy termin z logów + dane z panelu. unknown = serwery klientów w panelu bez terminu w logach. */
+async function restoreHosting(client, discordGuild) {
+  const { settings } = guild(discordGuild.id);
+  const result = { restored: [], unknown: [], error: null };
+  if (!hostingReady()) return { ...result, error: 'brak konfiguracji panelu w config.json' };
+  const latest = new Map();
+  for (const channelId of new Set([settings.ticketLogs.hosting, settings.logChannelId, settings.purchaseLogChannelId].filter(Boolean))) {
+    const channel = await client.channels.fetch(channelId).catch(() => null);
+    if (!channel?.messages) continue;
+    for (const m of await fetchHistory(channel, 3000)) {
+      if (m.author?.id !== client.user.id) continue;
+      const entry = parseHostingLog(messageTexts(m));
+      if (entry && m.createdTimestamp > (latest.get(entry.id)?.at ?? 0)) latest.set(entry.id, { ...entry, at: m.createdTimestamp });
+    }
+  }
+  const servers = [];
+  try {
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      const res = await ptero('GET', `/servers?per_page=100&page=${page}&include=user`);
+      servers.push(...(res?.data ?? []).map((d) => d.attributes));
+      pages = res?.meta?.pagination?.total_pages ?? 1;
+    }
+  } catch (err) {
+    return { ...result, error: String(err.message).slice(0, 150) };
+  }
+  const known = hostingServers(discordGuild.id);
+  for (const a of servers) {
+    if (known[a.id] && !known[a.id].deleted) continue;
+    const entry = latest.get(a.id);
+    const owner = /^discord-(\d+)$/.exec(a.relationships?.user?.attributes?.external_id ?? '')?.[1] ?? null;
+    if (!entry) {
+      if (owner || String(a.external_id ?? '').startsWith('tb-')) result.unknown.push({ id: a.id, name: a.name, userId: owner });
+      continue;
+    }
+    const rec = {
+      id: a.id,
+      identifier: a.identifier,
+      name: a.name,
+      userId: entry.userId,
+      pteroUserId: a.user,
+      lang: entry.lang,
+      plan: entry.plan,
+      payment: null,
+      createdAt: Date.parse(a.created_at) || Date.now(),
+      expiresAt: entry.expiresAt,
+      suspended: Boolean(a.suspended),
+      suspendedAt: a.suspended ? Math.min(entry.expiresAt, Date.now()) : null,
+      reminded: [],
+    };
+    updateGuild(discordGuild.id, (gg) => (gg.hosting.servers[a.id] = rec));
+    result.restored.push(rec);
+  }
+  return result;
+}
+
+function restoreView(r) {
+  const b = box(r.settings.missing.length || r.hosting.error || r.hosting.unknown.length ? colors.warning : colors.success);
+  const list = (items, max = 15) => items.slice(0, max).join('\n') + (items.length > max ? `\n-# i ${items.length - max} więcej` : '');
+  text(
+    b,
+    [
+      title('Przywracanie bazy', '🔄'),
+      row('Kanały i role', r.settings.found.length ? `odnalezione: **${r.settings.found.length}**` : 'nic nowego'),
+      row('Panele', r.panels.length ? r.panels.map((p) => `\`${p}\``).join(', ') : 'nic nowego'),
+      row('Opinie', `**${r.reviews}** w bazie`),
+      row('Legit checki', `**${r.legitChecks}**`),
+      row('Czy legit - TAK', `**${r.legitYes}**`),
+      row('Otwarte tickety', r.settings.tickets.length ? r.settings.tickets.map((id) => `<#${id}>`).join(', ') : 'nic nowego'),
+    ].join('\n'),
+  );
+  sep(b);
+  text(
+    b,
+    [
+      `### 🖥️ ${x} Hosting klientów`,
+      r.hosting.error ? `⚠️ Nie udało się odczytać panelu: \`${r.hosting.error}\`` : r.hosting.restored.length ? list(r.hosting.restored.map(recLine)) : 'Nic nowego do przywrócenia.',
+      r.hosting.unknown.length
+        ? `\n**Bez terminu w logach** - dodaj ręcznie: \`/hosting dodaj\`\n${list(r.hosting.unknown.map((u) => point(`ID \`${u.id}\` • ${u.name}${u.userId ? ` • <@${u.userId}>` : ''}`)))}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+  if (r.settings.missing.length) {
+    sep(b);
+    text(b, `### ⚠️ ${x} Nie znalazłem\n${r.settings.missing.join(', ')}\n-# Ustaw to ręcznie przez \`/setup\` (jeśli tego używasz).`);
+  }
+  sep(b);
+  text(b, `-# Sprawdź wynik: /setup pokaz i /hosting lista. Nie da się odtworzyć: liczby zaproszeń, zamkniętych ticketów i zakończonych konkursów.${r.noBanners ? '\n-# Brakuje folderu grafiki - wgraj go, zrestartuj bota i użyj /odswiez.' : ''}`);
+  return b;
+}
+
+async function restoreDatabase(client, discordGuild) {
+  const guildId = discordGuild.id;
+  const settings = await restoreSettings(discordGuild);
+  const panels = await adoptPanels(client, discordGuild);
+  await syncLegitVotes(client).catch(() => {});
+  // Bez banerów nie odświeżamy paneli - straciłyby zdjęcia.
+  const noBanners = !builtinBanner('tickety');
+  await rebuildFromChannels(client, guildId, { refresh: !noBanners }).catch((err) => console.warn('Odbudowa z kanałów:', err.message));
+  const hosting = await restoreHosting(client, discordGuild);
+  if (!noBanners) await refreshAllMessages(client, guildId);
+  updateCounters(client).catch(() => {});
+  const g = guild(guildId);
+  flush();
+  console.log(`🔄 /przywroc: kanały i role ${settings.found.length}, panele ${panels.length}, opinie ${g.reviews.length}, legit checki ${g.stats.done}, tickety ${settings.tickets.length}, serwery klientów ${hosting.restored.length} (bez terminu: ${hosting.unknown.length})`);
+  return { settings, panels, hosting, reviews: g.reviews.length, legitChecks: g.stats.done, legitYes: g.legitVotes?.yes ?? 0, noBanners };
+}
+
 async function refreshAllMessages(client, guildId) {
   const g = guild(guildId);
   const done = { panele: 0, konkursy: 0, tickety: 0 };
@@ -6486,6 +6699,19 @@ command(
       ],
       flags: V2,
     });
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('przywroc')
+    .setDescription('Odtwórz bazę po utracie plików: kanały, role, panele, opinie, tickety i hosting klientów')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .setDMPermission(false),
+  async (i) => {
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const result = await restoreDatabase(i.client, i.guild);
+    return i.editReply({ components: [restoreView(result)], flags: V2, allowedMentions: { parse: [] } });
   },
 );
 
@@ -9679,6 +9905,101 @@ async function nameStyleTest() {
   console.log('✅ Test wyglądu nicku: zapis, sprawdzenie odczytem, kolory HEX OK');
 }
 
+
+async function restoreTest() {
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`Test /przywroc nie przeszedł: ${msg}`);
+  };
+  const GID = 'restore-guild';
+  const savedConfig = hostingConfig;
+  const savedFetch = httpFetch;
+  const log = console.log;
+  delete store.guilds[GID];
+  try {
+    // Serwer jak u Wojtka: nazwy z licznikami, inna kreska, dodatkowe kanały i zmieniona nazwa jednego kanału.
+    let seq = 0;
+    const history = {};
+    const channels = new Map();
+    const mk = (name, type, extra = {}) => {
+      const ch = { id: `ch${++seq}`, name, type, isTextBased: () => type === ChannelType.GuildText, ...extra };
+      if (type === ChannelType.GuildText) ch.messages = { fetch: async (q) => (typeof q === 'string' ? Promise.reject(new Error('Unknown Message')) : q.before ? new Map() : new Map((history[ch.id] ?? []).map((m) => [m.id, m]))) };
+      channels.set(ch.id, ch);
+      return ch;
+    };
+    const ids = {};
+    for (const cat of serverLayout.categories) {
+      ids[cat.name] = mk(serverLayout.categoryName(cat.emoji, cat.name), ChannelType.GuildCategory).id;
+      for (const ch of cat.channels) {
+        if (ch.name === 'boosty') continue; // brak kanału → na liście „nie znalazłem”
+        const name = ch.counter ? counterNames[ch.counter].replace('{n}', '13') : `${ch.emoji} | ${ch.name}`;
+        ids[ch.name ?? ch.counter] = mk(name, ch.mode === 'voice' ? ChannelType.GuildVoice : ChannelType.GuildText).id;
+      }
+    }
+    const staffOw = { id: 'r-administracja', type: OverwriteType.Role, allow: { has: (p) => p === PermissionFlagsBits.ManageMessages } };
+    const ticketCh = mk('kowalski', ChannelType.GuildText, { topic: '💻 Bot discord • kowalski (123456789012345678)', createdTimestamp: 5000, permissionOverwrites: { cache: new Map([['r-administracja', staffOw]]) } });
+    mk('inny-kanal', ChannelType.GuildText, { topic: 'Zwykły opis (2024)' });
+    const roles = new Map(['👑 Administracja', '🛡️ Admin', '💎 Klient', '✅ Zweryfikowany'].map((name) => [`r-${plainName(name)}`, { id: `r-${plainName(name)}`, name }]));
+
+    // Logi hostingu dokładnie w takiej postaci, w jakiej są na Discordzie (po podmianie emoji).
+    const onDiscord = (container) => swapEmojiPayload([container.toJSON()]);
+    const rec = (id, days, extra = {}) => ({ id, name: `Bot: sklep ${id}`, userId: `10000000000000000${id}`, lang: 'python', expiresAt: Math.floor((Date.now() + days * DAY) / 1000) * 1000, ...extra });
+    const logMsg = (id, at, content) => ({ id, author: { id: 'bot' }, createdTimestamp: at, components: onDiscord(notice(content)) });
+    const extended = rec(1, 40);
+    history[ids['logi-hosting']] = [
+      logMsg('h3', 3000, [`### 🔁 ${x} Hosting przedłużony (+31 dni)`, recLine(extended), row('Płatność', 'LTC')].join('\n')),
+      logMsg('h1', 1000, [`### 🆕 ${x} Nowy hosting`, recLine(rec(1, 9)), row('Pakiet', '1 miesiąc - 5 zł')].join('\n')),
+      logMsg('h2', 2000, [`### ⛔ ${x} Hosting zablokowany (koniec okresu)`, recLine(rec(2, -2, { lang: 'nodejs' }))].join('\n')),
+      logMsg('h4', 1500, `### 🗑️ ${x} Serwer usunięty\n${recLine(rec(9, 1))}`),
+      { id: 'obcy', author: { id: 'ktos' }, createdTimestamp: 9000, components: onDiscord(notice(recLine(rec(1, 999)))) },
+    ];
+    const reviewer = { id: '123456789012345678', tag: 'k', username: 'k', displayAvatarURL: () => 'https://cdn.discordapp.com/embed/avatars/0.png' };
+    history[ids.reviews] = [{ id: 'op1', author: { id: 'bot' }, createdTimestamp: 1, components: onDiscord(reviewCard({ userId: reviewer.id, product: 'bot', content: 'Super', ratings: { quality: 3, time: 5, service: 4 }, at: 1 }, reviewer)) }];
+    history[ids.legitCheck] = [{ id: 'v1', author: { id: 'u' }, content: '+rep <@1> Bot 5.00 PLN BLIK' }, { id: 'v2', author: { id: 'u' }, content: '+rep <@1> Bot' }];
+    history[ids.tickety] = [{ id: 'p1', author: { id: 'bot' }, createdTimestamp: 1, components: onDiscord(ticketsPanel(guild('restore-tmp'), null)) }];
+
+    hostingConfig = { panelUrl: 'https://panel.test', apiKey: 'ptla_test' };
+    const server = (id, extra = {}) => ({ attributes: { id, identifier: `id${id}`, name: `Bot: sklep ${id}`, user: 70 + id, suspended: id === 2, external_id: `tb-${id}`, created_at: '2026-11-20T10:00:00+00:00', relationships: { user: { attributes: { external_id: null } } }, ...extra } });
+    httpFetch = async (url) => {
+      const page = new URL(url).searchParams.get('page');
+      assert(url.startsWith('https://panel.test/api/application/servers?'), `tylko odczyt listy serwerów (${url})`);
+      const data = page === '1' ? [server(1), server(2)] : [server(3, { external_id: null, relationships: { user: { attributes: { external_id: 'discord-555' } } } }), server(4, { external_id: null, name: 'Bot właściciela' })];
+      return { ok: true, status: 200, text: async () => JSON.stringify({ data, meta: { pagination: { total_pages: 2 } } }) };
+    };
+    const discordGuild = { id: GID, name: 'TanieBoty', channels: { fetch: async () => channels }, roles: { fetch: async () => roles, cache: roles } };
+    const client = { user: { id: 'bot' }, guilds: { cache: new Map() }, users: { fetch: async () => null }, channels: { fetch: async (id) => channels.get(id) ?? null } };
+    console.log = () => {};
+    const res = await restoreDatabase(client, discordGuild);
+    const again = await restoreDatabase(client, discordGuild);
+    console.log = log;
+
+    const g = guild(GID);
+    const st = g.settings;
+    assert(st.welcomeChannelId === ids.witamy && st.invitesChannelId === ids.zaproszenia && st.lcChannelId === ids.legitCheck && st.reviewChannelId === ids.reviews && st.purchaseLogChannelId === ids['logi-zakupy'], 'kanały po nazwach');
+    assert(st.ticketCategories.hosting === ids['ZAMÓWIENIA HOSTINGU'] && st.ticketLogs.partner === ids['logi-współpraca'] && st.categoryId === ids['ZAMÓWIENIA BOTÓW'] && st.logChannelId === ids['logi-boty'], 'kategorie i logi ticketów');
+    assert(Object.keys(serverLogTypes).every((k) => st.serverLogs[k]), 'logi serwera');
+    assert(!st.boostChannelId && res.settings.missing.join() === 'boosty', `brakujący kanał zgłoszony (${res.settings.missing})`);
+    assert(st.staffRoleId === 'r-administracja' && st.clientRoleId === 'r-klient' && st.rulesRoleId === 'r-zweryfikowany', 'role (obsługa po uprawnieniach w tickecie)');
+    const t = g.tickets[ticketCh.id];
+    assert(Object.keys(g.tickets).length === 1 && t.type === 'bot' && t.userId === '123456789012345678' && t.openedAt === 5000 && !t.closedAt, 'otwarty ticket z opisu kanału');
+    assert(g.panels.tickety?.messageId === 'p1', 'panele');
+    assert(g.reviews.length === 1 && g.reviews[0].ratings.quality === 3 && g.reviews[0].ratings.service === 4 && g.stats.done === 2, `opinie z własnymi gwiazdkami i legit checki (${JSON.stringify(g.reviews[0]?.ratings)})`);
+    const s1 = g.hosting.servers[1];
+    assert(s1.expiresAt === extended.expiresAt && s1.userId === '100000000000000001' && s1.lang === 'python' && s1.identifier === 'id1' && s1.pteroUserId === 71 && !s1.suspended, 'termin z najnowszego wpisu bota');
+    assert(g.hosting.servers[2].suspended && g.hosting.servers[2].lang === 'nodejs' && !g.hosting.servers[9], 'zablokowany zostaje zablokowany, usunięty nie wraca');
+    assert(res.hosting.unknown.length === 1 && res.hosting.unknown[0].id === 3 && res.hosting.unknown[0].userId === '555', 'serwer klienta bez terminu na liście, bot właściciela pominięty');
+    assert(!again.settings.found.length && !again.settings.tickets.length && !again.hosting.restored.length && g.reviews.length === 1, 'drugi raz nic nie zmienia');
+    const view = JSON.stringify(restoreView(res).toJSON());
+    assert(view.includes('/hosting dodaj') && view.includes('boosty') && !/[\u2013\u2014]/.test(view), 'podsumowanie');
+    console.log('✅ Test /przywroc: kanały, role, tickety, opinie i hosting klientów odtworzone OK');
+  } finally {
+    console.log = log;
+    hostingConfig = savedConfig;
+    httpFetch = savedFetch;
+    delete store.guilds[GID];
+    delete store.guilds['restore-tmp'];
+  }
+}
+
 // ═══ START ═════════════════════════════════════════════════════════════
 
 
@@ -9700,6 +10021,7 @@ if (process.argv.includes('--check')) {
   await shopTest();
   emojiCoverageTest();
   await nameStyleTest();
+  await restoreTest();
   process.exit(0);
 }
 
@@ -9774,6 +10096,11 @@ async function onReady(ready) {
     console.warn('⚠️ Hosting: brak konfiguracji panelu (config.json → hosting) - działa tylko zakup ręczny bez tworzenia serwerów.');
   }
 
+  for (const g of ready.guilds.cache.values()) {
+    if (!Object.keys(store.guilds[g.id]?.settings ?? {}).some((k) => /ChannelId$|RoleId$|^categoryId$/.test(k))) {
+      console.warn(`⚠️ ${g.name}: baza jest pusta (nowy serwer albo skasowany folder data). Jeśli bot już tu działał, użyj na Discordzie /przywroc. NIE używaj /generuj - kasuje wszystkie kanały.`);
+    }
+  }
   // Komendy rejestrujemy od razu - nie mogą czekać na pobieranie członków i zaproszeń (na dużym serwerze to trwa).
   let guildId = GUILD_ID;
   if (guildId === ready.user.id) {
