@@ -1,10 +1,4 @@
 {
   "token": "TUTAJ_WKLEJ_TOKEN",
-  "guildId": "",
-  "weryfikacja": {
-    "clientSecret": "",
-    "clientId": "",
-    "adres": "https://watershop.tanieboty.xyz/callback",
-    "port": ""
-  }
+  "guildId": ""
 }
