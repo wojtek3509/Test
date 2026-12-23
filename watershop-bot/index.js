@@ -4,7 +4,8 @@
 import 'dotenv/config';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import {
   ActionRowBuilder,
@@ -1411,7 +1412,107 @@ function regulaminSectionView(g, s) {
 
 // ─── Weryfikacja (przycisk = rola) ─────────────────────────────────────
 
+// Weryfikacja przez stronę (jak na tanieboty): przycisk-link → zgoda na Discordzie → /callback → rola.
+// Włącza się, gdy w config.json jest weryfikacja.clientSecret. Bez tego zostaje zwykły przycisk z rolą.
+// Tokeny osób nie są nigdzie zapisywane — służą tylko do nadania roli i od razu są unieważniane.
+let OAUTH = null; // { clientId, clientSecret, redirectUri, port }
+
+/** state = v1.<serwer>.<podpis> — nikt nie podmieni serwera w linku. */
+const signState = (guildId, secret) => `v1.${guildId}.${createHmac('sha256', secret).update(`v1.${guildId}`).digest('base64url').slice(0, 27)}`;
+function readState(state, secret) {
+  const m = /^v1\.(\d{15,25})\.[\w-]{27}$/.exec(state ?? '');
+  if (!m) return null;
+  return timingSafeEqual(Buffer.from(signState(m[1], secret)), Buffer.from(state)) ? m[1] : null;
+}
+const verifyUrl = (guildId, o = OAUTH) => `https://discord.com/oauth2/authorize?${new URLSearchParams({
+  client_id: o.clientId, response_type: 'code', redirect_uri: o.redirectUri, scope: 'identify guilds.join', state: signState(guildId, o.clientSecret), prompt: 'consent',
+})}`;
+const guildIdOf = (g) => [...store].find(([, x]) => x === g)?.[0] ?? null;
+
+function verifyPage(okay, head, text, guildId) {
+  return `<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(brand.name)} — weryfikacja</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#0b1c2c;color:#dbe9f5;font:16px/1.5 system-ui,sans-serif}
+main{width:100%;max-width:420px;background:#12293d;border-top:4px solid ${okay ? '#2fa8ff' : '#e5534b'};border-radius:12px;padding:32px 24px;text-align:center}
+p{margin:0 0 24px}h1{font-size:24px;margin:0 0 8px;color:#fff}small{display:block;margin-bottom:16px;color:#8fb3cf}
+a{display:block;background:#2fa8ff;color:#04121f;font-weight:600;text-decoration:none;border-radius:8px;padding:12px}a:focus-visible{outline:3px solid #fff}
+</style></head><body><main><small>${escapeHtml(brand.name)}</small><h1>${escapeHtml(head)}</h1><p>${escapeHtml(text)}</p>${guildId ? `<a href="https://discord.com/channels/${guildId}">Wróć na serwer</a>` : ''}</main></body></html>`;
+}
+
+/** Zapytania do Discorda w imieniu osoby (wymiana kodu, kto to, unieważnienie). */
+async function oauthPost(path, body) {
+  const res = await fetch(`https://discord.com/api/v10${path}`, {
+    method: 'POST', signal: AbortSignal.timeout(10_000),
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${Buffer.from(`${OAUTH.clientId}:${OAUTH.clientSecret}`).toString('base64')}` },
+    body: new URLSearchParams(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Discord ${res.status}: ${json.error ?? 'błąd'}`);
+  return json;
+}
+
+/** Powrót z Discorda → { status, html }. */
+async function verifyCallback(client, query) {
+  const bad = (status, text, gid = null) => ({ status, html: verifyPage(false, 'Nie udało się', text, gid) });
+  const guildId = readState(query.get('state'), OAUTH.clientSecret);
+  const dg = guildId ? client.guilds.cache.get(guildId) : null;
+  if (!dg) return bad(400, 'Ten link jest nieprawidłowy. Wróć na serwer i kliknij przycisk weryfikacji jeszcze raz.');
+  if (query.get('error') || !query.get('code')) return bad(400, 'Weryfikacja anulowana. Kliknij przycisk na serwerze jeszcze raz i wybierz „Autoryzuj”.', guildId);
+  const roleId = guild(guildId).settings.verifyRoleId;
+  if (!roleId) return bad(503, 'Weryfikacja nie jest jeszcze ustawiona. Napisz do administracji.', guildId);
+  let token = null;
+  try {
+    try { token = await oauthPost('/oauth2/token', { grant_type: 'authorization_code', code: query.get('code'), redirect_uri: OAUTH.redirectUri }); } catch (e) {
+      console.error('Weryfikacja (kod):', e.message);
+      return bad(400, 'Link wygasł albo był już użyty. Kliknij przycisk na serwerze jeszcze raz.', guildId);
+    }
+    const res = await fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(10_000) });
+    const user = res.ok ? await res.json() : null;
+    if (!user?.id) return bad(502, 'Discord nie odpowiada. Spróbuj za chwilę.', guildId);
+    let member = await dg.members.fetch(user.id).catch(() => null);
+    // Nie ma go na serwerze (np. wyszedł w trakcie) — dołącza dzięki zgodzie „guilds.join”.
+    member ??= await dg.members.add(user.id, { accessToken: token.access_token }).catch((e) => { console.error('Weryfikacja (dołączenie):', e.message); return null; });
+    if (!member) return bad(409, 'Nie ma Cię na serwerze. Dołącz i spróbuj jeszcze raz.', guildId);
+    if (!member.roles.cache.has(roleId)) {
+      const done = await member.roles.add(roleId, 'Weryfikacja (strona)').then(() => true).catch((e) => { console.error('Weryfikacja (rola — czy rola bota jest wyżej?):', e.message); return false; });
+      if (!done) return bad(500, 'Bot nie może nadać roli. Napisz do administracji.', guildId);
+    }
+    console.log(`✅ Weryfikacja: ${user.username} (${user.id})`);
+    return { status: 200, html: verifyPage(true, 'Zweryfikowano!', `Masz już dostęp do serwera ${dg.name}. Możesz zamknąć tę stronę.`, guildId) };
+  } finally {
+    if (token?.access_token) oauthPost('/oauth2/token/revoke', { token: token.access_token, token_type_hint: 'access_token' }).catch(() => {});
+  }
+}
+
+let verifyServer = null;
+function startVerifyServer(client) {
+  if (!OAUTH || verifyServer) return;
+  const path = new URL(OAUTH.redirectUri).pathname;
+  verifyServer = createServer(async (req, res) => {
+    let out;
+    try {
+      const url = new URL(req.url, 'http://x');
+      if (req.method !== 'GET') out = { status: 405, html: verifyPage(false, 'Nie udało się', 'Niedozwolone zapytanie.') };
+      else if (url.pathname === path) out = await verifyCallback(client, url.searchParams);
+      else if (url.pathname === '/') out = { status: 200, html: verifyPage(true, 'Weryfikacja', 'Kliknij przycisk weryfikacji na naszym serwerze Discord.') };
+      else out = { status: 404, html: verifyPage(false, 'Nie ma takiej strony', 'Kliknij przycisk weryfikacji na naszym serwerze Discord.') };
+    } catch (e) {
+      console.error('Weryfikacja (strona):', e.message);
+      out = { status: 500, html: verifyPage(false, 'Nie udało się', 'Coś poszło nie tak. Spróbuj jeszcze raz za chwilę.') };
+    }
+    res.writeHead(out.status, {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+    });
+    res.end(out.html);
+  });
+  verifyServer.on('error', (e) => console.error(`❌ Strona weryfikacji nie działa (port ${OAUTH.port}): ${e.message}`));
+  verifyServer.listen(OAUTH.port, '0.0.0.0', () => console.log(`🔐 Strona weryfikacji: port ${OAUTH.port}, powrót z Discorda na ${OAUTH.redirectUri}`));
+}
+
+const verifyLinkButton = (guildId) => new ButtonBuilder().setURL(verifyUrl(guildId)).setLabel('Zweryfikuj się').setEmoji(emojis.tak).setStyle(ButtonStyle.Link);
+
 function weryfikacjaView(g) {
+  const gid = OAUTH ? guildIdOf(g) : null;
   return panel({
     title: 'Weryfikacja', g, banner: 'weryfikacja',
     blocks: [
@@ -1420,7 +1521,7 @@ function weryfikacjaView(g) {
         `> ${emojis.arrow} Weryfikując się **akceptujesz regulamin** ${brand.name}.`,
       ],
     ],
-    rows: [[new ButtonBuilder().setCustomId('weryf:go').setLabel('Zweryfikuj się').setEmoji(emojis.tak).setStyle(ButtonStyle.Success)]],
+    rows: [[gid ? verifyLinkButton(gid) : new ButtonBuilder().setCustomId('weryf:go').setLabel('Zweryfikuj się').setEmoji(emojis.tak).setStyle(ButtonStyle.Success)]],
   });
 }
 
@@ -1429,6 +1530,8 @@ async function handleWeryfikacja(i) {
   const roleId = g.settings.verifyRoleId;
   if (!roleId) return replyV2(i, fail('Weryfikacja nie jest jeszcze ustawiona — administracja: `/ustawienia weryfikacja`.'));
   if (i.member.roles.cache.has(roleId)) return replyV2(i, ok('Jesteś już zweryfikowany/a.'));
+  // Stary panel ze zwykłym przyciskiem nie omija strony.
+  if (OAUTH) return replyV2(i, panel({ title: 'Weryfikacja', g, blocks: [`> ${emojis.arrow} Dokończ weryfikację przyciskiem poniżej.`], rows: [[verifyLinkButton(i.guildId)]] }));
   const done = await i.member.roles.add(roleId, 'Weryfikacja (przycisk)').then(() => true)
     .catch((e) => { console.error('Weryfikacja:', e.message); return false; });
   if (!done) return replyV2(i, fail('Nie mogę nadać roli — rola bota musi być wyżej niż rola weryfikacji.'));
@@ -4555,8 +4658,9 @@ async function mirrorExternalEmojis(client) {
 }
 
 async function onReady(c) {
+  if (OAUTH) OAUTH.clientId ||= c.user.id;
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-23 (stawka 50+ liczona od kwoty przed prowizją)');
+  console.log('🧩 Wersja bota: 2026-12-23 (weryfikacja przez stronę)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -4596,6 +4700,11 @@ async function onReady(c) {
   } catch (err) {
     console.error('Rejestracja komend nie powiodła się:', err.message);
   }
+  if (OAUTH) {
+    startVerifyServer(c);
+    if (OAUTH.clientId !== c.user.id) console.warn('⚠️ Weryfikacja: clientId to inna aplikacja niż ten bot — rola działa, ale bot nie dołączy osoby, której nie ma na serwerze.');
+  }
+  for (const dg of c.guilds.cache.values()) refreshPanel(c, dg.id, 'weryfikacja').catch(() => {}); // przycisk zgodny z ustawieniem
   startKonkursTimer(c);
   startRozliczeniaTimer(c);
   startUrlopTimer(c);
@@ -4904,6 +5013,13 @@ function selfTest() {
     antylinkLogView(g, { id: '1', username: 'x' }, '2', { link: 'discord.gg/x', name: 'Serwer' }, null).toJSON();
     for (const reason of ['ping', 'flood']) antyspamLogView(g, { user: { id: '1', username: 'x' }, channelId: '2', reason, list: six, removed: 6, until: now, error: reason === 'ping' ? null : 'x' }).toJSON();
   }
+  {
+    const st = signState('1389316452305211444', 'tajne');
+    assert(readState(st, 'tajne') === '1389316452305211444' && !readState(st, 'inne') && !readState(st.replace('1389', '1388'), 'tajne') && !readState('v1.1', 'tajne') && !readState(null, 'tajne'), 'weryfikacja: podpis');
+    const u = new URL(verifyUrl('1389316452305211444', { clientId: '1', clientSecret: 'tajne', redirectUri: 'https://x.pl/callback' }));
+    assert(u.searchParams.get('scope') === 'identify guilds.join' && u.searchParams.get('state') === st && !u.href.includes('tajne') && u.href.length <= 512, 'weryfikacja: link');
+    assert(!verifyPage(true, '<b>', '<script>', '1').includes('<script>'), 'weryfikacja: strona');
+  }
   assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
@@ -4918,6 +5034,16 @@ const GUILD_ID = process.env.GUILD_ID || fileConfig.guildId;
 if (!DISCORD_TOKEN || DISCORD_TOKEN === 'TUTAJ_WKLEJ_TOKEN') {
   console.error('Brak tokena. Wpisz go w config.json w polu "token" (albo ustaw DISCORD_TOKEN w .env).');
   process.exit(1);
+}
+
+{
+  const w = fileConfig.weryfikacja ?? {};
+  const clientSecret = process.env.CLIENT_SECRET || w.clientSecret;
+  if (clientSecret) {
+    const redirectUri = process.env.VERIFY_URL || w.adres || 'https://watershop.tanieboty.xyz/callback';
+    if (!isUrl(redirectUri)) console.error(`❌ Weryfikacja wyłączona — zły adres: ${redirectUri}`);
+    else OAUTH = { clientId: process.env.CLIENT_ID || w.clientId || null, clientSecret, redirectUri, port: Number(process.env.VERIFY_PORT || w.port || process.env.SERVER_PORT || 3000) };
+  }
 }
 
 start();

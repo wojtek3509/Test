@@ -32,6 +32,17 @@ Zaproszenie liczy się **tylko wtedy, gdy konto osoby, która weszła, ma więce
 
 `node index.js --check` sprawdza offline logikę zaproszeń i panele (bez tokena).
 
+## Weryfikacja przez stronę
+
+Przycisk na panelu otwiera zgodę Discorda, a po niej strona nadaje rolę weryfikacji. Bez `clientSecret` zostaje zwykły przycisk.
+
+1. Developer Portal → aplikacja bota → OAuth2: w **Redirects** dodaj `https://watershop.tanieboty.xyz/callback` i skopiuj **Client Secret**.
+2. `config.json`: `"weryfikacja": { "clientSecret": "…", "clientId": "", "adres": "https://watershop.tanieboty.xyz/callback", "port": "" }`. Puste `clientId` = aplikacja bota, pusty `port` = port serwera z Pterodactyla.
+3. Domena musi mieć HTTPS i kierować na IP i port bota (reverse proxy).
+4. `/ustawienia weryfikacja rola:@…`, potem `/panel typ:Weryfikacja`.
+
+Bot nie zapisuje tokenów osób: po nadaniu roli od razu je unieważnia. `guilds.join` służy tylko do dołączenia osoby, która się weryfikuje, a nie ma jej na serwerze.
+
 ## Konfiguracja
 
 ```
