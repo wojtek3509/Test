@@ -64,6 +64,14 @@ Liczniki w nazwach kanałów (czy legit, legit check, opinie) są zapisywane w b
 
 Boosty: bot wykrywa boost na dwa sposoby: gdy członek zaczyna boostować (wymaga **Server Members Intent**) oraz z systemowej wiadomości Discorda „X wzmocnił serwer” (kolejne boosty tej samej osoby). Ten sam boost jest ogłaszany raz. Podgląd podziękowania: `/test-boost`.
 
+## Weryfikacja linkiem
+
+`/panel typ:weryfikacja` wysyła panel z banerem i przyciskiem **Zweryfikuj się**, który otwiera autoryzację Discorda. Zapis osoby i rolę po weryfikacji robi strona backupu (jej bot musi być na serwerze, a jego rola wyżej niż ✅ Zweryfikowany).
+
+- Inny link: `/setup weryfikacja link:https://…`
+- Rola tylko po weryfikacji (bez przycisku pod regulaminem): `/setup weryfikacja tylko-link:True`. Najpierw sprawdź na drugim koncie, że strona naprawdę nadaje rolę.
+- Ukrycie kanałów przed niezweryfikowanymi: `/weryfikacja tryb:Włącz` (uruchom ponownie po dodaniu kanału z panelem weryfikacji).
+
 ## Banery (grafiki/)
 
 Bot sam dołącza niebieskie banery TanieBoty z folderu `grafiki/` (obok `index.js`): pod panelami (tickety, regulamin, cennik, opinie, czy legit, vouche), pod konkursami, powitaniami, zaproszeniami i podziękowaniami za boosty. Nie trzeba wklejać linków.

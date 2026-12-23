@@ -969,6 +969,7 @@ const bannerDir = join(dirname(fileURLToPath(import.meta.url)), 'grafiki');
 const bannerFiles = {
   tickety: 'baner-tickety.jpg',
   regulamin: 'baner-regulamin.jpg',
+  weryfikacja: 'baner-weryfikacja.jpg',
   opinie: 'baner-opinie.jpg',
   legit: 'baner-czy-legit.jpg',
   cennik: 'baner-cennik.jpg',
@@ -1063,12 +1064,77 @@ function rulesPanel(g, logo) {
         ),
     ),
   );
-  if (g.settings.rulesRoleId) {
+  if (g.settings.rulesRoleId && !g.settings.verifyOnly) {
     b.addActionRowComponents((r) =>
       r.setComponents(new ButtonBuilder().setCustomId('rules:accept').setLabel('Akceptuję regulamin').setEmoji('✅').setStyle(ButtonStyle.Success)),
     );
   }
   sep(b);
+  footer(b);
+  return b;
+}
+
+// ─── Weryfikacja linkiem (jak na PLN Exchange) ─────────────────────────
+// Przycisk otwiera autoryzację Discorda. Zapis osoby i rolę po weryfikacji robi strona backupu (backup.tanieboty.xyz), nie ten bot.
+// Link jest publiczny (widać go pod przyciskiem) i przypisany do serwera. Inny ustawisz przez /setup weryfikacja link:…
+const defaultVerifyLinks = {
+  '1553127669766295645':
+    'https://discord.com/oauth2/authorize?client_id=1585358668671483956&response_type=code&redirect_uri=https%3A%2F%2Fbackup.tanieboty.xyz%2Fcallback&scope=identify+guilds.join&state=v1.1553127669766295645.Iy-ZEuac-k4OoyRwE_7MmVzwB_B&prompt=consent',
+};
+const verifyLinkOf = (guildId) => store.guilds[guildId]?.settings?.verifyLink ?? defaultVerifyLinks[guildId] ?? null;
+const guildIdOf = (g) => Object.keys(store.guilds).find((id) => store.guilds[id] === g) ?? null;
+
+/** Zwraca opis błędu albo null. Limit linku w przycisku Discorda: 512 znaków. */
+function verifyLinkError(link) {
+  let url;
+  try {
+    url = new URL(link);
+  } catch {
+    return 'To nie jest poprawny link.';
+  }
+  if (url.protocol !== 'https:') return 'Link musi zaczynać się od `https://`.';
+  if (link.length > 512) return 'Link jest za długi (Discord pozwala na 512 znaków w przycisku).';
+  if (url.searchParams.has('code')) return 'To jest link jednorazowy, już po zalogowaniu (ma w środku `code=`). Podaj link, który otwiera stronę logowania.';
+  return null;
+}
+
+/** Zgody, o które prosi link (scope) - panel obiecuje tylko to, co z nich wynika. */
+const linkScopes = (link) => {
+  try {
+    return (new URL(link).searchParams.get('scope') ?? '').split(/[\s+]+/).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+
+function verifyPanel(g, logo) {
+  const link = verifyLinkOf(guildIdOf(g));
+  const scopes = linkScopes(link);
+  const joins = scopes.includes('guilds.join');
+  const minimal = scopes.length > 0 && scopes.every((s) => ['identify', 'guilds.join'].includes(s));
+  const b = box();
+  header(
+    b,
+    [
+      title('Weryfikacja', '✅'),
+      '>>> ' +
+        [
+          point('**Witaj na serwerze!** Żeby w pełni z niego korzystać, przejdź krótką weryfikację.'),
+          point('**Kliknij przycisk poniżej** i zaloguj się przez Discord.'),
+          joins ? point('**Nie zgubisz nas:** zgadzasz się, że jeśli stracimy ten serwer, dodamy Cię do nowego.') : null,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      `-# 🔔 ${x} Trwa kilka sekund.${minimal ? ' Nie widzimy Twojego hasła, e-maila ani wiadomości.' : ''} Zgodę cofniesz w ustawieniach Discorda: Autoryzowane aplikacje.`,
+    ].join('\n'),
+    logo,
+  );
+  banner(b, bannerUrl(g, 'weryfikacja'));
+  sep(b);
+  if (link) {
+    b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Zweryfikuj się').setEmoji('✅').setURL(link)));
+    sep(b);
+  }
   footer(b);
   return b;
 }
@@ -4212,6 +4278,7 @@ const panelBuilders = {
   cennik: (g, logo) => pricingPanel(g, logo),
   vouch: (g, logo) => vouchPanel(g, logo),
   sklep: (g, logo) => shopPanel(g, logo),
+  weryfikacja: (g, logo) => verifyPanel(g, logo),
 };
 
 /** Wysyła panel na kanał i zapamiętuje go. Zły link do baneru → wysyła bez baneru. */
@@ -4268,6 +4335,7 @@ const panelTitleMarkers = {
   cennik: ['× CENNIK HOSTINGU```'],
   vouch: ['× JAK NAPISAĆ LEGIT CHECKA?```', '× JAK NAPISAĆ VOUCHA?```'],
   sklep: ['× SKLEP```'],
+  weryfikacja: ['× WERYFIKACJA```'],
 };
 
 /** Szuka na kanałach (ostatnie 50 wiadomości) paneli bota spoza bazy i zapisuje najnowszy panel każdego rodzaju. */
@@ -6214,6 +6282,7 @@ function setupView(g, heading = 'Konfiguracja') {
       row('🛡️ Rola admina', role(s.staffRoleId)),
       row('📜 Logi ticketów (ogólne)', ch(s.logChannelId)),
       row('✅ Rola za regulamin', role(s.rulesRoleId)),
+      row('🔐 Weryfikacja linkiem', verifyLinkOf(guildIdOf(g)) ? `\`ustawiona\`${s.verifyOnly ? ' • rola tylko po niej' : ' • regulamin też daje rolę'}` : '`-`'),
       row('💎 Ranga Klient', s.clientRoleId ? role(s.clientRoleId) : '`💎 Klient` (po nazwie)'),
       row('🔢 Liczniki w nazwach', s.counters ? '`włączone`' : '`wyłączone`'),
       row('🎫 Limit ticketów na osobę', `\`${s.maxOpen}\``),
@@ -6273,6 +6342,13 @@ command(
         .addBooleanOption((o) => o.setName('liczniki').setDescription('Liczniki w nazwach kanałów (opinie→9, czy-legit→404)'))
         .addIntegerOption((o) => o.setName('limit').setDescription('Maks. otwartych ticketów na osobę').setMinValue(1).setMaxValue(10)),
     )
+    .addSubcommand((s) =>
+      s
+        .setName('weryfikacja')
+        .setDescription('Link pod przyciskiem weryfikacji i to, czy regulamin nadal daje rolę')
+        .addStringOption((o) => o.setName('link').setDescription('Link do weryfikacji (https://…)').setMaxLength(512))
+        .addBooleanOption((o) => o.setName('tylko-link').setDescription('Tak = rola tylko po weryfikacji linkiem (bez przycisku pod regulaminem)')),
+    )
     .addSubcommand((sc) =>
       sc
         .setName('kanaly')
@@ -6317,6 +6393,20 @@ command(
     const opt = (name) => i.options.getChannel(name)?.id;
     if (sub === 'pokaz') return replySetup(i, guild(i.guildId));
 
+    if (sub === 'weryfikacja') {
+      const link = i.options.getString('link')?.trim();
+      const only = i.options.getBoolean('tylko-link');
+      const error = link ? verifyLinkError(link) : null;
+      if (error) return replyFail(i, error);
+      if (only && !guild(i.guildId).panels.weryfikacja) return replyFail(i, 'Najpierw wyślij `/panel typ:weryfikacja` i sprawdź na drugim koncie, czy po kliknięciu dostaje się rolę. Inaczej nowi nie wejdą na serwer.');
+      const g = updateGuild(i.guildId, (gg) => {
+        if (link) gg.settings.verifyLink = link;
+        if (only !== null) gg.settings.verifyOnly = only;
+      });
+      await replySetup(i, g, 'Weryfikacja zapisana');
+      for (const type of ['weryfikacja', 'regulamin']) await refreshPanel(i.client, i.guildId, type);
+      return;
+    }
     if (sub === 'podstawowe') {
       const g = updateGuild(i.guildId, (gg) => {
         const st = gg.settings;
@@ -6391,6 +6481,7 @@ command(
           { name: '💰 Cennik', value: 'cennik' },
           { name: '✅ Jak napisać legit checka (kanał legit checków)', value: 'vouch' },
           { name: '🛒 Sklep (ekran laptopa)', value: 'sklep' },
+          { name: '🔐 Weryfikacja (przycisk z linkiem)', value: 'weryfikacja' },
         ),
     )
     .addChannelOption((o) => o.setName('kanal').setDescription('Kanał docelowy (domyślnie bieżący)').addChannelTypes(ChannelType.GuildText))
@@ -6404,6 +6495,7 @@ command(
     if (customUrl && !noBanner && !isUrl(customUrl)) return replyFail(i, 'Baner musi być bezpośrednim linkiem do obrazka (http/https) albo słowem `brak`.');
     const st = guild(i.guildId).settings;
     if (type === 'tickety' && !Object.keys(ticketTypes).some((t) => ticketCategoryFor(st, t))) return replyFail(i, 'Najpierw użyj `/setup podstawowe` albo `/generuj`.');
+    if (type === 'weryfikacja' && !verifyLinkOf(i.guildId)) return replyFail(i, 'Najpierw podaj link: `/setup weryfikacja link:https://…`');
     if (customUrl) updateGuild(i.guildId, (g) => (g.settings.banners[type] = noBanner ? false : customUrl));
 
     const channelId = i.options.getChannel('kanal')?.id ?? i.channelId;
@@ -6757,7 +6849,7 @@ async function applyVerificationGate(discordGuild, enable, { giveExisting = fals
   const { settings } = g;
   const roleId = settings.rulesRoleId;
   const everyoneId = discordGuild.roles.everyone.id;
-  const gateIds = new Set([settings.welcomeChannelId, settings.invitesChannelId, g.panels.regulamin?.channelId].filter(Boolean));
+  const gateIds = new Set([settings.welcomeChannelId, settings.invitesChannelId, g.panels.regulamin?.channelId, g.panels.weryfikacja?.channelId].filter(Boolean));
   const report = { hidden: 0, gate: 0, shown: 0, skipped: 0, members: 0, errors: [] };
   const channels = [...(await discordGuild.channels.fetch()).values()].filter((ch) => ch && !ch.isThread?.());
   // Kategoria z kanałem „gate” (np. WITAMY) zostaje widoczna.
@@ -6828,14 +6920,15 @@ command(
     const { settings } = guild(i.guildId);
     const enable = i.options.getString('tryb') === 'on';
     if (!settings.rulesRoleId) return replyFail(i, 'Najpierw ustaw rolę za regulamin: `/setup podstawowe rola-regulamin:@✅ Zweryfikowany`.');
-    if (enable && !guild(i.guildId).panels.regulamin) return replyFail(i, 'Najpierw wyślij panel regulaminu: `/panel typ:regulamin` - bez niego nikt nie zaakceptuje regulaminu.');
+    if (enable && !guild(i.guildId).panels.regulamin && !guild(i.guildId).panels.weryfikacja) return replyFail(i, 'Najpierw wyślij panel regulaminu (`/panel typ:regulamin`) albo weryfikacji (`/panel typ:weryfikacja`) - bez niego nikt nie dostanie roli.');
+    if (enable && settings.verifyOnly && !guild(i.guildId).panels.weryfikacja) return replyFail(i, 'Akceptacja regulaminu jest wyłączona, więc najpierw wyślij `/panel typ:weryfikacja` - bez niego nikt nie dostanie roli.');
     if (!i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)) return replyFail(i, 'Bot potrzebuje uprawnień **Administratora**, żeby zmieniać uprawnienia kanałów i nadawać role.');
     await i.deferReply({ flags: V2_EPHEMERAL });
     const r = await applyVerificationGate(i.guild, enable, { giveExisting: i.options.getBoolean('nadaj-obecnym') ?? false });
     const lines = enable
       ? [
-          row('👀 Widoczne od razu', `\`${r.gate}\` (witamy, zaproszenia, regulamin)`),
-          row('🔒 Widoczne po regulaminie', `\`${r.hidden}\``),
+          row('👀 Widoczne od razu', `\`${r.gate}\` (witamy, zaproszenia, regulamin, weryfikacja)`),
+          row('🔒 Widoczne po weryfikacji', `\`${r.hidden}\``),
           row('🛡️ Prywatne (bez zmian)', `\`${r.skipped}\``),
           i.options.getBoolean('nadaj-obecnym') ? row('✅ Rola dla obecnych członków', `\`${r.members}\``) : null,
         ]
@@ -7330,6 +7423,10 @@ async function route(i) {
     }
     if (i.isButton() && action === 'accept') {
       const roleId = guild(i.guildId).settings.rulesRoleId;
+      if (guild(i.guildId).settings.verifyOnly) {
+        const ch = guild(i.guildId).panels.weryfikacja?.channelId;
+        return replyFail(i, `Rolę dostaniesz po weryfikacji${ch ? ` na kanale <#${ch}>` : ''}.`);
+      }
       if (!roleId) return replyFail(i, 'Rola za regulamin nie jest ustawiona.');
       if (i.member.roles.cache.has(roleId)) return replyV2(i, notice(`### ✅ ${x} Regulamin już zaakceptowany`, colors.success));
       await i.member.roles.add(roleId, 'Akceptacja regulaminu');
@@ -8413,10 +8510,47 @@ async function verificationTest() {
     const off = await applyVerificationGate(fakeGuild, false);
     assert(off.shown === 3 && canSeeBefore(byId('czat')) && !canSeeBefore(byId('ticket')), 'wyłączenie: znów widoczne, prywatne dalej ukryte');
     assert(g.settings.verificationGate === false, 'zapisany stan');
+
+    // Weryfikacja linkiem: kanał z panelem widoczny od razu, link serwera, a po „tylko-link” regulamin nie daje roli.
+    chans.push(mkChannel('weryfikacja', 'weryfikacja'));
+    g.panels.weryfikacja = { channelId: 'weryfikacja', messageId: 'w' };
+    await applyVerificationGate(fakeGuild, true);
+    assert(canSeeBefore(byId('weryfikacja')) && !canSeeBefore(byId('czat')), 'kanał weryfikacji widoczny przed weryfikacją');
+    const panelJson = () => JSON.stringify(verifyPanel(g, null).toJSON());
+    assert(!panelJson().includes('"url":"https'), 'bez linku nie ma przycisku');
+    const link = defaultVerifyLinks['1553127669766295645'];
+    assert(verifyLinkError(link) === null && verifyLinkOf('1553127669766295645') === link, 'link TanieBoty');
+    assert(/https/.test(verifyLinkError('http://x.pl')) && /poprawny/.test(verifyLinkError('abc')) && /jednorazowy/.test(verifyLinkError('https://x.pl/callback?code=1')) && /512/.test(verifyLinkError(`https://x.pl/${'a'.repeat(520)}`)), 'złe linki odrzucone');
+    const refreshed = [];
+    const run = async (opts) => {
+      const i = {
+        guildId: GID,
+        replies: [],
+        client: { channels: { fetch: async (id) => ({ guild: {}, messages: { fetch: async (mid) => ({ edit: async (p) => refreshed.push([mid, JSON.stringify(p.components[0].toJSON())]) }) } }) } },
+        options: { getSubcommand: () => 'weryfikacja', getString: (n) => opts[n] ?? null, getBoolean: (n) => opts[n] ?? null, getChannel: () => null, getRole: () => null, getInteger: () => null },
+        reply(p) {
+          this.replies.push(JSON.stringify(p.components[0].toJSON()));
+          return Promise.resolve();
+        },
+      };
+      await commands.get('setup').execute(i);
+      return i.replies.at(-1);
+    };
+    assert((await run({ link: 'http://zly.pl' })).includes('https://') && !g.settings.verifyLink, 'zły link nie jest zapisywany');
+    await run({ link });
+    assert(g.settings.verifyLink === link && panelJson().includes('guilds.join') && panelJson().includes('dodamy Cię do nowego') && panelJson().includes('Nie widzimy Twojego hasła'), 'przycisk z linkiem i jasna informacja o zgodzie');
+    assert(JSON.stringify(rulesPanel(g, null).toJSON()).includes('rules:accept'), 'domyślnie regulamin dalej daje rolę');
+    await run({ 'tylko-link': true });
+    assert(g.settings.verifyOnly && refreshed.some(([mid, j]) => mid === 'r' && !j.includes('rules:accept')) && refreshed.some(([mid]) => mid === 'w'), 'tylko link: przycisk pod regulaminem znika, panele odświeżone');
+    g.settings.verifyLink = 'https://example.com/verify?scope=identify+email';
+    assert(!panelJson().includes('Nie widzimy') && !panelJson().includes('dodamy Cię'), 'przy innych zgodach panel nie obiecuje na wyrost');
+    delete g.panels.weryfikacja;
+    g.settings.verifyOnly = false;
+    assert((await run({ 'tylko-link': true })).includes('/panel typ:weryfikacja') && !g.settings.verifyOnly, 'bez panelu nie da się odciąć wejścia');
   } finally {
     delete store.guilds[GID];
   }
-  console.log('✅ Test weryfikacji: widoczne tylko witamy/zaproszenia/regulamin do akceptacji OK');
+  console.log('✅ Test weryfikacji: widoczne tylko witamy/zaproszenia/regulamin do akceptacji, weryfikacja linkiem OK');
 }
 
 // ─── Test boostów (symulacja) ──────────────────────────────────────────
