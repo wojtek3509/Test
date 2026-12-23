@@ -1111,9 +1111,9 @@ const rateText = (c) => c.rateText || fmtShort(c.rate);
 const rate50Text = (c) => (c.rate50 > 0 ? (c.rate50Text || fmtShort(c.rate50)) : rateText(c));
 
 /** Ile waluty za `pln` PLN (od 50 PLN — stawka 50+). */
-function receiveFor(c, pln) {
-  const rate = pln >= PROG_50 ? rate50Of(c) : c.rate;
-  return { amount: pln * rate, rate, plus50: pln >= PROG_50 && rate50Of(c) !== c.rate };
+function receiveFor(c, pln, paid = pln) { // paid: kwota przed prowizją — to ona decyduje o stawce 50+
+  const rate = paid >= PROG_50 ? rate50Of(c) : c.rate;
+  return { amount: Math.round(pln * rate * 100) / 100, rate, plus50: paid >= PROG_50 && rate50Of(c) !== c.rate };
 }
 
 /** Najmniej PLN, żeby dostać `want` waluty (do 50 PLN zwykła stawka, od 50 PLN — 50+). Zaokrąglone w górę do grosza. */
@@ -1538,7 +1538,7 @@ function bonusyView(g) {
   });
 }
 
-const quoteZakup = (c, m, pln) => { const fee = feeFor(m, pln); return { fee, r: receiveFor(c, pln - fee) }; };
+const quoteZakup = (c, m, pln) => { const fee = feeFor(m, pln); return { fee, r: receiveFor(c, pln - fee, pln) }; };
 const methodOf = (key) => PAYMENT_METHODS.find((m) => m.key === key) ?? null;
 const feeText = (m) => (m.fee ? `${m.fee}% prowizji${m.min ? ` (min. ${m.min} PLN)` : ''}` : '0% prowizji');
 /** Prowizja w PLN od kwoty (z minimum, nie więcej niż kwota). */
@@ -4556,7 +4556,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-21 (antyspam także dla realizatorów)');
+  console.log('🧩 Wersja bota: 2026-12-23 (stawka 50+ liczona od kwoty przed prowizją)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -4861,8 +4861,9 @@ function selfTest() {
   assert(!JSON.stringify(ticketCardView({ ...kb, fee: 0, metoda: 'BLIK' }, g).toJSON()).includes('Prowizja'), 'BLIK bez prowizji — bez wiersza');
   const q = quoteZakup(ls, methodOf('kodblik'), 30);
   assert(q.fee === 3 && q.r.amount === 283_500, 'zakup 30 PLN kodem BLIK: prowizja 3 PLN, 27 PLN × 10500');
+  { const q50 = quoteZakup({ rate: 10000, rate50: 10500 }, { fee: 15, min: 3 }, 50); assert(q50.fee === 7.5 && q50.r.amount === 446250 && q50.r.plus50, 'zakup 50 zł z prowizją 15% = 446 250 (stawka 50+)'); }
   const q2 = quoteZakup(ls, methodOf('mypsc'), 60);
-  assert(q2.fee === 15 && q2.r.amount === 472_500 && !q2.r.plus50, 'stawka 50+ od kwoty po prowizji');
+  assert(q2.fee === 15 && q2.r.amount === 495_000 && q2.r.plus50, 'stawka 50+ od kwoty przed prowizją');
   const om = JSON.stringify(ticketOpenModal(g, 'zakup').toJSON());
   assert(om.includes('Tworzenie ticketa') && om.includes('Za ile?') && om.includes('Przykład: 150') && om.includes('Na jakim serwerze?') && om.includes('Czym płacisz?') && om.includes('KOD BLIK - 10% prowizji (min. 3 PLN)') && om.includes('ANARCHIA LIFESTEAL'), 'okienko zakupu jak na screenie');
   const owner = (id, roles = []) => ({ id, guild: { ownerId: 'O' }, roles: { cache: new Set(roles) } });
