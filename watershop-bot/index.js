@@ -3285,7 +3285,7 @@ async function refreshRozliczenia(client, guildId, r) {
     await msg?.edit({ ...v2(settlementView(r, g)), attachments: [] }).catch(() => {});
   }
   const b = g.rozliczeniaBatches?.[r.batchId];
-  if (b?.messageId) {
+  if (b?.messageId && r.status !== 'cancelled') { // anulowanych nie ma na liście
     const ch = await client.channels.fetch(b.channelId).catch(() => null);
     const msg = ch ? await ch.messages.fetch(b.messageId).catch(() => null) : null;
     await msg?.edit({ ...v2(rozliczeniaListView(g, b), { allowedMentions: { parse: [] } }), attachments: [] }).catch(() => {});
@@ -3352,6 +3352,14 @@ function repairView(g, gid, plan) {
   });
 }
 
+/** Odpowiedź po długiej pracy: Discord przyjmuje ją tylko przez 15 min od komendy, potem idzie na DM. */
+async function replyLate(i, view) {
+  try { return await i.editReply({ ...v2(view), attachments: [] }); } catch (e) {
+    if (![50027, 10015, 10008, 10062].includes(e.code)) throw e;
+    return i.user.send(v2(view)).catch(() => console.log('Rozliczenia: praca skończona, ale odpowiedź nie doszła (minęło 15 min, DM zablokowane).'));
+  }
+}
+
 async function confirmRepair(i, gid, sig) {
   const g = guild(gid);
   if (!i.inGuild() || i.guildId !== gid || !isOwner(i.member, g)) return replyV2(i, fail('Rozliczenia robią tylko ownerzy.'));
@@ -3362,7 +3370,8 @@ async function confirmRepair(i, gid, sig) {
     const plan = planRepair(g);
     if (!plan) return i.editReply(v2(fail('Nie ma żadnych rozliczeń.')));
     if (plan.sig !== sig) return await sendRepairPreview(i, g, plan); // w międzyczasie ktoś zapłacił — pokaż jeszcze raz
-    return await i.editReply({ ...v2(ok(await applyRepair(i.guild, plan, i.user.id))), attachments: [] });
+    await i.editReply({ ...v2(notice(`### ${E.TIMER} × Naprawiam rozliczenia…\n> Przy wielu osobach może to potrwać kilkanaście minut. **Nie klikaj drugi raz** i nie restartuj bota — napiszę, gdy skończę.`)), attachments: [] });
+    return await replyLate(i, ok(await applyRepair(i.guild, plan, i.user.id)));
   } finally { rozlBusy.delete(gid); }
 }
 
@@ -4148,6 +4157,7 @@ async function runRozliczenia(i, g) {
   const dane = address;
   const ltcPrice = await ltcPricePln();
   const listCh = g.settings.rozliczeniaChannelId ? await i.guild.channels.fetch(g.settings.rozliczeniaChannelId).catch(() => null) : null;
+  await i.editReply(v2(notice(`### ${E.TIMER} × Wysyłam rozliczenia: **${sellers.length}** osób…\n> Może to potrwać kilkanaście minut. **Nie wpisuj komendy drugi raz** i nie restartuj bota — napiszę, gdy skończę.`)));
   const batchId = Date.now().toString(36);
   const ids = []; let dmOk = 0;
   for (const [sellerId, u] of sellers) {
@@ -4168,7 +4178,7 @@ async function runRozliczenia(i, g) {
     const msg = await listCh.send(v2(rozliczeniaListView(guild(i.guildId), batch), { allowedMentions: { parse: [] } })).catch(() => null);
     if (msg) updateGuild(i.guildId, (x) => { x.rozliczeniaBatches[batchId].messageId = msg.id; });
   }
-  return i.editReply(v2(ok(`Rozliczenia wysłane: **${ids.length}** sprzedawców (DM: ${dmOk}/${ids.length}) — do zapłaty mają **zawieszenie**.${g.settings.zawieszonyRoleId ? '' : ' (Ustaw rolę: `/ustawienia rozliczenia zawieszony:@rola`.)'}${listCh ? ` Lista: ${listCh}` : ' Ustaw kanał listy: `/ustawienia rozliczenia`.'}`)));
+  return replyLate(i, ok(`Rozliczenia wysłane: **${ids.length}** sprzedawców (DM: ${dmOk}/${ids.length}) — do zapłaty mają **zawieszenie**.${g.settings.zawieszonyRoleId ? '' : ' (Ustaw rolę: `/ustawienia rozliczenia zawieszony:@rola`.)'}${listCh ? ` Lista: ${listCh}` : ' Ustaw kanał listy: `/ustawienia rozliczenia`.'}`));
 }
 
 command(
@@ -4843,7 +4853,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-26 v5 (/akceptuj rozliczenia)');
+  console.log('🧩 Wersja bota: 2026-12-26 v6 (długie rozliczenia)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
