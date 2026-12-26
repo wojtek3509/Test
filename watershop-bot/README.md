@@ -214,7 +214,8 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
 - Przy **INNE** klient wpisuje, jaki to serwer.
 - `/ustawienia rozliczenia kanal: logi: zawieszony:@rola` — kanał listy rozliczeń, logi wpłat i rola **Zawieszony**.
   - Rolę Zawieszony utwórz sama. Odbierz jej wgląd w kategorie ticketów i kanał z panelem ticketów, jeśli nie chcesz, żeby je widziała.
-- `/rozliczenia wyslij adres:<adres LTC>` — każdy sprzedawca (bez ownerów) dostaje w DM kwotę w zł i w **LTC** (kurs z CoinGecko/CryptoCompare).
+- `/rozliczenia wyslij adres:<adres LTC>` — każdy sprzedawca (bez ownerów) dostaje w DM kwotę w zł i w **LTC** (kurs z CoinGecko/Coinbase).
+  - Kurs się zmienia, więc przycisk **Skopiuj kwotę LTC** przelicza kwotę po aktualnym kursie (jeśli ma ponad 5 min). Kwoty podane wcześniej dalej są uznawane.
   - Do czasu zapłaty: rola Zawieszony, zabrana ranga realizatora i limit, nie może tworzyć ticketów.
 - Sprzedawca klika **Wysłane** i wpisuje **TXID**. Bot sprawdza transakcję na blockchainie (litecoinspace.org, zapasowo BlockCypher): czy poszła na podany adres, czy jest nowsza niż rozliczenie, czy kwota zgadza się co do końcówki (każdy ma inną) i czy TXID nie był już użyty. Kwota zbliżona (min. 98%), ale niedokładna, czeka na **Akceptuj** ownera.
   - Po potwierdzeniu: ✅ na liście, rola Zawieszony zdjęta, ranga i limit wracają.

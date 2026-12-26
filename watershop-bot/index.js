@@ -2942,7 +2942,7 @@ function unsettledOf(g, sellerId) {
   return { ids: list.map(([id]) => id), count: list.length, obrot: sum((t) => t.pln), amount: sum((t) => t.dlaSklepu) };
 }
 
-// LTC: kurs (CoinGecko / CryptoCompare) i sprawdzanie transakcji na blockchainie (litecoinspace.org / BlockCypher).
+// LTC: kurs (CoinGecko / Coinbase) i sprawdzanie transakcji na blockchainie (litecoinspace.org / BlockCypher).
 const LTC_ADDRESS = /^((ltc1|ltcmweb1)[a-z0-9]{20,200}|[LM3][a-km-zA-HJ-NP-Z1-9]{25,40})$/;
 const cleanLtcAddress = (x) => String(x ?? '').replace(/\s+/g, '').replace(/^litecoin:/i, '').replace(/[?#].*$/, '');
 const ltcFixed = (n) => Number(n).toFixed(6);
@@ -2951,7 +2951,7 @@ async function ltcPricePln() {
   if (ltcPriceCache.pln && Date.now() - ltcPriceCache.at < 60_000) return ltcPriceCache.pln;
   for (const [url, pick] of [
     ['https://api.coingecko.com/api/v3/simple/price?ids=litecoin&vs_currencies=pln', (j) => j?.litecoin?.pln],
-    ['https://min-api.cryptocompare.com/data/price?fsym=LTC&tsyms=PLN', (j) => j?.PLN],
+    ['https://api.coinbase.com/v2/prices/LTC-PLN/spot', (j) => j?.data?.amount],
   ]) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(6000), headers: { accept: 'application/json' } });
@@ -2985,14 +2985,14 @@ async function checkLtcTx(txid, address) {
 }
 /** Czy wpłata pokrywa rozliczenie (2% luzu na kurs / zaokrąglenia). */
 async function ltcCovers(r, got) {
-  if (r.ltc) return got >= r.ltc * 0.98;
+  if (r.ltc) return got >= Math.min(...ltcQuotes(r)) * 0.98;
   const price = await ltcPricePln();
   return price ? got * price >= r.amount * 0.98 : false;
 }
 
 /** Kwota LTC z unikalną końcówką — żadne inne rozliczenie jej nie ma, więc wiadomo, czyja to wpłata. */
 function uniqueLtc(g, base) {
-  const used = new Set(Object.values(g.rozliczenia ?? {}).filter((r) => r.ltc).map((r) => Math.round(r.ltc * 1e6)));
+  const used = new Set(Object.values(g.rozliczenia ?? {}).flatMap(ltcQuotes).map((x) => Math.round(x * 1e6)));
   const micro = Math.ceil(base * 1e6);
   for (const range of [99, 999, 9999]) {
     const free = Array.from({ length: range }, (_, n) => micro + n + 1).filter((n) => !used.has(n));
@@ -3001,7 +3001,23 @@ function uniqueLtc(g, base) {
   return micro / 1e6;
 }
 const LTC_TIME_SLACK = 10 * 60_000; // zegary górników bywają lekko cofnięte
-const litoshi = (r) => Math.round(r.ltc * 1e8);
+/** Wszystkie kwoty LTC podane w tym rozliczeniu: aktualna i te sprzed przeliczenia kursu (mogły już zostać wysłane). */
+const ltcQuotes = (r) => [r.ltc, ...(r.ltcOld ?? [])].filter(Boolean);
+const paysExactly = (r, sat) => Boolean(r.ltcUnique) && ltcQuotes(r).some((x) => Math.round(x * 1e8) === sat);
+const LTC_QUOTE_FRESH = 5 * 60_000;
+/** Przelicza niezapłacone rozliczenie po aktualnym kursie (gdy kwota jest starsza niż 5 min). true = kwota się zmieniła. */
+async function requoteLtc(guildId, id) {
+  const stale = () => { const r = guild(guildId).rozliczenia[id]; return (r.status ?? 'pending') === 'pending' && Date.now() - (r.ltcAt ?? r.at) >= LTC_QUOTE_FRESH; };
+  if (!stale()) return false;
+  const price = await ltcPricePln();
+  if (!price || !stale()) return false; // brak kursu albo w międzyczasie zapłacone / przeliczone
+  updateGuild(guildId, (x) => {
+    const r = x.rozliczenia[id];
+    const ltc = uniqueLtc(x, r.amount / price);
+    Object.assign(r, { ltcOld: ltcQuotes(r), ltc, ltcUnique: true, ltcPrice: price, ltcAt: Date.now() });
+  });
+  return true;
+}
 /**
  * Ocena wpłaty. do: 'pay' (zaliczyć), 'wait' (czeka na potwierdzenie), 'manual' (decyduje owner), 'reject'.
  * Automatycznie przechodzi tylko dokładna, unikalna kwota wysłana po wystawieniu rozliczenia.
@@ -3013,8 +3029,8 @@ function judgeLtc(g, r, txid, res, covers) {
   if (!res.found) return { do: 'reject', why: 'Nie widzę tej transakcji na blockchainie Litecoin — sprawdź TXID.' };
   if (!(res.sat > 0)) return { do: 'reject', why: `Ta transakcja nie wysyła nic na adres ${code(r.address)}.` };
   if (res.confirmed && res.time && res.time < r.at - LTC_TIME_SLACK) return { do: 'reject', why: `Ta wpłata jest z ${ts(res.time, 'f')}, czyli **sprzed** tego rozliczenia (${ts(r.at, 'f')}).` };
-  if (r.ltcUnique && res.sat === litoshi(r)) return { do: !res.confirmed ? 'wait' : res.time ? 'pay' : 'manual' };
-  if (others.some((x) => x.status !== 'cancelled' && x.ltcUnique && x.address === r.address && res.sat === litoshi(x))) return { do: 'reject', why: 'Kwota tej wpłaty należy do **innego rozliczenia**.' };
+  if (paysExactly(r, res.sat)) return { do: !res.confirmed ? 'wait' : res.time ? 'pay' : 'manual' };
+  if (others.some((x) => x.status !== 'cancelled' && x.address === r.address && paysExactly(x, res.sat))) return { do: 'reject', why: 'Kwota tej wpłaty należy do **innego rozliczenia**.' };
   if (!covers) return { do: 'reject', why: `Na adres poszło ${code(`${ltcFixed(res.ltc)} LTC`)}, a rozliczenie to ${code(r.ltc ? `${ltcFixed(r.ltc)} LTC` : fmtPln(r.amount))}. Napisz do ownera.` };
   return { do: 'manual' };
 }
@@ -3179,7 +3195,7 @@ function settlementView(r, g, { forLog = false } = {}) {
       `> ${emojis.arrow} **Zrealizowane zakupy:** ${code(r.count)} na łączną kwotę ${code(fmtPln(r.obrot))}`,
       `> ${emojis.arrow} **Do oddania (procenty od serwerów):** **${code(fmtPln(r.amount))}**${r.procentAmount != null && r.procentAmount < r.amount ? ` • minimum ${fmtPln(MIN_ROZLICZENIE)} (z procentów: ${fmtPln(r.procentAmount)})` : ''}`,
       !forLog && status === 'pending' ? `> ${E.WARNING} **Termin:** ${ts(r.at + ROZL_WARN_AFTER, 'f')} (${ts(r.at + ROZL_WARN_AFTER, 'R')}) — po terminie **automatyczny warn**.` : null,
-      r.ltc ? `> ${E.LTC} **Kwota LTC:** **${code(`${ltcFixed(r.ltc)} LTC`)}** • kurs ${code(`1 LTC = ${fmtPln(r.ltcPrice)}`)}${r.ltcUnique && !forLog ? `\n> ${E.WARNING} Wyślij **dokładnie tyle** — końcówka jest tylko Twoja, po niej bot pozna wpłatę. Prowizję sieci dolicz osobno.` : ''}` : `> ${E.LTC} **Kwota LTC:** ${code('kurs niedostępny')} — wyślij równowartość **${code(fmtPln(r.amount))}**`,
+      r.ltc ? `> ${E.LTC} **Kwota LTC:** **${code(`${ltcFixed(r.ltc)} LTC`)}** • kurs ${code(`1 LTC = ${fmtPln(r.ltcPrice)}`)} z ${ts(r.ltcAt ?? r.at, 't')}${!forLog && status === 'pending' ? `\n> ${emojis.arrow} Płacisz później? Kliknij **Skopiuj kwotę LTC** — bot przeliczy ją po aktualnym kursie.` : ''}${r.ltcUnique && !forLog ? `\n> ${E.WARNING} Wyślij **dokładnie tyle** — końcówka jest tylko Twoja, po niej bot pozna wpłatę. Prowizję sieci dolicz osobno.` : ''}` : `> ${E.LTC} **Kwota LTC:** ${code('kurs niedostępny')} — wyślij równowartość **${code(fmtPln(r.amount))}**`,
       `> ${E.LTC} **Adres LTC:** ${code(r.address)}`,
       `> ${emojis.arrow} **Status:** ${rzStatus(r)}${r.txid ? ` • TXID ${code(`${r.txid.slice(0, 10)}…`)}` : ''}`,
       `> -# ${forLog ? `Wysłano ${ts(r.at, 'f')}.` : status === 'cancelled' ? 'Rozliczenie **anulowane**.' : status === 'paid' ? 'Rozliczenie **zapłacone** — zawieszenie zdjęte, dziękujemy!' : 'Do czasu zapłaty masz **zawieszenie** (bez rangi i limitu). Po wysłaniu LTC kliknij **Wysłane** i wpisz **TXID** — bot sam sprawdzi wpłatę na blockchainie.'}`,
@@ -3411,7 +3427,14 @@ async function handleRozl(i) {
   if (!r) return replyV2(i, fail('Nie znalazłem tego rozliczenia.'));
   if (r.status === 'cancelled') return replyV2(i, fail('To rozliczenie jest **anulowane** (wysłane drugi raz przez pomyłkę) — nic za nie nie płać.'));
   if (action === 'dane') return i.reply({ content: r.address, flags: MessageFlags.Ephemeral });
-  if (action === 'amt') return i.reply({ content: r.ltc ? ltcFixed(r.ltc) : r.amount.toFixed(2), flags: MessageFlags.Ephemeral });
+  if (action === 'amt') {
+    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const changed = await requoteLtc(guildId, id);
+    const now = guild(guildId).rozliczenia[id];
+    await i.editReply({ content: now.ltc ? ltcFixed(now.ltc) : now.amount.toFixed(2) });
+    if (changed) await refreshRozliczenia(i.client, guildId, now);
+    return;
+  }
   if (action === 'sent') {
     if (i.user.id !== r.sellerId) return replyV2(i, fail('To nie Twoje rozliczenie.'));
     if (r.status === 'paid') return replyV2(i, ok('Twoje rozliczenie jest już **zaakceptowane.**'));
@@ -4746,7 +4769,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-26 v2 (/rozliczenia napraw)');
+  console.log('🧩 Wersja bota: 2026-12-26 v3 (kwota LTC po aktualnym kursie)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -5077,6 +5100,11 @@ function selfTest() {
     const ug = { rozliczenia: {} };
     for (let n = 0; n < 150; n++) ug.rozliczenia[n] = { ltc: uniqueLtc(ug, 0.014) };
     assert(new Set(Object.values(ug.rozliczenia).map((x) => x.ltc)).size === 150, 'LTC: unikalne końcówki');
+    const q1 = { id: '1', address: A, at, amount: 5, ltc: 0.02895, ltcOld: [0.028715], ltcUnique: true, status: 'pending' };
+    const q2 = { ...q1, id: '2', ltc: 0.02899, ltcOld: [0.028716] };
+    const qg = { rozliczenia: { 1: q1, 2: q2 } };
+    const qv = (r, sat) => judgeLtc(qg, r, 'q', tx(sat), true).do;
+    assert(qv(q1, 2895000) === 'pay' && qv(q1, 2871500) === 'pay' && qv(q1, 2871600) === 'reject' && qv(q1, 2899000) === 'reject', 'LTC: po przeliczeniu kursu ważna też poprzednia kwota');
   }
   {
     const m = (ago, pings) => ({ at: now - ago, pings });
