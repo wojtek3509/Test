@@ -221,3 +221,7 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
   - Niepotwierdzone transakcje bot sprawdza co 2 minuty.
   - Owner może też ręcznie kliknąć **Akceptuj** w logach.
 - `/rozliczenia stan` — ile kto ma do oddania.
+
+## Naprawa rozliczeń
+
+`/rozliczenia napraw` (ownerzy) pokazuje, ile razy wysłano rozliczenia (wysłania w odstępie do 6 h), komu ile zostaje i co zostanie anulowane. Po kliknięciu bot anuluje podwójne, zdejmuje automatyczne warny za nie, pisze o tym w DM i wysyła listę od nowa. Zapłaconych i zgłoszonych nie anuluje. Działa też, gdy tylko usunięto listę. `/rozliczenia wyslij` nie da się użyć drugi raz przez godzinę.

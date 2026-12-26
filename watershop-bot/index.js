@@ -3014,7 +3014,7 @@ function judgeLtc(g, r, txid, res, covers) {
   if (!(res.sat > 0)) return { do: 'reject', why: `Ta transakcja nie wysyła nic na adres ${code(r.address)}.` };
   if (res.confirmed && res.time && res.time < r.at - LTC_TIME_SLACK) return { do: 'reject', why: `Ta wpłata jest z ${ts(res.time, 'f')}, czyli **sprzed** tego rozliczenia (${ts(r.at, 'f')}).` };
   if (r.ltcUnique && res.sat === litoshi(r)) return { do: !res.confirmed ? 'wait' : res.time ? 'pay' : 'manual' };
-  if (others.some((x) => x.ltcUnique && x.address === r.address && res.sat === litoshi(x))) return { do: 'reject', why: 'Kwota tej wpłaty należy do **innego rozliczenia**.' };
+  if (others.some((x) => x.status !== 'cancelled' && x.ltcUnique && x.address === r.address && res.sat === litoshi(x))) return { do: 'reject', why: 'Kwota tej wpłaty należy do **innego rozliczenia**.' };
   if (!covers) return { do: 'reject', why: `Na adres poszło ${code(`${ltcFixed(res.ltc)} LTC`)}, a rozliczenie to ${code(r.ltc ? `${ltcFixed(r.ltc)} LTC` : fmtPln(r.amount))}. Napisz do ownera.` };
   return { do: 'manual' };
 }
@@ -3032,7 +3032,7 @@ async function suspendForSettlement(dg, userId, rid) {
   if (g.settings.zawieszonyRoleId) await member.roles.add(g.settings.zawieszonyRoleId, 'Rozliczenie do zapłaty').catch((e) => console.error('Zawieszenie — rola Zawieszony:', e.message));
   if (member.nickname && LIMIT_RE.test(member.nickname)) await member.setNickname(stripLimit(member.nickname).slice(0, 32) || null, 'Rozliczenie do zapłaty').catch(() => {});
 }
-const unpaidOf = (g, userId) => Object.values(g.rozliczenia ?? {}).filter((r) => r.sellerId === userId && r.status !== 'paid');
+const unpaidOf = (g, userId) => Object.values(g.rozliczenia ?? {}).filter((r) => r.sellerId === userId && r.status !== 'paid' && r.status !== 'cancelled');
 /** Rangi zabrane na stałe (3/3 warny, /limit zabierz) — zapłata ani koniec urlopu już ich nie odda. */
 function forgetRanks(x, userId) {
   for (const r of unpaidOf(x, userId)) r.prev = { ...(r.prev ?? {}), hadSellerRole: false, limit: null };
@@ -3164,6 +3164,7 @@ async function giveWarn(dg, userId, byId, reason) {
 }
 
 const RZ_STATUS = {
+  cancelled: () => `${E.NO} **anulowane**`,
   pending: () => `${E.NO} **nie zapłacone**`,
   sent: () => `${E.TIMER} **wysłane** — czeka na potwierdzenie w blockchainie`,
   paid: () => `${E.YES} **zapłacone**`,
@@ -3174,16 +3175,16 @@ function settlementView(r, g, { forLog = false } = {}) {
   return panel({
     title: 'Rozliczenie', g,
     blocks: [[
-      forLog ? `> ${emojis.arrow} **Sprzedawca:** <@${r.sellerId}>` : `> ${emojis.arrow} **Hej <@${r.sellerId}>!** Masz nowe **rozliczenie** do opłacenia.`,
+      forLog ? `> ${emojis.arrow} **Sprzedawca:** <@${r.sellerId}>` : status === 'cancelled' ? `> ${emojis.arrow} **Nie płać tego rozliczenia** — wysłane drugi raz przez pomyłkę.` : `> ${emojis.arrow} **Hej <@${r.sellerId}>!** Masz nowe **rozliczenie** do opłacenia.`,
       `> ${emojis.arrow} **Zrealizowane zakupy:** ${code(r.count)} na łączną kwotę ${code(fmtPln(r.obrot))}`,
       `> ${emojis.arrow} **Do oddania (procenty od serwerów):** **${code(fmtPln(r.amount))}**${r.procentAmount != null && r.procentAmount < r.amount ? ` • minimum ${fmtPln(MIN_ROZLICZENIE)} (z procentów: ${fmtPln(r.procentAmount)})` : ''}`,
       !forLog && status === 'pending' ? `> ${E.WARNING} **Termin:** ${ts(r.at + ROZL_WARN_AFTER, 'f')} (${ts(r.at + ROZL_WARN_AFTER, 'R')}) — po terminie **automatyczny warn**.` : null,
       r.ltc ? `> ${E.LTC} **Kwota LTC:** **${code(`${ltcFixed(r.ltc)} LTC`)}** • kurs ${code(`1 LTC = ${fmtPln(r.ltcPrice)}`)}${r.ltcUnique && !forLog ? `\n> ${E.WARNING} Wyślij **dokładnie tyle** — końcówka jest tylko Twoja, po niej bot pozna wpłatę. Prowizję sieci dolicz osobno.` : ''}` : `> ${E.LTC} **Kwota LTC:** ${code('kurs niedostępny')} — wyślij równowartość **${code(fmtPln(r.amount))}**`,
       `> ${E.LTC} **Adres LTC:** ${code(r.address)}`,
       `> ${emojis.arrow} **Status:** ${rzStatus(r)}${r.txid ? ` • TXID ${code(`${r.txid.slice(0, 10)}…`)}` : ''}`,
-      `> -# ${forLog ? `Wysłano ${ts(r.at, 'f')}.` : status === 'paid' ? 'Rozliczenie **zapłacone** — zawieszenie zdjęte, dziękujemy!' : 'Do czasu zapłaty masz **zawieszenie** (bez rangi i limitu). Po wysłaniu LTC kliknij **Wysłane** i wpisz **TXID** — bot sam sprawdzi wpłatę na blockchainie.'}`,
+      `> -# ${forLog ? `Wysłano ${ts(r.at, 'f')}.` : status === 'cancelled' ? 'Rozliczenie **anulowane**.' : status === 'paid' ? 'Rozliczenie **zapłacone** — zawieszenie zdjęte, dziękujemy!' : 'Do czasu zapłaty masz **zawieszenie** (bez rangi i limitu). Po wysłaniu LTC kliknij **Wysłane** i wpisz **TXID** — bot sam sprawdzi wpłatę na blockchainie.'}`,
     ]],
-    rows: forLog || status === 'paid' ? [] : [[
+    rows: forLog || status === 'paid' || status === 'cancelled' ? [] : [[
       new ButtonBuilder().setCustomId(`rozl:dane:${r.guildId}:${r.id}`).setLabel('Skopiuj adres').setEmoji(em(E.PAYMENT)).setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`rozl:amt:${r.guildId}:${r.id}`).setLabel('Skopiuj kwotę LTC').setEmoji(em(E.LTC)).setStyle(ButtonStyle.Secondary),
       new ButtonBuilder().setCustomId(`rozl:sent:${r.guildId}:${r.id}`).setLabel(status === 'sent' ? 'Popraw TXID' : 'Wysłane').setEmoji(em(E.YES)).setStyle(ButtonStyle.Success),
@@ -3250,6 +3251,119 @@ async function refreshRozliczenia(client, guildId, r) {
   }
 }
 
+// ─── /rozliczenia napraw: rozliczenia wysłane kilka razy albo usunięta lista ───
+const ROZL_DUP_GAP = 6 * 60 * 60_000;  // wysłania w odstępie do 6 h = ta sama pomyłka
+const ROZL_RESEND_AFTER = 60 * 60_000; // kolejne wysłanie najwcześniej po godzinie
+const rozlBusy = new Set();            // serwery, na których rozliczenia właśnie się wysyłają / naprawiają
+
+/**
+ * Plan naprawy: { sends, rows, sig } albo null, gdy nie ma rozliczeń. Każdej osobie zostaje jedno rozliczenie
+ * (największa kwota; przy równych to już zapłacone, potem pierwsze). Zapłaconych i zgłoszonych nie anulujemy.
+ */
+function planRepair(g) {
+  const groups = new Map();
+  for (const r of Object.values(g.rozliczenia ?? {})) if (r.status !== 'cancelled') groups.set(r.batchId, [...(groups.get(r.batchId) ?? []), r]);
+  const all = [...groups].map(([id, list]) => ({ id, list, at: Math.min(...list.map((r) => r.at)) })).sort((a, b) => b.at - a.at);
+  if (!all.length) return null;
+  const sends = [all[0]];
+  while (all[sends.length] && sends.at(-1).at - all[sends.length].at <= ROZL_DUP_GAP) sends.push(all[sends.length]);
+  sends.reverse(); // od pierwszego
+  const rank = (r) => ({ paid: 2, sent: 1 })[r.status] ?? 0;
+  const bySeller = new Map();
+  for (const r of sends.flatMap((x) => x.list)) bySeller.set(r.sellerId, [...(bySeller.get(r.sellerId) ?? []), r]);
+  const rows = [...bySeller.values()].map((list) => {
+    const [keep, ...rest] = [...list].sort((a, b) => b.amount - a.amount || rank(b) - rank(a) || a.at - b.at);
+    return { keep, cancel: rest.filter((r) => rank(r) === 0), extra: rest.filter((r) => rank(r) > 0) };
+  }).sort((a, b) => b.keep.amount - a.keep.amount);
+  const sig = createHash('sha1').update(rows.flatMap((x) => [x.keep.id, ...x.cancel.map((c) => `-${c.id}`)]).join()).digest('hex').slice(0, 12);
+  return { sends, rows, sig };
+}
+
+function repairView(g, gid, plan) {
+  const sum = (l) => fmtPln(l.reduce((a, r) => a + r.amount, 0));
+  const cancel = plan.rows.flatMap((x) => x.cancel);
+  const extra = plan.rows.flatMap((x) => x.extra);
+  return panel({
+    title: 'Naprawa Rozliczeń', g,
+    blocks: [
+      plan.sends.map((x, n) => `> ${emojis.arrow} **${n + 1}. wysłanie** ${ts(x.at, 'f')}: **${x.list.length}** osób, ${code(sum(x.list))}`).join('\n'),
+      plan.rows.slice(0, 30).map((x) => `> <@${x.keep.sellerId}> · zostaje **${fmtPln(x.keep.amount)}** · ${rzStatus(x.keep)}${x.cancel.length ? ` · anulowane: ${x.cancel.map((c) => fmtPln(c.amount)).join(', ')}` : ''}${x.extra.length ? ` · ${E.WARNING} drugie już opłacane: ${x.extra.map((c) => fmtPln(c.amount)).join(', ')}` : ''}`).join('\n')
+        + (plan.rows.length > 30 ? `\n> …i ${plan.rows.length - 30} więcej` : ''),
+      [
+        `> ${emojis.arrow} **Zostaje:** ${plan.rows.length} rozliczeń na ${code(sum(plan.rows.map((x) => x.keep)))}`,
+        `> ${emojis.arrow} **Do anulowania:** ${cancel.length ? `${cancel.length} na ${code(sum(cancel))}` : code('nic')}`,
+        extra.length ? `> ${E.WARNING} Rozliczeń zapłaconych albo zgłoszonych nie anuluję — te **${extra.length}** sprawdź ręcznie.` : null,
+        '-# Po kliknięciu lista pojawi się na kanale rozliczeń od nowa. Nic się nie zmieni, dopóki nie klikniesz.',
+      ],
+    ],
+    rows: [[new ButtonBuilder().setCustomId(`rozl:napraw:${gid}:${plan.sig}`).setLabel(cancel.length ? 'Anuluj podwójne i wyślij listę' : 'Wyślij listę od nowa').setEmoji(em(E.YES)).setStyle(ButtonStyle.Success)]],
+  });
+}
+
+async function confirmRepair(i, gid, sig) {
+  const g = guild(gid);
+  if (!i.inGuild() || i.guildId !== gid || !isOwner(i.member, g)) return replyV2(i, fail('Rozliczenia robią tylko ownerzy.'));
+  if (rozlBusy.has(gid)) return replyV2(i, fail('Rozliczenia właśnie się wysyłają albo naprawiają — poczekaj chwilę.'));
+  rozlBusy.add(gid);
+  try {
+    await i.deferUpdate();
+    const plan = planRepair(g);
+    if (!plan) return i.editReply(v2(fail('Nie ma żadnych rozliczeń.')));
+    if (plan.sig !== sig) return i.editReply({ ...v2(repairView(g, gid, plan)), attachments: [] }); // w międzyczasie ktoś zapłacił — pokaż jeszcze raz
+    return await i.editReply({ ...v2(ok(await applyRepair(i.guild, plan, i.user.id))), attachments: [] });
+  } finally { rozlBusy.delete(gid); }
+}
+
+/** Anuluje podwójne, zdejmuje warny za nie, łączy resztę w jedną listę i wysyła ją na kanał. Zwraca podsumowanie. */
+async function applyRepair(dg, plan, byId) {
+  const client = dg.client;
+  const pairs = plan.rows.flatMap((x) => x.cancel.map((c) => [c, x.keep]));
+  const check = new Set(); let warnsOff = 0;
+  const main = plan.sends[0].id;
+  const oldBatches = plan.sends.map((x) => guild(dg.id).rozliczeniaBatches[x.id]).filter(Boolean).map((b) => ({ ...b }));
+  const g = updateGuild(dg.id, (x) => {
+    for (const [c, keep] of pairs) {
+      Object.assign(x.rozliczenia[c.id], { status: 'cancelled', cancelledBy: byId, cancelledAt: Date.now() });
+      // Zakupy: te z zostawionego rozliczenia idą do niego, pozostałe wracają do następnego rozliczenia.
+      for (const tid of c.tickets ?? []) {
+        const t = x.tickets[tid];
+        if (!t) continue;
+        if (keep.tickets?.includes(tid)) t.rozlId = keep.id; else if (t.rozlId === c.id) delete t.rozlId;
+      }
+      if (c.autoWarned) {
+        const list = x.warns[c.sellerId] ?? [];
+        const at = list.findIndex((w) => w.by === 'auto' && Math.abs(w.at - c.autoWarned) < 5000 && w.reason.includes(fmtPln(c.amount)));
+        if (at >= 0) { if (list.length >= MAX_WARNS) check.add(c.sellerId); list.splice(at, 1); warnsOff++; }
+      }
+    }
+    const kept = plan.rows.flatMap((r) => [r.keep, ...r.extra]);
+    for (const r of kept) x.rozliczenia[r.id].batchId = main;
+    for (const s of plan.sends) if (s.id !== main) delete x.rozliczeniaBatches[s.id];
+    x.rozliczeniaBatches[main] = { ...(x.rozliczeniaBatches[main] ?? {}), id: main, guildId: dg.id, ids: kept.map((r) => r.id), at: plan.sends[0].at, dane: kept[0].dane, address: kept[0].address, messageId: null };
+  });
+  // Zostaje tylko jedna, nowa lista.
+  for (const b of oldBatches) {
+    if (!b.messageId) continue;
+    const ch = await client.channels.fetch(b.channelId).catch(() => null);
+    await ch?.messages.delete(b.messageId).catch(() => {});
+  }
+  const listCh = g.settings.rozliczeniaChannelId ? await dg.channels.fetch(g.settings.rozliczeniaChannelId).catch(() => null) : null;
+  const msg = await listCh?.send(v2(rozliczeniaListView(g, g.rozliczeniaBatches[main]), { allowedMentions: { parse: [] } })).catch((e) => { console.error('Lista rozliczeń:', e.message); return null; });
+  if (msg) updateGuild(dg.id, (x) => Object.assign(x.rozliczeniaBatches[main], { channelId: listCh.id, messageId: msg.id }));
+  for (const [c, keep] of pairs) {
+    await unsuspendAfterSettlement(dg, c); // zapamiętana ranga i limit przechodzą na zostawione rozliczenie (albo wracają, gdy już zapłacone)
+    await refreshRozliczenia(client, dg.id, c);
+    const u = await client.users.fetch(c.sellerId).catch(() => null);
+    await u?.send(v2(notice(`### ${E.WARNING} × Rozliczenie na **${fmtPln(c.amount)}** anulowane — wysłało się drugi raz przez pomyłkę.\n> ${keep.status === 'paid' ? 'Twoje rozliczenie jest już zapłacone, nic więcej nie płać.' : `Do zapłaty masz tylko **${fmtPln(keep.amount)}**${keep.ltc ? ` (${code(`${ltcFixed(keep.ltc)} LTC`)})` : ''}.`}`))).catch(() => {});
+  }
+  return [
+    `Naprawione: anulowane **${pairs.length}**, zostaje **${plan.rows.length}** rozliczeń.`,
+    msg ? `Lista: ${msg.url}` : 'Listy nie wysłałem — ustaw kanał `/ustawienia rozliczenia kanal:` i wpisz `/rozliczenia napraw` jeszcze raz.',
+    warnsOff ? `Zdjęte automatyczne warny za podwójne: **${warnsOff}**.` : null,
+    check.size ? `${E.WARNING} Mieli 3/3 warny, sprawdź im rangę i limit: ${[...check].map((id) => `<@${id}>`).join(', ')}` : null,
+  ].filter(Boolean).join('\n');
+}
+
 async function handleRozl(i) {
   const [, action, guildId, id] = i.customId.split(':');
   const g = guild(guildId);
@@ -3260,8 +3374,10 @@ async function handleRozl(i) {
     if (r.status === 'paid') return replyV2(i, ok('Twoje rozliczenie jest już **zaakceptowane.**'));
     return i.showModal(potwierdzenieModal(guildId, r.id));
   }
+  if (action === 'napraw') return confirmRepair(i, guildId, id);
   const r = g.rozliczenia?.[id];
   if (!r) return replyV2(i, fail('Nie znalazłem tego rozliczenia.'));
+  if (r.status === 'cancelled') return replyV2(i, fail('To rozliczenie jest **anulowane** (wysłane drugi raz przez pomyłkę) — nic za nie nie płać.'));
   if (action === 'dane') return i.reply({ content: r.address, flags: MessageFlags.Ephemeral });
   if (action === 'amt') return i.reply({ content: r.ltc ? ltcFixed(r.ltc) : r.amount.toFixed(2), flags: MessageFlags.Ephemeral });
   if (action === 'sent') {
@@ -3277,6 +3393,7 @@ async function handleRozl(i) {
     await i.deferReply({ flags: V2_EPHEMERAL });
     const res = await checkLtcTx(txid, r.address);
     const covers = res?.found ? await ltcCovers(r, res.ltc) : false;
+    if (guild(guildId).rozliczenia[id].status === 'cancelled') return i.editReply(v2(fail('To rozliczenie zostało właśnie **anulowane** — nic za nie nie płać.')));
     if (guild(guildId).rozliczenia[id].status === 'paid') return i.editReply(v2(ok('Twoje rozliczenie jest już **zaakceptowane.**')));
     const verdict = judgeLtc(guild(guildId), r, txid, res, covers);
     if (verdict.do === 'reject') return i.editReply(v2(fail(verdict.why)));
@@ -3860,52 +3977,68 @@ command(
     .setName('rozliczenia').setDescription('Rozliczenia sprzedawców (procent od zrealizowanych zakupów)').setDMPermission(false)
     .addSubcommand((s) => s.setName('wyslij').setDescription('Wyślij rozliczenia wszystkim sprzedawcom w DM')
       .addStringOption((o) => o.setName('adres').setDescription('Adres LTC, na który sprzedawcy mają wysłać').setRequired(true).setMaxLength(250)))
-    .addSubcommand((s) => s.setName('stan').setDescription('Kto ile ma do oddania od ostatniego rozliczenia')),
+    .addSubcommand((s) => s.setName('stan').setDescription('Kto ile ma do oddania od ostatniego rozliczenia'))
+    .addSubcommand((s) => s.setName('napraw').setDescription('Anuluj rozliczenia wysłane dwa razy i wyślij usuniętą listę od nowa')),
   async (i) => {
     const g = guild(i.guildId);
     if (!isOwner(i.member, g)) return replyV2(i, fail('Rozliczenia robią tylko ownerzy.'));
-    // Ownerzy nie płacą rozliczeń.
-    const ownerIds = new Set();
-    for (const id of new Set(Object.values(g.tickets).map((t) => t.sellerId).filter(Boolean))) {
-      const m = await i.guild.members.fetch(id).catch(() => null);
-      if (m && isOwner(m, g)) ownerIds.add(id);
+    const sub = i.options.getSubcommand();
+    if (sub === 'napraw') {
+      const plan = planRepair(g);
+      return replyV2(i, plan ? repairView(g, i.guildId, plan) : fail('Nie ma żadnych rozliczeń.'));
     }
-    if (i.options.getSubcommand() !== 'stan' && !i.deferred) await i.deferReply({ flags: V2_EPHEMERAL });
-    // Każdy realizator płaci min. 5 zł — także ten, kto nic nie zrobił.
-    const sellers = (await zarobkiRows(i.guild)).map((r) => { const u = unsettledOf(g, r.id); return [r.id, { ...u, procentAmount: u.amount, amount: r.amount }]; });
-    if (i.options.getSubcommand() === 'stan') {
-      await i.deferReply({ flags: V2_EPHEMERAL }).catch(() => {});
-      return i.editReply(v2(zarobkiView(g, await zarobkiRows(i.guild), 0)));
-    }
-    if (!sellers.length) return i.editReply(v2(fail('Brak realizatorów do rozliczenia — ustaw rangę realizatora: `/ustawienia tickety realizator:`.')));
-    const address = cleanLtcAddress(i.options.getString('adres'));
-    if (!LTC_ADDRESS.test(address)) return i.editReply(v2(fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120) || 'pusty')} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`)));
-    const dane = address;
-    const ltcPrice = await ltcPricePln();
-    const listCh = g.settings.rozliczeniaChannelId ? await i.guild.channels.fetch(g.settings.rozliczeniaChannelId).catch(() => null) : null;
-    const batchId = Date.now().toString(36);
-    const ids = []; let dmOk = 0;
-    for (const [sellerId, u] of sellers) {
-      const r = { id: `${batchId}${sellerId.slice(-4)}`, guildId: i.guildId, batchId, sellerId, amount: u.amount, procentAmount: u.procentAmount, obrot: u.obrot, count: u.count, tickets: u.ids, dane, address, ltc: ltcPrice ? uniqueLtc(guild(i.guildId), u.amount / ltcPrice) : null, ltcUnique: Boolean(ltcPrice), ltcPrice, by: i.user.id, at: Date.now(), status: 'pending' };
-      const user = await i.client.users.fetch(sellerId).catch(() => null);
-      const dm = user ? await user.send(v2(settlementView(r, g))).catch(() => null) : null;
-      if (dm) dmOk++;
-      Object.assign(r, { dm: Boolean(dm), dmChannelId: dm?.channelId ?? null, dmMessageId: dm?.id ?? null });
-      ids.push(r.id);
-      updateGuild(i.guildId, (x) => { x.rozliczenia[r.id] = r; for (const tid of u.ids) if (x.tickets[tid]) x.tickets[tid].rozlId = r.id; });
-      await suspendForSettlement(i.guild, sellerId, r.id);
-    }
-    // Ownerzy: ich zakupy liczą się od nowa (bez rozliczenia).
-    updateGuild(i.guildId, (x) => { for (const t of Object.values(x.tickets)) if (t.status === 'done' && ownerIds.has(t.sellerId) && !t.rozlId) t.rozlId = 'owner'; });
-    const batch = { id: batchId, guildId: i.guildId, ids, at: Date.now(), dane, address, channelId: listCh?.id ?? null, messageId: null };
-    updateGuild(i.guildId, (x) => { x.rozliczeniaBatches[batchId] = batch; });
-    if (listCh) {
-      const msg = await listCh.send(v2(rozliczeniaListView(guild(i.guildId), batch), { allowedMentions: { parse: [] } })).catch(() => null);
-      if (msg) updateGuild(i.guildId, (x) => { x.rozliczeniaBatches[batchId].messageId = msg.id; });
-    }
-    return i.editReply(v2(ok(`Rozliczenia wysłane: **${ids.length}** sprzedawców (DM: ${dmOk}/${ids.length}) — do zapłaty mają **zawieszenie**.${g.settings.zawieszonyRoleId ? '' : ' (Ustaw rolę: `/ustawienia rozliczenia zawieszony:@rola`.)'}${listCh ? ` Lista: ${listCh}` : ' Ustaw kanał listy: `/ustawienia rozliczenia`.'}`)));
+    if (sub !== 'wyslij') return runRozliczenia(i, g);
+    if (rozlBusy.has(i.guildId)) return replyV2(i, fail('Rozliczenia **już się wysyłają** — poczekaj chwilę.'));
+    const lastAt = Math.max(0, ...Object.values(g.rozliczenia ?? {}).filter((r) => r.status !== 'cancelled').map((r) => r.at));
+    if (Date.now() - lastAt < ROZL_RESEND_AFTER) return replyV2(i, fail(`Rozliczenia były wysłane ${ts(lastAt, 'R')}. Kolejne najwcześniej ${ts(lastAt + ROZL_RESEND_AFTER, 'R')}. Zniknęła lista? Wpisz \`/rozliczenia napraw\`.`));
+    rozlBusy.add(i.guildId);
+    try { return await runRozliczenia(i, g); } finally { rozlBusy.delete(i.guildId); }
   },
 );
+
+/** /rozliczenia wyslij i stan. */
+async function runRozliczenia(i, g) {
+  // Ownerzy nie płacą rozliczeń.
+  const ownerIds = new Set();
+  for (const id of new Set(Object.values(g.tickets).map((t) => t.sellerId).filter(Boolean))) {
+    const m = await i.guild.members.fetch(id).catch(() => null);
+    if (m && isOwner(m, g)) ownerIds.add(id);
+  }
+  if (i.options.getSubcommand() !== 'stan' && !i.deferred) await i.deferReply({ flags: V2_EPHEMERAL });
+  // Każdy realizator płaci min. 5 zł — także ten, kto nic nie zrobił.
+  const sellers = (await zarobkiRows(i.guild)).map((r) => { const u = unsettledOf(g, r.id); return [r.id, { ...u, procentAmount: u.amount, amount: r.amount }]; });
+  if (i.options.getSubcommand() === 'stan') {
+    await i.deferReply({ flags: V2_EPHEMERAL }).catch(() => {});
+    return i.editReply(v2(zarobkiView(g, await zarobkiRows(i.guild), 0)));
+  }
+  if (!sellers.length) return i.editReply(v2(fail('Brak realizatorów do rozliczenia — ustaw rangę realizatora: `/ustawienia tickety realizator:`.')));
+  const address = cleanLtcAddress(i.options.getString('adres'));
+  if (!LTC_ADDRESS.test(address)) return i.editReply(v2(fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120) || 'pusty')} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`)));
+  const dane = address;
+  const ltcPrice = await ltcPricePln();
+  const listCh = g.settings.rozliczeniaChannelId ? await i.guild.channels.fetch(g.settings.rozliczeniaChannelId).catch(() => null) : null;
+  const batchId = Date.now().toString(36);
+  const ids = []; let dmOk = 0;
+  for (const [sellerId, u] of sellers) {
+    const r = { id: `${batchId}${sellerId.slice(-4)}`, guildId: i.guildId, batchId, sellerId, amount: u.amount, procentAmount: u.procentAmount, obrot: u.obrot, count: u.count, tickets: u.ids, dane, address, ltc: ltcPrice ? uniqueLtc(guild(i.guildId), u.amount / ltcPrice) : null, ltcUnique: Boolean(ltcPrice), ltcPrice, by: i.user.id, at: Date.now(), status: 'pending' };
+    const user = await i.client.users.fetch(sellerId).catch(() => null);
+    const dm = user ? await user.send(v2(settlementView(r, g))).catch(() => null) : null;
+    if (dm) dmOk++;
+    Object.assign(r, { dm: Boolean(dm), dmChannelId: dm?.channelId ?? null, dmMessageId: dm?.id ?? null });
+    ids.push(r.id);
+    updateGuild(i.guildId, (x) => { x.rozliczenia[r.id] = r; for (const tid of u.ids) if (x.tickets[tid]) x.tickets[tid].rozlId = r.id; });
+    await suspendForSettlement(i.guild, sellerId, r.id);
+  }
+  // Ownerzy: ich zakupy liczą się od nowa (bez rozliczenia).
+  updateGuild(i.guildId, (x) => { for (const t of Object.values(x.tickets)) if (t.status === 'done' && ownerIds.has(t.sellerId) && !t.rozlId) t.rozlId = 'owner'; });
+  const batch = { id: batchId, guildId: i.guildId, ids, at: Date.now(), dane, address, channelId: listCh?.id ?? null, messageId: null };
+  updateGuild(i.guildId, (x) => { x.rozliczeniaBatches[batchId] = batch; });
+  if (listCh) {
+    const msg = await listCh.send(v2(rozliczeniaListView(guild(i.guildId), batch), { allowedMentions: { parse: [] } })).catch(() => null);
+    if (msg) updateGuild(i.guildId, (x) => { x.rozliczeniaBatches[batchId].messageId = msg.id; });
+  }
+  return i.editReply(v2(ok(`Rozliczenia wysłane: **${ids.length}** sprzedawców (DM: ${dmOk}/${ids.length}) — do zapłaty mają **zawieszenie**.${g.settings.zawieszonyRoleId ? '' : ' (Ustaw rolę: `/ustawienia rozliczenia zawieszony:@rola`.)'}${listCh ? ` Lista: ${listCh}` : ' Ustaw kanał listy: `/ustawienia rozliczenia`.'}`)));
+}
 
 command(
   new SlashCommandBuilder()
@@ -4579,7 +4712,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-23 (weryfikacja linkiem)');
+  console.log('🧩 Wersja bota: 2026-12-26 (/rozliczenia napraw)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
