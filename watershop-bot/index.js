@@ -3264,7 +3264,7 @@ function paymentLogView(r, g) {
       r.ltc ? `> ${emojis.arrow} **Kwota LTC:** ${code(`${ltcFixed(r.ltc)} LTC`)}` : null,
       `> ${emojis.arrow} **TXID:** ${r.txid ? `[${r.txid.slice(0, 16)}…](https://litecoinspace.org/tx/${r.txid})` : code('-')}`,
       r.chainNote ? `> ${emojis.arrow} **Blockchain:** ${r.chainNote}` : null,
-      `> ${emojis.arrow} **Zgłoszono:** ${ts(r.sentAt, 'f')}`,
+      r.sentAt ? `> ${emojis.arrow} **Zgłoszono:** ${ts(r.sentAt, 'f')}` : `> ${emojis.arrow} **Płatność:** poza botem — zaakceptowana komendą`,
       paid ? `> ${emojis.arrow} **Potwierdził:** ${r.acceptedBy === 'blockchain' ? code('blockchain (automatycznie)') : `<@${r.acceptedBy}>`} • ${ts(r.acceptedAt, 'f')}` : r.status === 'pending' ? '> -# Wpłata odrzucona — sprzedawca musi podać poprawny TXID.'
         : r.manual ? '> -# Bot **nie** zaliczy jej sam. Sprawdź transakcję i kliknij **Akceptuj**, jeśli się zgadza.'
           : '> -# Bot sprawdza transakcję co 2 min i sam ją zaakceptuje po potwierdzeniu. Coś nie tak? **Owner** może kliknąć **Akceptuj.**',
@@ -3416,6 +3416,22 @@ async function applyRepair(dg, plan, byId) {
   ].filter(Boolean).join('\n');
 }
 
+/** Akceptacja z komendy: ktoś zapłacił inaczej (BLIK, gotówka, LTC bez TXID). Zwraca tekst dla ownera. */
+async function acceptByCommand(client, guildId, id, byId) {
+  const before = guild(guildId).rozliczenia[id];
+  if (!before || before.status === 'cancelled') return fail('To rozliczenie jest **anulowane**.');
+  if (before.status === 'paid') return fail('To rozliczenie jest już **zaakceptowane.**');
+  const r = await markPaid(client, guildId, id, byId);
+  const g = guild(guildId);
+  const logId = g.settings.rozliczeniaLogChannelId;
+  if (logId && !r.logMessageId) {
+    const ch = await client.channels.fetch(logId).catch(() => null);
+    const msg = await ch?.send(v2(paymentLogView(r, g), { allowedMentions: { parse: [] } })).catch((e) => { console.error('Log rozliczeń:', e.message); return null; });
+    if (msg) updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { logChannelId: msg.channelId, logMessageId: msg.id }));
+  }
+  const left = unpaidOf(g, r.sellerId);
+  return ok(`Rozliczenie <@${r.sellerId}> na **${fmtPln(r.amount)}** zaakceptowane${left.length ? `.\n> ${E.WARNING} Ma jeszcze niezapłacone: **${left.map((o) => fmtPln(o.amount)).join(', ')}**, więc zawieszenie trwa. Jeśli to podwójne, wpisz \`/rozliczenia napraw\`.` : ` — ${r.paidText}.`}`);
+}
 async function handleRozl(i) {
   const [, action, guildId, id] = i.customId.split(':');
   const g = guild(guildId);
@@ -3479,6 +3495,11 @@ async function handleRozl(i) {
     await refreshRozliczenia(i.client, guildId, guild(guildId).rozliczenia[id]);
     if (verdict.do === 'manual') return i.editReply(v2(ok('Zgłoszone, ale kwota nie jest **dokładnie** taka jak w rozliczeniu, więc wpłatę musi sprawdzić i zaakceptować **owner**.')));
     return i.editReply(v2(ok(`Zgłoszone! ${res ? 'Transakcja jest w sieci — czeka na **potwierdzenie**.' : 'Nie mogę teraz połączyć się z blockchainem.'} Bot sprawdza co 2 min i sam zdejmie zawieszenie.`)));
+  }
+  if (action === 'cmdacc' && !r.test) {
+    if (!i.inGuild() || i.guildId !== guildId || !isOwner(i.member, g)) return replyV2(i, fail('Wpłaty akceptują tylko **ownerzy.**'));
+    await i.deferUpdate();
+    return i.editReply({ ...v2(await acceptByCommand(i.client, guildId, id, i.user.id)), attachments: [] });
   }
   if (action === 'accept' && !r.test) {
     if (!i.inGuild() || !isOwner(i.member, g)) return replyV2(i, fail('Wpłaty akceptują tylko **ownerzy.**'));
@@ -4065,6 +4086,29 @@ command(
     if (Date.now() - lastAt < ROZL_RESEND_AFTER) return replyV2(i, fail(`Rozliczenia były wysłane ${ts(lastAt, 'R')}. Kolejne najwcześniej ${ts(lastAt + ROZL_RESEND_AFTER, 'R')}. Zniknęła lista? Wpisz \`/rozliczenia napraw\`.`));
     rozlBusy.add(i.guildId);
     try { return await runRozliczenia(i, g); } finally { rozlBusy.delete(i.guildId); }
+  },
+);
+
+command(
+  new SlashCommandBuilder()
+    .setName('akceptuj').setDescription('Akceptowanie wpłat (ownerzy)').setDMPermission(false)
+    .addSubcommand((s) => s.setName('rozliczenia').setDescription('Zaakceptuj rozliczenie, gdy ktoś zapłacił inaczej niż przez bota')
+      .addUserOption((o) => o.setName('osoba').setDescription('Kto zapłacił').setRequired(true))),
+  async (i) => {
+    const g = guild(i.guildId);
+    if (!isOwner(i.member, g)) return replyV2(i, fail('Wpłaty akceptują tylko **ownerzy.**'));
+    const kto = i.options.getUser('osoba');
+    const list = unpaidOf(g, kto.id).sort((a, b) => b.amount - a.amount || a.at - b.at);
+    if (!list.length) return replyV2(i, fail(`<@${kto.id}> nie ma niezapłaconego rozliczenia.`));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    if (list.length === 1) return i.editReply(v2(await acceptByCommand(i.client, i.guildId, list[0].id, i.user.id)));
+    // Kilka niezapłaconych (np. wysłane dwa razy) — owner wybiera, które opłacono.
+    const shown = list.slice(0, 5);
+    return i.editReply(v2(panel({
+      title: 'Które Rozliczenie?', g,
+      blocks: [[`> <@${kto.id}> ma **${list.length}** niezapłacone. Kliknij to, za które zapłacił:`, ...shown.map((r, n) => `> **${n + 1}.** ${code(fmtPln(r.amount))} · wysłane ${ts(r.at, 'f')} · ${rzStatus(r)}`)]],
+      rows: [shown.map((r, n) => new ButtonBuilder().setCustomId(`rozl:cmdacc:${i.guildId}:${r.id}`).setLabel(`${n + 1}. ${fmtPln(r.amount)}`).setEmoji(em(E.YES)).setStyle(ButtonStyle.Success))],
+    })));
   },
 );
 
@@ -4799,7 +4843,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-26 v4 (/rozliczenia test)');
+  console.log('🧩 Wersja bota: 2026-12-26 v5 (/akceptuj rozliczenia)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);

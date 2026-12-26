@@ -223,6 +223,10 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
   - Owner może też ręcznie kliknąć **Akceptuj** w logach.
 - `/rozliczenia stan` — ile kto ma do oddania.
 
+## Akceptowanie rozliczeń komendą
+
+`/akceptuj rozliczenia osoba:` (ownerzy) zalicza rozliczenie zapłacone poza botem, także wysłane wcześniej. Gdy osoba ma kilka niezapłaconych, bot pyta, które opłacono.
+
 ## Test rozliczenia
 
 `/rozliczenia test` (ownerzy) wysyła przykładowe rozliczenie na 5 zł tylko do Ciebie na DM. Przyciski działają jak w prawdziwym, a po wpisaniu TXID bot mówi, czy zaliczyłby wpłatę. Nie daje zawieszenia ani warna i nie trafia na listę. `adres:` jest opcjonalny.
