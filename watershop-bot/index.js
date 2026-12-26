@@ -3192,6 +3192,27 @@ function settlementView(r, g, { forLog = false } = {}) {
   });
 }
 
+/** Discord: max 4000 znaków tekstu w jednej wiadomości. Tnie wiersze na kawałki, które się mieszczą. */
+function textPages(rows, max) {
+  const pages = [[]]; let len = 0;
+  for (const row of rows) {
+    if (len + row.length + 1 > max && pages.at(-1).length) { pages.push([]); len = 0; }
+    pages.at(-1).push(row); len += row.length + 1;
+  }
+  return pages.map((x) => x.join('\n'));
+}
+const ROZL_LIST_MAX = 3000; // reszta limitu zostaje na nagłówek i stopkę
+function rozliczeniaRows(rows) {
+  const full = rows.map((r, n) => `\`${String(n + 1).padStart(2, '0')}\` · <@${r.sellerId}> · **${fmtPln(r.amount)}** · ${rzStatus(r)}${r.dm === false && (r.status ?? 'pending') === 'pending' ? ' · DM zablokowane — zgłoś przyciskiem' : ''}`).join('\n');
+  if (full.length <= ROZL_LIST_MAX) return full || '> Brak rozliczeń.';
+  // Dużo osób: status raz nad grupą, żeby zmieścili się wszyscy.
+  const lines = ['pending', 'sent', 'paid'].flatMap((st) => {
+    const part = rows.filter((r) => (r.status ?? 'pending') === st);
+    return part.length ? [`${RZ_STATUS[st]()} (${part.length})`, ...part.map((r) => `<@${r.sellerId}> · **${fmtPln(r.amount)}**${st === 'pending' && r.dm === false ? ' · brak DM' : ''}`)] : [];
+  });
+  const [first, ...rest] = textPages(lines, ROZL_LIST_MAX);
+  return rest.length ? `${first}\n-# …i ${rest.join('\n').split('\n').filter((x) => x.startsWith('<@')).length} więcej` : first;
+}
 function rozliczeniaListView(g, batch) {
   const rows = batch.ids.map((rid) => g.rozliczenia?.[rid]).filter(Boolean).sort((a, b) => b.amount - a.amount);
   const paid = rows.filter((r) => r.status === 'paid');
@@ -3206,7 +3227,7 @@ function rozliczeniaListView(g, batch) {
         `> **${emojis.arrow} ×** Do zapłaty łącznie ${code(fmtPln(total))} · zostało ${code(fmtPln(left))}`,
         `> -# Adres LTC: ${code(batch.address ?? '-')} · kwotę w LTC każdy ma w DM. Kto zapłaci (potwierdzenie na blockchainie) — dostaje ✅ i wraca mu ranga z limitem.`,
       ],
-      rows.slice(0, 30).map((r, n) => `\`${String(n + 1).padStart(2, '0')}\` · <@${r.sellerId}> · **${fmtPln(r.amount)}** · ${rzStatus(r)}${r.dm === false && (r.status ?? 'pending') === 'pending' ? ' · DM zablokowane — zgłoś przyciskiem' : ''}`).join('\n') || '> Brak rozliczeń.',
+      rozliczeniaRows(rows),
     ],
     rows: [[new ButtonBuilder().setCustomId(`rozl:report:${batch.guildId}:${batch.id}`).setLabel(all ? 'Wszyscy zapłacili' : 'Wysłałem — wpisz TXID')
       .setEmoji(em(E.MONEY)).setStyle(all ? ButtonStyle.Secondary : ButtonStyle.Success).setDisabled(all)]],
@@ -3279,6 +3300,19 @@ function planRepair(g) {
   return { sends, rows, sig };
 }
 
+/** Osoby z planu naprawy — tyle wiadomości, ile trzeba. */
+function repairPeopleViews(g, plan) {
+  const st = { pending: 'nie zapłacone', sent: 'wysłane', paid: 'zapłacone' };
+  const rows = plan.rows.map((x) => `<@${x.keep.sellerId}> zostaje **${fmtPln(x.keep.amount)}** (${st[x.keep.status ?? 'pending']})${x.cancel.length ? ` · anulowane ${x.cancel.map((c) => fmtPln(c.amount)).join(', ')}` : ''}${x.extra.length ? ` · ⚠️ drugie ${x.extra.map((c) => `${fmtPln(c.amount)} ${st[c.status]}`).join(', ')}` : ''}`);
+  return textPages(rows, ROZL_LIST_MAX).map((text, n, all) => panel({ title: all.length > 1 ? `Kto Ile Płaci ${n + 1}/${all.length}` : 'Kto Ile Płaci', g, blocks: [text] }));
+}
+/** Podgląd: najpierw osoby, na końcu podsumowanie z przyciskiem. */
+async function sendRepairPreview(i, g, plan) {
+  const views = [...repairPeopleViews(g, plan), repairView(g, i.guildId, plan)];
+  await i.editReply({ ...v2(views[0], { allowedMentions: { parse: [] } }), attachments: [] });
+  for (const view of views.slice(1)) await i.followUp(v2(view, { ephemeral: true, allowedMentions: { parse: [] } }));
+}
+
 function repairView(g, gid, plan) {
   const sum = (l) => fmtPln(l.reduce((a, r) => a + r.amount, 0));
   const cancel = plan.rows.flatMap((x) => x.cancel);
@@ -3287,8 +3321,6 @@ function repairView(g, gid, plan) {
     title: 'Naprawa Rozliczeń', g,
     blocks: [
       plan.sends.map((x, n) => `> ${emojis.arrow} **${n + 1}. wysłanie** ${ts(x.at, 'f')}: **${x.list.length}** osób, ${code(sum(x.list))}`).join('\n'),
-      plan.rows.slice(0, 30).map((x) => `> <@${x.keep.sellerId}> · zostaje **${fmtPln(x.keep.amount)}** · ${rzStatus(x.keep)}${x.cancel.length ? ` · anulowane: ${x.cancel.map((c) => fmtPln(c.amount)).join(', ')}` : ''}${x.extra.length ? ` · ${E.WARNING} drugie już opłacane: ${x.extra.map((c) => fmtPln(c.amount)).join(', ')}` : ''}`).join('\n')
-        + (plan.rows.length > 30 ? `\n> …i ${plan.rows.length - 30} więcej` : ''),
       [
         `> ${emojis.arrow} **Zostaje:** ${plan.rows.length} rozliczeń na ${code(sum(plan.rows.map((x) => x.keep)))}`,
         `> ${emojis.arrow} **Do anulowania:** ${cancel.length ? `${cancel.length} na ${code(sum(cancel))}` : code('nic')}`,
@@ -3309,7 +3341,7 @@ async function confirmRepair(i, gid, sig) {
     await i.deferUpdate();
     const plan = planRepair(g);
     if (!plan) return i.editReply(v2(fail('Nie ma żadnych rozliczeń.')));
-    if (plan.sig !== sig) return i.editReply({ ...v2(repairView(g, gid, plan)), attachments: [] }); // w międzyczasie ktoś zapłacił — pokaż jeszcze raz
+    if (plan.sig !== sig) return await sendRepairPreview(i, g, plan); // w międzyczasie ktoś zapłacił — pokaż jeszcze raz
     return await i.editReply({ ...v2(ok(await applyRepair(i.guild, plan, i.user.id))), attachments: [] });
   } finally { rozlBusy.delete(gid); }
 }
@@ -3360,7 +3392,7 @@ async function applyRepair(dg, plan, byId) {
     `Naprawione: anulowane **${pairs.length}**, zostaje **${plan.rows.length}** rozliczeń.`,
     msg ? `Lista: ${msg.url}` : 'Listy nie wysłałem — ustaw kanał `/ustawienia rozliczenia kanal:` i wpisz `/rozliczenia napraw` jeszcze raz.',
     warnsOff ? `Zdjęte automatyczne warny za podwójne: **${warnsOff}**.` : null,
-    check.size ? `${E.WARNING} Mieli 3/3 warny, sprawdź im rangę i limit: ${[...check].map((id) => `<@${id}>`).join(', ')}` : null,
+    check.size ? `${E.WARNING} Mieli 3/3 warny, sprawdź im rangę i limit: ${[...check].slice(0, 80).map((id) => `<@${id}>`).join(', ')}` : null,
   ].filter(Boolean).join('\n');
 }
 
@@ -3985,7 +4017,9 @@ command(
     const sub = i.options.getSubcommand();
     if (sub === 'napraw') {
       const plan = planRepair(g);
-      return replyV2(i, plan ? repairView(g, i.guildId, plan) : fail('Nie ma żadnych rozliczeń.'));
+      if (!plan) return replyV2(i, fail('Nie ma żadnych rozliczeń.'));
+      await i.deferReply({ flags: V2_EPHEMERAL });
+      return sendRepairPreview(i, g, plan);
     }
     if (sub !== 'wyslij') return runRozliczenia(i, g);
     if (rozlBusy.has(i.guildId)) return replyV2(i, fail('Rozliczenia **już się wysyłają** — poczekaj chwilę.'));
@@ -4712,7 +4746,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-26 (/rozliczenia napraw)');
+  console.log('🧩 Wersja bota: 2026-12-26 v2 (/rozliczenia napraw)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -5067,6 +5101,17 @@ function selfTest() {
     assert(verifyLinkOf(g) === link && link.length <= 512 && has(weryfikacjaView(g), link) && !has(weryfikacjaView(g), 'weryf:go'), 'weryfikacja linkiem');
     store.delete('1389316452305211444');
     assert(has(weryfikacjaView(g), 'weryf:go'), 'weryfikacja: inny serwer ma zwykły przycisk');
+  }
+  for (const n of [1, 30, 60, 150]) {
+    const rs = Array.from({ length: n * 2 }, (_, k) => ({ id: `r${k}`, batchId: k < n ? 'b1' : 'b2', guildId: '1', sellerId: `1${String(k % n).padStart(18, '0')}`, amount: k < n ? 1234.56 + k : 5, status: k < n && k % 3 === 0 ? 'paid' : 'pending', at: now + k, dm: false }));
+    const rg = { ...g, rozliczenia: Object.fromEntries(rs.map((x) => [x.id, x])) };
+    const plan = planRepair(rg);
+    const size = (v) => { let t = 0; JSON.stringify(v.toJSON(), (k, x) => { if (k === 'content') t += x.length; return x; }); return t; };
+    const list = rozliczeniaListView(rg, { ids: rs.slice(0, n).map((x) => x.id), at: now, address: 'x'.repeat(60), guildId: '1', id: 'b1' });
+    const people = repairPeopleViews(rg, plan);
+    for (const v of [list, repairView(rg, '1', plan), ...people]) assert(size(v) <= 4000, `rozliczenia: ${n} osób mieści się w wiadomości (${size(v)})`);
+    assert(new Set(JSON.stringify(people.map((v) => v.toJSON())).match(/<@\d+>/g)).size === n && plan.rows.every((x) => x.keep.amount > 1000 && x.cancel.length === 1), `naprawa: ${n} osób, wszyscy pokazani`);
+    if (n <= 60) assert(new Set(JSON.stringify(list.toJSON()).match(/<@\d+>/g)).size === n, `lista: ${n} osób, wszyscy pokazani`);
   }
   assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
