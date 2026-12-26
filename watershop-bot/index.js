@@ -155,6 +155,7 @@ function defaultGuild() {
     procenty: {},    // klucz serwera z listy (cennik albo 'inne') -> % od zakupu (zmiany z panelu; reszta domyślna)
     rozliczenia: {}, // id -> { sellerId, amount, obrot, count, tickets[], dane, status, … }
     rozliczeniaBatches: {}, // id -> { ids[], at, dane, channelId, messageId }
+    rozlTesty: {},   // /rozliczenia test (nie liczą się nigdzie)
     prowizje: {},    // metoda -> { fee, min } (zmiany z panelu administracji)
     warns: {},       // userId -> [{ id, by, reason, at }] (3/3 = utrata rang)
     upomnienia: {},  // userId -> [{ id, by, reason, at }]
@@ -218,6 +219,7 @@ function parseGuild(text) {
   g.procenty = saved.procenty && !Array.isArray(saved.procenty) ? saved.procenty : {};
   g.rozliczenia = saved.rozliczenia ?? {};
   g.rozliczeniaBatches = saved.rozliczeniaBatches ?? {};
+  g.rozlTesty = saved.rozlTesty ?? {}; // /rozliczenia test — osobno, nigdzie się nie liczą
   applyProwizje(g);
   g.upomnienia = saved.upomnienia ?? {};
   g.drop = { last: {}, statusSince: {}, ...(saved.drop ?? {}) };
@@ -2992,7 +2994,7 @@ async function ltcCovers(r, got) {
 
 /** Kwota LTC z unikalną końcówką — żadne inne rozliczenie jej nie ma, więc wiadomo, czyja to wpłata. */
 function uniqueLtc(g, base) {
-  const used = new Set(Object.values(g.rozliczenia ?? {}).flatMap(ltcQuotes).map((x) => Math.round(x * 1e6)));
+  const used = new Set([...Object.values(g.rozliczenia ?? {}), ...Object.values(g.rozlTesty ?? {})].flatMap(ltcQuotes).map((x) => Math.round(x * 1e6)));
   const micro = Math.ceil(base * 1e6);
   for (const range of [99, 999, 9999]) {
     const free = Array.from({ length: range }, (_, n) => micro + n + 1).filter((n) => !used.has(n));
@@ -3006,13 +3008,14 @@ const ltcQuotes = (r) => [r.ltc, ...(r.ltcOld ?? [])].filter(Boolean);
 const paysExactly = (r, sat) => Boolean(r.ltcUnique) && ltcQuotes(r).some((x) => Math.round(x * 1e8) === sat);
 const LTC_QUOTE_FRESH = 5 * 60_000;
 /** Przelicza niezapłacone rozliczenie po aktualnym kursie (gdy kwota jest starsza niż 5 min). true = kwota się zmieniła. */
+const rozlById = (g, id) => g.rozliczenia?.[id] ?? g.rozlTesty?.[id];
 async function requoteLtc(guildId, id) {
-  const stale = () => { const r = guild(guildId).rozliczenia[id]; return (r.status ?? 'pending') === 'pending' && Date.now() - (r.ltcAt ?? r.at) >= LTC_QUOTE_FRESH; };
+  const stale = () => { const r = rozlById(guild(guildId), id); return (r.status ?? 'pending') === 'pending' && Date.now() - (r.ltcAt ?? r.at) >= LTC_QUOTE_FRESH; };
   if (!stale()) return false;
   const price = await ltcPricePln();
   if (!price || !stale()) return false; // brak kursu albo w międzyczasie zapłacone / przeliczone
   updateGuild(guildId, (x) => {
-    const r = x.rozliczenia[id];
+    const r = rozlById(x, id);
     const ltc = uniqueLtc(x, r.amount / price);
     Object.assign(r, { ltcOld: ltcQuotes(r), ltc, ltcUnique: true, ltcPrice: price, ltcAt: Date.now() });
   });
@@ -3191,6 +3194,7 @@ function settlementView(r, g, { forLog = false } = {}) {
   return panel({
     title: 'Rozliczenie', g,
     blocks: [[
+      r.test ? `> ${E.WARNING} **TO JEST TEST** — nic nie musisz płacić, nie dostajesz zawieszenia ani warna.` : null,
       forLog ? `> ${emojis.arrow} **Sprzedawca:** <@${r.sellerId}>` : status === 'cancelled' ? `> ${emojis.arrow} **Nie płać tego rozliczenia** — wysłane drugi raz przez pomyłkę.` : `> ${emojis.arrow} **Hej <@${r.sellerId}>!** Masz nowe **rozliczenie** do opłacenia.`,
       `> ${emojis.arrow} **Zrealizowane zakupy:** ${code(r.count)} na łączną kwotę ${code(fmtPln(r.obrot))}`,
       `> ${emojis.arrow} **Do oddania (procenty od serwerów):** **${code(fmtPln(r.amount))}**${r.procentAmount != null && r.procentAmount < r.amount ? ` • minimum ${fmtPln(MIN_ROZLICZENIE)} (z procentów: ${fmtPln(r.procentAmount)})` : ''}`,
@@ -3423,14 +3427,14 @@ async function handleRozl(i) {
     return i.showModal(potwierdzenieModal(guildId, r.id));
   }
   if (action === 'napraw') return confirmRepair(i, guildId, id);
-  const r = g.rozliczenia?.[id];
+  const r = rozlById(g, id);
   if (!r) return replyV2(i, fail('Nie znalazłem tego rozliczenia.'));
   if (r.status === 'cancelled') return replyV2(i, fail('To rozliczenie jest **anulowane** (wysłane drugi raz przez pomyłkę) — nic za nie nie płać.'));
   if (action === 'dane') return i.reply({ content: r.address, flags: MessageFlags.Ephemeral });
   if (action === 'amt') {
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     const changed = await requoteLtc(guildId, id);
-    const now = guild(guildId).rozliczenia[id];
+    const now = rozlById(guild(guildId), id);
     await i.editReply({ content: now.ltc ? ltcFixed(now.ltc) : now.amount.toFixed(2) });
     if (changed) await refreshRozliczenia(i.client, guildId, now);
     return;
@@ -3448,6 +3452,14 @@ async function handleRozl(i) {
     await i.deferReply({ flags: V2_EPHEMERAL });
     const res = await checkLtcTx(txid, r.address);
     const covers = res?.found ? await ltcCovers(r, res.ltc) : false;
+    if (r.test) {
+      // Test: ta sama ocena wpłaty co naprawdę, ale nic się nie zapisuje.
+      const t = judgeLtc(guild(guildId), r, txid, res, covers);
+      return i.editReply(v2(t.do === 'pay' ? ok('**TEST:** kwota i adres się zgadzają, transakcja potwierdzona — prawdziwe rozliczenie byłoby teraz **zapłacone**.')
+        : t.do === 'wait' ? ok(`**TEST:** ${res ? 'kwota i adres się zgadzają, transakcja czeka na **potwierdzenie** w sieci. Wpisz ten sam TXID jeszcze raz za parę minut.' : 'nie mogę teraz połączyć się z blockchainem — spróbuj za chwilę.'}`)
+          : t.do === 'manual' ? ok('**TEST:** wpłata doszła, ale nie da się jej zaliczyć automatycznie (np. kwota nie jest **dokładnie** taka jak w rozliczeniu) — musiałby ją zaakceptować **owner**.')
+            : fail(`**TEST:** wpłata odrzucona. ${t.why}`)));
+    }
     if (guild(guildId).rozliczenia[id].status === 'cancelled') return i.editReply(v2(fail('To rozliczenie zostało właśnie **anulowane** — nic za nie nie płać.')));
     if (guild(guildId).rozliczenia[id].status === 'paid') return i.editReply(v2(ok('Twoje rozliczenie jest już **zaakceptowane.**')));
     const verdict = judgeLtc(guild(guildId), r, txid, res, covers);
@@ -3468,7 +3480,7 @@ async function handleRozl(i) {
     if (verdict.do === 'manual') return i.editReply(v2(ok('Zgłoszone, ale kwota nie jest **dokładnie** taka jak w rozliczeniu, więc wpłatę musi sprawdzić i zaakceptować **owner**.')));
     return i.editReply(v2(ok(`Zgłoszone! ${res ? 'Transakcja jest w sieci — czeka na **potwierdzenie**.' : 'Nie mogę teraz połączyć się z blockchainem.'} Bot sprawdza co 2 min i sam zdejmie zawieszenie.`)));
   }
-  if (action === 'accept') {
+  if (action === 'accept' && !r.test) {
     if (!i.inGuild() || !isOwner(i.member, g)) return replyV2(i, fail('Wpłaty akceptują tylko **ownerzy.**'));
     if (r.status === 'paid') return replyV2(i, fail(`Już zaakceptowane przez <@${r.acceptedBy}>.`));
     if (r.txid && Object.values(g.rozliczenia).some((x) => x.id !== id && x.status === 'paid' && x.txid === r.txid)) return replyV2(i, fail('Ten **TXID** zaliczono już w innym rozliczeniu.'));
@@ -4033,7 +4045,9 @@ command(
     .addSubcommand((s) => s.setName('wyslij').setDescription('Wyślij rozliczenia wszystkim sprzedawcom w DM')
       .addStringOption((o) => o.setName('adres').setDescription('Adres LTC, na który sprzedawcy mają wysłać').setRequired(true).setMaxLength(250)))
     .addSubcommand((s) => s.setName('stan').setDescription('Kto ile ma do oddania od ostatniego rozliczenia'))
-    .addSubcommand((s) => s.setName('napraw').setDescription('Anuluj rozliczenia wysłane dwa razy i wyślij usuniętą listę od nowa')),
+    .addSubcommand((s) => s.setName('napraw').setDescription('Anuluj rozliczenia wysłane dwa razy i wyślij usuniętą listę od nowa'))
+    .addSubcommand((s) => s.setName('test').setDescription('Testowe rozliczenie tylko do Ciebie na DM — nikt inny nic nie dostaje')
+      .addStringOption((o) => o.setName('adres').setDescription('Adres LTC do testu (domyślnie ten z ostatnich rozliczeń)').setMaxLength(250))),
   async (i) => {
     const g = guild(i.guildId);
     if (!isOwner(i.member, g)) return replyV2(i, fail('Rozliczenia robią tylko ownerzy.'));
@@ -4044,6 +4058,7 @@ command(
       await i.deferReply({ flags: V2_EPHEMERAL });
       return sendRepairPreview(i, g, plan);
     }
+    if (sub === 'test') return sendRozlTest(i, g);
     if (sub !== 'wyslij') return runRozliczenia(i, g);
     if (rozlBusy.has(i.guildId)) return replyV2(i, fail('Rozliczenia **już się wysyłają** — poczekaj chwilę.'));
     const lastAt = Math.max(0, ...Object.values(g.rozliczenia ?? {}).filter((r) => r.status !== 'cancelled').map((r) => r.at));
@@ -4052,6 +4067,21 @@ command(
     try { return await runRozliczenia(i, g); } finally { rozlBusy.delete(i.guildId); }
   },
 );
+
+/** /rozliczenia test: przykładowe rozliczenie na DM tego, kto wpisał. Bez zawieszenia, warnów i wpisu na liście. */
+async function sendRozlTest(i, g) {
+  const last = Object.values(g.rozliczenia ?? {}).sort((a, b) => b.at - a.at)[0];
+  const address = cleanLtcAddress(i.options.getString('adres') ?? last?.address);
+  if (!address) return replyV2(i, fail('Nie było jeszcze rozliczeń, więc podaj adres: `/rozliczenia test adres:`.'));
+  if (!LTC_ADDRESS.test(address)) return replyV2(i, fail(`To nie wygląda na adres **LTC**: ${code(address.slice(0, 120))} — zaczyna się od \`ltc1\`, \`L\`, \`M\` albo \`3\`.`));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  const ltcPrice = await ltcPricePln();
+  const r = { id: `test${i.user.id}`, test: true, guildId: i.guildId, sellerId: i.user.id, amount: MIN_ROZLICZENIE, obrot: 100, count: 1, address, ltc: ltcPrice ? uniqueLtc(g, MIN_ROZLICZENIE / ltcPrice) : null, ltcUnique: Boolean(ltcPrice), ltcPrice, at: Date.now(), status: 'pending' };
+  const dm = await i.user.send(v2(settlementView(r, g))).catch(() => null);
+  if (!dm) return i.editReply(v2(fail('Nie mogę napisać do Ciebie na DM — włącz wiadomości prywatne z tego serwera i spróbuj ponownie.')));
+  updateGuild(i.guildId, (x) => { x.rozlTesty[r.id] = { ...r, dmChannelId: dm.channelId, dmMessageId: dm.id }; });
+  return i.editReply(v2(ok('Testowe rozliczenie masz na **DM**. Nikt inny nic nie dostał.')));
+}
 
 /** /rozliczenia wyslij i stan. */
 async function runRozliczenia(i, g) {
@@ -4769,7 +4799,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-26 v3 (kwota LTC po aktualnym kursie)');
+  console.log('🧩 Wersja bota: 2026-12-26 v4 (/rozliczenia test)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);

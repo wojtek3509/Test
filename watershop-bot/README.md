@@ -223,6 +223,10 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
   - Owner może też ręcznie kliknąć **Akceptuj** w logach.
 - `/rozliczenia stan` — ile kto ma do oddania.
 
+## Test rozliczenia
+
+`/rozliczenia test` (ownerzy) wysyła przykładowe rozliczenie na 5 zł tylko do Ciebie na DM. Przyciski działają jak w prawdziwym, a po wpisaniu TXID bot mówi, czy zaliczyłby wpłatę. Nie daje zawieszenia ani warna i nie trafia na listę. `adres:` jest opcjonalny.
+
 ## Naprawa rozliczeń
 
 `/rozliczenia napraw` (ownerzy) pokazuje, ile razy wysłano rozliczenia (wysłania w odstępie do 6 h), komu ile zostaje i co zostanie anulowane. Po kliknięciu bot anuluje podwójne, zdejmuje automatyczne warny za nie, pisze o tym w DM i wysyła listę od nowa. Zapłaconych i zgłoszonych nie anuluje. Działa też, gdy tylko usunięto listę. `/rozliczenia wyslij` nie da się użyć drugi raz przez godzinę.
