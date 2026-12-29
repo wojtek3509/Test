@@ -9482,7 +9482,7 @@ async function routeAdmin(i, action, id) {
 // - tokeny i klucze są szyfrowane (AES-256-GCM), a klucz leży poza folderem data/ (klucz-weryfikacji.json),
 // - adresy IP są zaszyfrowane i widzi je tylko właściciel bota, a do porównań służy skrót (HMAC) osobny dla każdego bota,
 // - link do kopiowania prowadzi prosto do autoryzacji Discorda, a jego kod działa raz i tylko z Client Secret bota,
-// - usuwanie danych chronione podpisanym i jednorazowym `state` oraz ciasteczkiem (__Host-, HttpOnly, SameSite),
+// - cofanie autoryzacji chronione podpisanym i jednorazowym `state` oraz ciasteczkiem (__Host-, HttpOnly, SameSite),
 // - strona odpowiada tylko nginxowi, który zna klucz z config.json, i ma limity zapytań,
 // - Pull idzie tylko na serwer, na którym właściciel jest administratorem, najwyżej na 3 różne serwery w tygodniu,
 // - bot nigdy nie pokazuje tokenów i nie da się ich pobrać z panelu.
@@ -9502,7 +9502,7 @@ const verifySite = () => String(verifyConfig.adres ?? '').trim().replace(/\/+$/,
 const verifyRedirect = () => `${verifySite()}/oauth/callback`;
 /** Link, który właściciel kopiuje: od razu autoryzacja Discorda. `state` mówi, do którego bota wraca osoba. */
 const verifyLink = (bot) => `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: verifyApp(bot).appId ?? '0', response_type: 'code', redirect_uri: verifyRedirect(), scope: 'identify guilds.join', state: bot.id })}`;
-/** Strona z informacjami i usuwaniem danych. */
+/** Strona z informacjami i cofaniem autoryzacji. */
 const verifyInfoLink = (bot) => `${verifySite()}/w/${bot.id}`;
 const verifyPrivacy = () => `${verifySite()}/prywatnosc`;
 /** Czego brakuje w config.json → weryfikacja (null = strona może działać). */
@@ -9824,7 +9824,7 @@ function storeTokens(bot, userId, member, data) {
 /** Cofnięcie zgody w Discordzie. Unieważnia wszystkie tokeny osoby w tej aplikacji, więc nie robimy tego, gdy korzysta z niej jeszcze inny bot. */
 async function revokeVerify(bot, userId, token) {
   const { appId } = verifyApp(bot);
-  const shared = [...verifyBots.values()].some((o) => o.id !== bot.id && verifyApp(o).appId === appId && o.members[userId]);
+  const shared = [...verifyBots.values()].some((o) => o.id !== bot.id && verifyApp(o).appId === appId && o.members[userId] && !o.members[userId].dead);
   if (!token || shared) return false;
   return verifyRest('POST', '/oauth2/token/revoke', { auth: verifyBasic(appId, verifyClientSecret(bot)), form: { token } }).then(() => true, () => false);
 }
@@ -9995,11 +9995,11 @@ async function verifyHttp(req, res) {
     return page(400, 'Zły adres', 'Skopiuj link jeszcze raz.');
   }
   if (url.pathname === '/prywatnosc') {
-    const main = `<ul><li><b>Co zapisujemy:</b> ID i nazwę konta Discord, datę weryfikacji, adres IP, kraj, nazwę dostawcy internetu, informację o VPN i token Discorda. Adres IP i token są zaszyfrowane.</li><li><b>Czego nie widzimy:</b> hasła, e-maila ani wiadomości.</li><li><b>Po co:</b> żeby nadać rolę, chronić serwer przed drugimi kontami i dodać Cię do zapasowego albo nowego serwera tych samych właścicieli. Danych nie sprzedajemy.</li><li><b>Kto to widzi:</b> właściciel serwera, na którym się weryfikujesz (może też wysyłać te dane na swój kanał logów). Tokena nie widzi nikt. Kraj i VPN sprawdza usługa proxycheck.io na podstawie adresu IP.</li><li><b>Jak usunąć:</b> link „Usuń moje dane” na stronie weryfikacji. Zgodę cofniesz też w Discordzie: Ustawienia → Autoryzowane aplikacje. Kopie zapasowe kasują się same po 7 dniach. Gdy masz blokadę, zostaje samo ID i skrót adresu, z którego nie da się go odczytać.</li></ul>`;
+    const main = `<ul><li><b>Co zapisujemy:</b> ID i nazwę konta Discord, datę weryfikacji, adres IP, kraj, nazwę dostawcy internetu, informację o VPN i token Discorda. Adres IP i token są zaszyfrowane.</li><li><b>Czego nie widzimy:</b> hasła, e-maila ani wiadomości.</li><li><b>Po co:</b> żeby nadać rolę, chronić serwer przed drugimi kontami i dodać Cię do zapasowego albo nowego serwera tych samych właścicieli. Danych nie sprzedajemy.</li><li><b>Kto to widzi:</b> właściciel serwera, na którym się weryfikujesz (może też wysyłać te dane na swój kanał logów). Tokena nie widzi nikt. Kraj i VPN sprawdza usługa proxycheck.io na podstawie adresu IP.</li><li><b>Jak cofnąć autoryzację:</b> link „Cofnij autoryzację” na stronie weryfikacji albo Discord → Ustawienia → Autoryzowane aplikacje. Bot nie doda Cię wtedy do żadnego serwera. Wpis z nazwą, ID i adresem IP zostaje u właściciela serwera, żeby chronić serwer przed drugimi kontami.</li><li><b>Jak usunąć wpis:</b> napisz do właściciela serwera, na którym się weryfikujesz. Kopie zapasowe kasują się same po 7 dniach.</li></ul>`;
     return send(200, verifyPage({ heading: 'Prywatność', main, nonce }));
   }
 
-  const route = /^\/w\/([a-z0-9]{6,20})(?:\/(start|usun|logo|baner))?$/.exec(url.pathname);
+  const route = /^\/w\/([a-z0-9]{6,20})(?:\/(start|cofnij|logo|baner))?$/.exec(url.pathname);
   if (route) {
     const bot = verifyBots.get(route[1]);
     if (!bot || bot.suspended || !verifyApp(bot).appId) return page(404, 'Ta weryfikacja nie działa', 'Link jest nieaktualny albo właściciel wyłączył weryfikację.');
@@ -10011,17 +10011,17 @@ async function verifyHttp(req, res) {
     if (route[2]) {
       if (tooMany(`s|${ipScope(ip)}`, 60, 600_000)) return page(429, 'Za dużo prób', 'Poczekaj kilka minut i spróbuj jeszcze raz.', { bot, ...wait });
       const cookie = randomBytes(24).toString('base64url');
-      const remove = route[2] === 'usun';
-      const target = `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: verifyApp(bot).appId, response_type: 'code', redirect_uri: verifyRedirect(), scope: remove ? 'identify' : 'identify guilds.join', state: newState(bot.id, remove ? 'usun' : 'wejdz', cookie), prompt: remove ? 'none' : 'consent' })}`;
+      const remove = route[2] === 'cofnij';
+      const target = `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: verifyApp(bot).appId, response_type: 'code', redirect_uri: verifyRedirect(), scope: remove ? 'identify' : 'identify guilds.join', state: newState(bot.id, remove ? 'cofnij' : 'wejdz', cookie), prompt: remove ? 'none' : 'consent' })}`;
       return send(302, '', { Location: target, 'Set-Cookie': `${VERIFY_COOKIE}=${cookie}; Path=/; Max-Age=${verifyRules.stateMinutes * 60}; Secure; HttpOnly; SameSite=Lax` });
     }
     const main = `<p>${esc(bot.design.text)}</p><ul><li><b>Zapisujemy</b> nazwę i ID konta, adres IP, kraj i dostawcę internetu. Widzi je właściciel serwera. Nie widzimy hasła, e-maila ani wiadomości.</li><li><b>Zgadzasz się</b>, że bot może dodać Cię do serwera ${esc(bot.guildName)} oraz do zapasowego albo nowego serwera tych samych właścicieli.</li><li><b>Zgodę cofniesz</b> w każdej chwili: linkiem na dole albo w ustawieniach Discorda.</li></ul>`;
-    return send(200, verifyPage({ bot, heading: bot.design.title, main, button: ['Zweryfikuj się przez Discord', `/w/${bot.id}/start`], foot: `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>`, nonce }));
+    return send(200, verifyPage({ bot, heading: bot.design.title, main, button: ['Zweryfikuj się przez Discord', `/w/${bot.id}/start`], foot: `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/cofnij">Cofnij autoryzację</a>`, nonce }));
   }
   if (url.pathname === '/oauth/callback') {
     if (tooMany(`c|${ipScope(ip)}`, 60, 600_000)) return page(429, 'Za dużo prób', 'Poczekaj kilka minut i spróbuj jeszcze raz.', wait);
     const clear = { 'Set-Cookie': `${VERIFY_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax` };
-    // Skopiowany link ma w `state` samo ID bota i pozwala tylko na weryfikację. Usuwanie danych wymaga podpisu i ciasteczka.
+    // Skopiowany link ma w `state` samo ID bota i pozwala tylko na weryfikację. Cofnięcie autoryzacji wymaga podpisu i ciasteczka.
     const raw = url.searchParams.get('state') ?? '';
     const state = /^[a-z0-9]{6,20}$/.test(raw) ? { botId: raw, mode: 'wejdz' } : readState(raw, cookieOf(req));
     const bot = state && verifyBots.get(state.botId);
@@ -10030,8 +10030,8 @@ async function verifyHttp(req, res) {
     const code = url.searchParams.get('code');
     if (!code || url.searchParams.get('error')) return page(400, 'Weryfikacja przerwana', 'Bez zgody w Discordzie nie możemy Cię zweryfikować.', { bot, button: again, headers: clear });
     const r = await finishVerify(bot, state.mode, code, ip);
-    // Co zapisujemy i kto to widzi, mówi strona „Prywatność”. Link do niej i do usunięcia danych jest zawsze na dole, także po odmowie.
-    const foot = r.saved ? `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>` : '';
+    // Co zapisujemy i kto to widzi, mówi strona „Prywatność”. Link do niej i do cofnięcia autoryzacji jest zawsze na dole, także po odmowie.
+    const foot = r.saved ? `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/cofnij">Cofnij autoryzację</a>` : '';
     return page(r.ok ? 200 : 403, r.heading, r.message, { bot, tone: r.ok ? 'ok' : 'no', button: r.ok ? r.button : r.retry ? again : null, foot, headers: clear });
   }
   return page(404, 'Tego tu nie ma', 'Sprawdź, czy link jest cały.');
@@ -10051,16 +10051,18 @@ async function finishVerify(bot, mode, code, ip) {
   }
   if (!/^\d{17,20}$/.test(user?.id ?? '')) return { ok: false, retry: true, heading: 'Nie udało się', message: 'Discord nie podał danych konta. Spróbuj jeszcze raz.' };
   const name = cleanName(user.global_name || user.username);
-  if (mode === 'usun') {
-    const had = await forgetMember(bot, user.id);
-    const traces = bot.events.filter((e) => e.userId === user.id);
-    if (!had) await revokeVerify(bot, user.id, tokens.access_token);
-    if (!had && !traces.length) return { ok: true, heading: 'Nie mamy Twoich danych', message: 'Na tej weryfikacji nie ma Twojego wpisu.' };
-    // Osoba prosi o usunięcie danych, więc znika też z historii (zostają same liczby). Dotyczy to też osób po odmowie.
-    for (const e of traces) Object.assign(e, { userId: undefined, name: 'usunięta osoba', addr: undefined, country: undefined });
-    for (const e of Object.values(bot.blacklist.ips)) if (e.userId === user.id) delete e.addr;
-    verifyEvent(bot, 'del', { name: 'na prośbę osoby' });
-    return { ok: true, heading: 'Dane usunięte', message: `Twój wpis jest skasowany i ta weryfikacja nie doda Cię już do żadnego serwera.${had?.revoked ? ' Zgoda w Discordzie jest cofnięta.' : ' Zgodę w Discordzie możesz jeszcze cofnąć w Ustawieniach → Autoryzowane aplikacje.'}` };
+  if (mode === 'cofnij') {
+    const m = bot.members[user.id];
+    // Bez aktywnego wpisu zostaje tylko token z tego logowania i też go cofamy.
+    if (!m || m.dead) {
+      await revokeVerify(bot, user.id, tokens.access_token);
+      return { ok: true, heading: 'Nie ma czego cofać', message: 'Ta weryfikacja nie ma Twojej autoryzacji.' };
+    }
+    const refresh = unseal(m.refresh, memberPlace(bot, user.id, 'refresh'));
+    Object.assign(m, { dead: true, access: null, refresh: null });
+    verifyEvent(bot, 'off', { userId: user.id, name });
+    const revoked = await revokeVerify(bot, user.id, refresh ?? tokens.access_token);
+    return { ok: true, heading: 'Autoryzacja cofnięta', message: `Ta weryfikacja nie doda Cię już do żadnego serwera. Twój wpis zostaje na liście właściciela serwera.${revoked ? '' : ' Zgodę w Discordzie cofniesz w Ustawieniach → Autoryzowane aplikacje.'}` };
   }
   const scopes = String(tokens.scope ?? '').split(' ');
   if (!scopes.includes('guilds.join') || !tokens.refresh_token) return { ok: false, retry: true, heading: 'Brakuje zgody', message: 'Do weryfikacji potrzebna jest zgoda na dodanie do serwera. Spróbuj jeszcze raz.' };
@@ -10453,17 +10455,18 @@ function verifyPeopleView(bot, page = 1, query = '') {
 function verifyPersonView(bot, userId) {
   const m = bot.members[userId];
   const blocked = bot.blacklist.users[userId];
+  const traces = bot.events.some((e) => e.userId === userId);
   const twins = m ? twinsOf(bot, userId, m.ip) : [];
   const b = verifyBoxOf('people', bot);
   text(
     b,
-    m || blocked
+    m || blocked || traces
       ? '>>> ' +
           [
             row('Osoba', `<@${userId}> • \`${userId}\``),
             m ? row('Nazwa', `**${m.name}**`) : null,
             row('Konto założone', ts(Date.now() - accountAge(userId))),
-            m ? row('Zweryfikowany', `${ts(m.at, 'f')}${m.first !== m.at ? ` • pierwszy raz ${ts(m.first, 'd')}` : ''}`) : point('Bez weryfikacji (wpis usunięty).'),
+            m ? row('Zweryfikowany', `${ts(m.at, 'f')}${m.first !== m.at ? ` • pierwszy raz ${ts(m.first, 'd')}` : ''}`) : point('Nie ma na liście (odmowa albo wpis usunięty).'),
             m ? row('🌐 Adres IP', showIp(bot, m.addr) ? `\`${showIp(bot, m.addr)}\`` : 'nieczytelny albo sprzed tej funkcji') : null,
             m ? row('Skąd', `${flagOf(m.country)} ${countryName(m.country)}${m.net ? ` • ${cleanName(m.net)}` : ''} • VPN: ${m.vpn === null ? 'nie sprawdzono' : m.vpn ? 'tak' : 'nie'}`) : null,
             m ? row('Zgoda', m.dead ? '💤 cofnięta, nie da się dodać na serwer' : '🟢 aktywna') : null,
@@ -10474,14 +10477,14 @@ function verifyPersonView(bot, userId) {
       : 'Nie ma takiej osoby na liście.',
   );
   const id = `${bot.id}:${userId}`;
-  if (m || blocked) {
+  if (m || blocked || traces) {
     addRow(
       b,
       verifyButton(`wf:pullone:${id}`, 'Dodaj na serwer', '🚀', ButtonStyle.Primary, !m || m.dead || Boolean(blocked)),
       blocked ? verifyButton(`wf:unblock:${id}`, 'Odblokuj', '✅', ButtonStyle.Success) : verifyButton(`wf:block:${id}`, 'Zablokuj', '🚫', ButtonStyle.Danger),
       ...(m && !bot.blacklist.ips[m.ip] ? [verifyButton(`wf:blockip:${id}`, 'Zablokuj z adresem', '🌐', ButtonStyle.Danger)] : []),
     );
-    if (m) addRow(b, verifyButton(`wf:note:${id}`, 'Notatka', '📝'), verifyButton(`wf:forget:${id}`, 'Usuń wpis', '🗑️', ButtonStyle.Danger));
+    if (m || traces) addRow(b, ...(m ? [verifyButton(`wf:note:${id}`, 'Notatka', '📝')] : []), verifyButton(`wf:forget:${id}`, 'Usuń wpis', '🗑️', ButtonStyle.Danger));
   }
   addRow(b, verifyButton(`wf:people:${bot.id}:1`, 'Wróć do listy', '↩️'));
   return verifyNav(b, bot);
@@ -10552,7 +10555,7 @@ const verifyBlackModal = (bot, remove = false) =>
   );
 
 const eventWords = {
-  ok: ['✅', 'zweryfikowano'], no: ['❌', 'odmowa'], del: ['🗑️', 'usunięto wpis'], pull: ['🚀', 'Pull na'], block: ['🚫', 'blokada'], unblock: ['✅', 'zdjęta blokada'], set: ['⚙️', 'zmiana'],
+  ok: ['✅', 'zweryfikowano'], no: ['❌', 'odmowa'], del: ['🗑️', 'usunięto wpis'], off: ['💤', 'cofnięta autoryzacja'], pull: ['🚀', 'Pull na'], block: ['🚫', 'blokada'], unblock: ['✅', 'zdjęta blokada'], set: ['⚙️', 'zmiana'],
 };
 function verifyLogsView(bot) {
   const b = verifyBoxOf('logs', bot);
@@ -10838,7 +10841,11 @@ const verifyActions = {
     verifyEvent(bot, 'set', { name: 'serwer zapasowy' });
     return verifyPullView(bot);
   },
-  findsubmit: (i, bot) => verifyPeopleView(bot, 1, i.fields.getTextInputValue('query')?.trim() ?? ''),
+  findsubmit(i, bot) {
+    const q = i.fields.getTextInputValue('query')?.trim() ?? '';
+    // Osoby po odmowie nie ma na liście, ale jest w historii: po ID otwieramy jej kartę.
+    return !bot.members[q] && (bot.blacklist.users[q] || bot.events.some((e) => e.userId && e.userId === q)) ? verifyPersonView(bot, q) : verifyPeopleView(bot, 1, q);
+  },
   person: (i, bot) => verifyPersonView(bot, i.values[0]),
   async block(i, bot, userId, { address = false } = {}) {
     const m = bot.members[userId];
@@ -10861,8 +10868,12 @@ const verifyActions = {
     return verifyPersonView(bot, userId);
   },
   async forget(i, bot, userId) {
-    const name = bot.members[userId]?.name;
-    if (await forgetMember(bot, userId)) verifyEvent(bot, 'del', { userId, name });
+    const had = await forgetMember(bot, userId);
+    const traces = bot.events.filter((e) => e.userId === userId);
+    // Usunięcie wpisu czyści też historię, żeby na prośbę osoby naprawdę nic po niej nie zostało (blokada zostaje).
+    for (const e of traces) Object.assign(e, { userId: undefined, name: 'usunięta osoba', addr: undefined, country: undefined });
+    for (const e of Object.values(bot.blacklist.ips)) if (e.userId === userId) delete e.addr;
+    if (had || traces.length) verifyEvent(bot, 'del', { name: 'osoby' });
     return verifyPeopleView(bot);
   },
   blsubmit(i, bot) {
@@ -14631,7 +14642,7 @@ async function verifyBotsTest() {
     // Skopiowany link: powrót z Discorda bez ciasteczka i bez podpisu działa, ale tylko do weryfikacji.
     delete bot.members[JAN];
     const direct = await (await get(`/oauth/callback?code=abc&state=${bot.id}`)).text();
-    assert(direct.includes('Gotowe') && !direct.includes('adres IP') && direct.includes('href="/prywatnosc"') && direct.includes(`/w/${bot.id}/usun`) && bot.members[JAN], 'weryfikacja ze skopiowanego linku, linki do prywatności i usunięcia danych');
+    assert(direct.includes('Gotowe') && !direct.includes('adres IP') && direct.includes('href="/prywatnosc"') && direct.includes(`/w/${bot.id}/cofnij`) && !direct.includes('Usuń moje dane') && bot.members[JAN], 'weryfikacja ze skopiowanego linku, linki do prywatności i cofnięcia autoryzacji');
     assert((await get('/oauth/callback?code=abc&state=niematakiego')).status === 400 && (await get(`/oauth/callback?state=${bot.id}&error=access_denied`)).status === 400, 'nieznany bot i brak zgody');
     // Ten sam state drugi raz, cudze ciasteczko, podrobiony i przeterminowany state.
     const used = l.to.searchParams.get('state');
@@ -14817,16 +14828,25 @@ async function verifyBotsTest() {
     html = await (await get(`/w/${bot.id}`)).text();
     assert(html.includes('adres IP') && html.includes('Widzi je właściciel serwera'), 'strona mówi, że zapisuje adres IP');
 
-    // 10. Osoba usuwa swoje dane: znika wpis i ślad w historii, zgoda cofnięta.
+    // 10. Osoba cofa autoryzację: tokeny skasowane i cofnięte w Discordzie, wpis z adresem IP zostaje u właściciela.
     calls.length = 0;
-    l = await login(OLA, { mode: 'usun', ip: '198.51.100.20' });
-    assert(l.status === 200 && l.html.includes('Dane usunięte') && l.to.searchParams.get('scope') === 'identify' && !bot.members[OLA] && !JSON.stringify(bot.events).includes(OLA) && calls.some((q) => q.path === '/oauth2/token/revoke'), 'usunięcie danych na prośbę osoby');
-    assert((await login(OLA, { mode: 'usun' })).html.includes('Nie mamy Twoich danych'), 'drugie usunięcie');
+    l = await login(OLA, { mode: 'cofnij', ip: '198.51.100.20' });
+    const off = bot.members[OLA];
+    assert(l.status === 200 && l.html.includes('Autoryzacja cofnięta') && l.html.includes('wpis zostaje') && l.to.searchParams.get('scope') === 'identify', 'cofnięcie autoryzacji i uczciwy napis');
+    assert(off?.dead && !off.access && !off.refresh && showIp(bot, off.addr) && bot.events[0].type === 'off' && calls.some((q) => q.path === '/oauth2/token/revoke' && q.body.token.startsWith('odswiez-')), 'tokeny skasowane, wpis zostaje');
+    assert(!pullList(bot).includes(OLA) && (await memberAccess(bot, OLA)) === null, 'po cofnięciu nie da się dodać na serwer');
+    assert((await login(OLA, { mode: 'cofnij' })).html.includes('Nie ma czego cofać'), 'drugie cofnięcie');
+    assert((await login(OLA, { ip: '198.51.100.20' })).status === 200 && !bot.members[OLA].dead && bot.members[OLA].refresh, 'ponowna weryfikacja przywraca zgodę');
+    // Właściciel usuwa wpis na prośbę osoby: znika też z historii. Po odmowie znajdzie ją po ID.
+    await act(ANNA, `wf:forget:${bot.id}:${OLA}`);
+    assert(!bot.members[OLA] && !JSON.stringify(bot.events).includes(OLA), 'usunięcie wpisu czyści historię');
     bot.blacklist.users[OLA] = { at: 1 };
     await login(OLA, { ip: '198.51.100.40' });
-    assert(bot.events[0].type === 'no' && bot.events[0].userId === OLA && bot.events[0].addr, 'odmowa w historii');
-    assert((await login(OLA, { mode: 'usun' })).html.includes('Dane usunięte') && !JSON.stringify(bot.events).includes(OLA) && !bot.events.some((e) => e.type === 'no' && e.name === 'usunięta osoba' && e.addr), 'osoba po odmowie też usunie swoje dane');
     delete bot.blacklist.users[OLA];
+    assert(bot.events[0].type === 'no' && bot.events[0].userId === OLA && bot.events[0].addr, 'odmowa w historii');
+    assert((await act(ANNA, `wf:findsubmit:${bot.id}`, { fields: { query: OLA } })).shown.includes(`wf:forget:${bot.id}:${OLA}`), 'osoba po odmowie do znalezienia po ID');
+    await act(ANNA, `wf:forget:${bot.id}:${OLA}`);
+    assert(!JSON.stringify(bot.events).includes(OLA) && !bot.events.some((e) => e.name === 'usunięta osoba' && e.addr), 'usunięcie śladów po odmowie');
     // Osoba zweryfikowana u dwóch właścicieli na wspólnym bocie: usunięcie u jednego nie psuje drugiego.
     await act(ANNA, 'wf:newsubmit:shared', form(G2, '', 'Drugi'));
     const second = [...verifyBots.values()].find((o) => o.name === 'Drugi');
@@ -14879,7 +14899,7 @@ async function verifyBotsTest() {
     [verifyConfig, verifyShared, verifyKeys, verifyKeyFile, httpFetch, hostingDelay, dataDir, console.warn, verifyServer] = [saved.config, saved.shared, saved.keys, saved.keyFile, saved.fetch, saved.delay, saved.dir, saved.warn, null];
     rmSync(tmp, { recursive: true, force: true });
   }
-  console.log('✅ Test botów weryfikacji: szyfrowanie, logowanie, odmowy, Pull, uprawnienia, usuwanie danych, limity OK');
+  console.log('✅ Test botów weryfikacji: szyfrowanie, logowanie, odmowy, Pull, uprawnienia, cofanie autoryzacji, limity OK');
 }
 
 /** Widoki i formularze modułu (limity Discorda i własne emoji). */
