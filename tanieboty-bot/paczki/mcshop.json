@@ -2,7 +2,7 @@
   "nazwa": "Bot MC Shop",
   "emoji": "🛒",
   "opis": "Gotowy bot pod sklep Minecraft.",
-  "wersja": "1.0.0",
+  "wersja": "2.0.0",
   "jezyk": "nodejs",
   "ram": 384,
   "funkcje": [
