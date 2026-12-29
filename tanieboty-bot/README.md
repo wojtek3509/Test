@@ -103,8 +103,8 @@ To osobna funkcja od `/panel typ:weryfikacja` (tam jest tylko przycisk z linkiem
 
 ### Zabezpieczenia
 
-- Tokeny, Client Secret i webhooki są zaszyfrowane (AES-256-GCM). Klucz leży w `klucz-weryfikacji.json` obok `index.js`, poza bazą i kopiami. **Zrób jego kopię i nikomu go nie wysyłaj.** Bez niego osoby muszą zweryfikować się od nowa.
-- Adresów IP nie zapisujemy, zostaje tylko skrót osobny dla każdego bota.
+- Tokeny, Client Secret, webhooki i adresy IP są zaszyfrowane (AES-256-GCM). Klucz leży w `klucz-weryfikacji.json` obok `index.js`, poza bazą i kopiami. **Zrób jego kopię i nikomu go nie wysyłaj.** Bez niego osoby muszą zweryfikować się od nowa.
+- Adres IP osoby widzi tylko właściciel bota: na liście i karcie osoby, w historii i na blackliście. W bazie jest zaszyfrowany. Na kanał logów trafia dopiero po włączeniu **IP w logach**. Strona pisze osobie przed logowaniem, że zapisuje adres IP i kto go widzi. Nie usuwaj tej informacji, bo adres IP to dane osobowe.
 - Link logowania jest podpisany, jednorazowy, ważny 10 minut i działa tylko w tej samej przeglądarce. Strona ma limity zapytań.
 - Bota założy i Pull zrobi tylko administrator danego serwera. Najwyżej 3 nowe serwery w tygodniu na bota.
 - Rola po weryfikacji nie może mieć uprawnień administracji.

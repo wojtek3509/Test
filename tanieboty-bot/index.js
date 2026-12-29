@@ -9480,7 +9480,7 @@ async function routeAdmin(i, action, id) {
 //
 // Zabezpieczenia:
 // - tokeny i klucze są szyfrowane (AES-256-GCM), a klucz leży poza folderem data/ (klucz-weryfikacji.json),
-// - adresy IP nie są zapisywane, tylko ich skrót (HMAC) osobny dla każdego bota,
+// - adresy IP są zaszyfrowane i widzi je tylko właściciel bota, a do porównań służy skrót (HMAC) osobny dla każdego bota,
 // - logowanie chronione podpisanym i jednorazowym `state` oraz ciasteczkiem (__Host-, HttpOnly, SameSite),
 // - strona odpowiada tylko nginxowi, który zna klucz z config.json, i ma limity zapytań,
 // - Pull idzie tylko na serwer, na którym właściciel jest administratorem, najwyżej na 3 różne serwery w tygodniu,
@@ -9556,6 +9556,9 @@ function ipScope(ip) {
   const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
   return full.slice(0, 4).map((h) => parseInt(h || '0', 16).toString(16)).join(':');
 }
+/** Czytelny adres (tylko dla właściciela bota): z karty osoby, z historii i z blacklisty. */
+const sealIp = (bot, ip) => seal(ip, `${bot.id}:ip`);
+const showIp = (bot, sealed) => (sealed ? unseal(sealed, `${bot.id}:ip`) : null);
 const ipMark = (bot, ip) => createHmac('sha256', verifySecrets().ip).update(`${bot.id}|${ipScope(ip)}`).digest('base64url').slice(0, 22);
 
 // ─── Zapis ─────────────────────────────────────────────────────────────
@@ -9593,7 +9596,7 @@ function flushVerify() {
   verifyDirty.clear();
 }
 
-// Obrazki strony leżą u nas. Link do cudzego serwera zdradzałby właścicielowi adresy IP osób, które wchodzą na stronę.
+// Obrazki strony leżą u nas. Link do cudzego serwera zdradzałby adresy IP wszystkich, którzy tylko otworzą stronę, bez logowania.
 const verifyImages = { logo: 'logo', banner: 'baner' };
 const verifyImageFile = (bot, what) => join(verifyDir(), 'obrazki', `${bot.id}-${what}.${bot.design[what]}`);
 /** Adres obrazka na stronie: ikona serwera z CDN Discorda, nasz plik albo null. */
@@ -9987,7 +9990,7 @@ async function verifyHttp(req, res) {
     return page(400, 'Zły adres', 'Skopiuj link jeszcze raz.');
   }
   if (url.pathname === '/prywatnosc') {
-    const main = `<ul><li><b>Co zapisujemy:</b> ID i nazwę konta Discord, datę weryfikacji, kraj, nazwę dostawcy internetu, informację o VPN i zaszyfrowany token Discorda.</li><li><b>Adres IP:</b> nie zapisujemy go. Trzymamy tylko skrót, z którego nie da się go odczytać. Kraj i VPN sprawdza usługa proxycheck.io.</li><li><b>Czego nie widzimy:</b> hasła, e-maila ani wiadomości.</li><li><b>Po co:</b> żeby nadać rolę, chronić serwer i dodać Cię do zapasowego albo nowego serwera tych samych właścicieli. Danych nie sprzedajemy.</li><li><b>Kto to widzi:</b> właściciel serwera, na którym się weryfikujesz. Tokena nie widzi nikt.</li><li><b>Jak usunąć:</b> link „Usuń moje dane” na stronie weryfikacji albo Discord → Ustawienia → Autoryzowane aplikacje. Kopie zapasowe kasują się same po 7 dniach.</li></ul>`;
+    const main = `<ul><li><b>Co zapisujemy:</b> ID i nazwę konta Discord, datę weryfikacji, adres IP, kraj, nazwę dostawcy internetu, informację o VPN i token Discorda. Adres IP i token są zaszyfrowane.</li><li><b>Czego nie widzimy:</b> hasła, e-maila ani wiadomości.</li><li><b>Po co:</b> żeby nadać rolę, chronić serwer przed drugimi kontami i dodać Cię do zapasowego albo nowego serwera tych samych właścicieli. Danych nie sprzedajemy.</li><li><b>Kto to widzi:</b> właściciel serwera, na którym się weryfikujesz (może też wysyłać te dane na swój kanał logów). Tokena nie widzi nikt. Kraj i VPN sprawdza usługa proxycheck.io na podstawie adresu IP.</li><li><b>Jak usunąć:</b> link „Usuń moje dane” na stronie weryfikacji. Zgodę cofniesz też w Discordzie: Ustawienia → Autoryzowane aplikacje. Kopie zapasowe kasują się same po 7 dniach. Gdy masz blokadę, zostaje samo ID i skrót adresu, z którego nie da się go odczytać.</li></ul>`;
     return send(200, verifyPage({ heading: 'Prywatność', main, nonce }));
   }
 
@@ -10007,7 +10010,7 @@ async function verifyHttp(req, res) {
       const target = `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: verifyApp(bot).appId, response_type: 'code', redirect_uri: verifyRedirect(), scope: remove ? 'identify' : 'identify guilds.join', state: newState(bot.id, remove ? 'usun' : 'wejdz', cookie), prompt: remove ? 'none' : 'consent' })}`;
       return send(302, '', { Location: target, 'Set-Cookie': `${VERIFY_COOKIE}=${cookie}; Path=/; Max-Age=${verifyRules.stateMinutes * 60}; Secure; HttpOnly; SameSite=Lax` });
     }
-    const main = `<p>${esc(bot.design.text)}</p><ul><li><b>Zobaczymy:</b> nazwę i ID Twojego konta. Nie widzimy hasła, e-maila ani wiadomości.</li><li><b>Zgadzasz się</b>, że bot może dodać Cię do serwera ${esc(bot.guildName)} oraz do zapasowego albo nowego serwera tych samych właścicieli.</li><li><b>Zgodę cofniesz</b> w każdej chwili: linkiem na dole albo w ustawieniach Discorda.</li></ul>`;
+    const main = `<p>${esc(bot.design.text)}</p><ul><li><b>Zapisujemy</b> nazwę i ID konta, adres IP, kraj i dostawcę internetu. Widzi je właściciel serwera. Nie widzimy hasła, e-maila ani wiadomości.</li><li><b>Zgadzasz się</b>, że bot może dodać Cię do serwera ${esc(bot.guildName)} oraz do zapasowego albo nowego serwera tych samych właścicieli.</li><li><b>Zgodę cofniesz</b> w każdej chwili: linkiem na dole albo w ustawieniach Discorda.</li></ul>`;
     return send(200, verifyPage({ bot, heading: bot.design.title, main, button: ['Zweryfikuj się przez Discord', `/w/${bot.id}/start`], foot: `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>`, nonce }));
   }
   if (url.pathname === '/oauth/callback') {
@@ -10041,33 +10044,33 @@ async function finishVerify(bot, mode, code, ip) {
   const name = cleanName(user.global_name || user.username);
   if (mode === 'usun') {
     const had = await forgetMember(bot, user.id);
-    if (!had) {
-      await revokeVerify(bot, user.id, tokens.access_token);
-      return { ok: true, heading: 'Nie mamy Twoich danych', message: 'Na tej weryfikacji nie ma Twojego wpisu.' };
-    }
-    // Osoba prosi o usunięcie danych, więc znika też z historii (zostają same liczby).
-    for (const e of bot.events) if (e.userId === user.id) Object.assign(e, { userId: undefined, name: 'usunięta osoba', country: undefined });
+    const traces = bot.events.filter((e) => e.userId === user.id);
+    if (!had) await revokeVerify(bot, user.id, tokens.access_token);
+    if (!had && !traces.length) return { ok: true, heading: 'Nie mamy Twoich danych', message: 'Na tej weryfikacji nie ma Twojego wpisu.' };
+    // Osoba prosi o usunięcie danych, więc znika też z historii (zostają same liczby). Dotyczy to też osób po odmowie.
+    for (const e of traces) Object.assign(e, { userId: undefined, name: 'usunięta osoba', addr: undefined, country: undefined });
+    for (const e of Object.values(bot.blacklist.ips)) if (e.userId === user.id) delete e.addr;
     verifyEvent(bot, 'del', { name: 'na prośbę osoby' });
-    return { ok: true, heading: 'Dane usunięte', message: `Twój wpis jest skasowany i ta weryfikacja nie doda Cię już do żadnego serwera.${had.revoked ? ' Zgoda w Discordzie jest cofnięta.' : ' Zgodę w Discordzie możesz jeszcze cofnąć w Ustawieniach → Autoryzowane aplikacje.'}` };
+    return { ok: true, heading: 'Dane usunięte', message: `Twój wpis jest skasowany i ta weryfikacja nie doda Cię już do żadnego serwera.${had?.revoked ? ' Zgoda w Discordzie jest cofnięta.' : ' Zgodę w Discordzie możesz jeszcze cofnąć w Ustawieniach → Autoryzowane aplikacje.'}` };
   }
   const scopes = String(tokens.scope ?? '').split(' ');
   if (!scopes.includes('guilds.join') || !tokens.refresh_token) return { ok: false, retry: true, heading: 'Brakuje zgody', message: 'Do weryfikacji potrzebna jest zgoda na dodanie do serwera. Spróbuj jeszcze raz.' };
   const info = await ipInfo(ip);
   const mark = ipMark(bot, ip);
   const place = `${flagOf(info.country)} ${countryName(info.country)}${info.net ? ` • ${cleanName(info.net)}` : ''} • VPN: ${info.vpn === null ? 'nie sprawdzono' : info.vpn ? 'tak' : 'nie'}`;
-  const person = `<@${user.id}> (${name}, \`${user.id}\`)`;
+  const person = `<@${user.id}> (${name}, \`${user.id}\`)${bot.logs.ip ? `\nAdres IP: ||\`${ip}\`||` : ''}`;
   const refusal = verifyRefusal(bot, user.id, mark, info);
   if (refusal) {
     // Osoba zweryfikowana wcześniej zachowuje wpis (np. dziś wchodzi z VPN), nowa nie zostawia żadnego tokena.
     if (!bot.members[user.id]) await revokeVerify(bot, user.id, tokens.access_token);
-    verifyEvent(bot, 'no', { userId: user.id, name, reason: refusal[0], country: info.country, vpn: Boolean(info.vpn) });
+    verifyEvent(bot, 'no', { userId: user.id, name, reason: refusal[0], addr: sealIp(bot, ip), country: info.country, vpn: Boolean(info.vpn) });
     sendVerifyLog(bot, '❌ Odmowa', [person, `Powód: **${refusal[0]}**`, place], colors.danger).catch(() => {});
     return { ok: false, heading: 'Nie możemy Cię wpuścić', message: refusal[1], retry: refusal[0] === 'VPN lub proxy' };
   }
   const old = bot.members[user.id];
-  const member = (bot.members[user.id] = { name, at: Date.now(), first: old?.first ?? Date.now(), ip: mark, country: info.country, net: info.net, vpn: info.vpn, note: old?.note ?? null });
+  const member = (bot.members[user.id] = { name, at: Date.now(), first: old?.first ?? Date.now(), ip: mark, addr: sealIp(bot, ip), country: info.country, net: info.net, vpn: info.vpn, note: old?.note ?? null });
   storeTokens(bot, user.id, member, tokens);
-  verifyEvent(bot, 'ok', { userId: user.id, name, country: info.country, vpn: Boolean(info.vpn) });
+  verifyEvent(bot, 'ok', { userId: user.id, name, addr: sealIp(bot, ip), country: info.country, vpn: Boolean(info.vpn) });
   const role = await verifyRole(bot, user.id);
   let extra = null;
   if (bot.autoAdd && bot.backupGuildId) extra = await pullMember(bot, bot.backupGuildId, user.id).catch(() => 'error');
@@ -10187,7 +10190,7 @@ async function runPull(bot, job, onProgress) {
 
 const verifySections = {
   dash: ['Dashboard', '📊', 'Zweryfikowani, wykres, kraje, VPN i odmowy'],
-  people: ['Ludzie', '👥', 'Lista osób, blokada, notatka, usunięcie'],
+  people: ['Ludzie', '👥', 'Lista osób z adresem IP, blokada, notatka, usunięcie'],
   pull: ['Pull', '🚀', 'Dodaj zweryfikowane osoby na nowy serwer'],
   black: ['Blacklista', '🚫', 'Osoby, adresy, kraje i dostawcy'],
   logs: ['Logi', '📜', 'Historia, kanał logów albo webhook'],
@@ -10212,6 +10215,7 @@ function verifyOwnersPanel(g, logo) {
         [
           point('**Twoja weryfikacja przez Discorda** za darmo: strona z Twoim wyglądem, rola po zalogowaniu i lista osób.'),
           point('**Stracisz serwer?** Dodasz na nowy wszystkich, którzy się na to zgodzili.'),
+          point('**Dostajesz własny link** do wstawienia, gdzie chcesz. Hostingu nie potrzebujesz.'),
           point('Wybierz część panelu z menu. Widzisz ją tylko Ty.'),
         ].join('\n'),
     ].join('\n'),
@@ -10223,14 +10227,14 @@ function verifyOwnersPanel(g, logo) {
     [
       `### 📋 ${x} Co masz w panelu`,
       point('**Dashboard:** zweryfikowani, wykres, kraje, VPN i odmowy z 7, 30 albo 90 dni.'),
-      point('**Ludzie:** blokada, notatka, usunięcie i dodanie jednej osoby.'),
+      point('**Ludzie:** adres IP, kraj i dostawca, blokada, notatka, usunięcie i dodanie jednej osoby.'),
       point('**Pull:** wszyscy, wybrany kraj albo tylko najnowsi. Do tego auto-dodawanie na serwer zapasowy.'),
       point('**Blacklista:** osoby, adresy, kraje i dostawcy internetu.'),
       point('**Zabezpieczenia:** blokada VPN, drugich kont i zbyt młodych kont.'),
       point('**Wygląd i logi:** strona, wiadomość na serwerze, kanał logów albo webhook.'),
     ].join('\n'),
   );
-  text(b, `-# 🔒 ${x} Tokeny są zaszyfrowane, a adresów IP nie zapisujemy. Do ${verifyRules.botsPerUser} botów na osobę.`);
+  text(b, `-# 🔒 ${x} Tokeny i adresy IP są zaszyfrowane, a listę osób widzisz tylko Ty. Do ${verifyRules.botsPerUser} botów na osobę.`);
   banner(b, bannerUrl(g, 'weryfikacje'));
   sep(b);
   b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('wf:menu').setPlaceholder('Otwórz panel swojego bota').addOptions(verifySectionOptions())));
@@ -10269,7 +10273,7 @@ const verifyHelpView = () => {
         [
           '**1.** Utwórz bota: nasz (dodajesz go przyciskiem na serwer) albo własny, z Twoją nazwą i awatarem.',
           '**2.** Podaj ID serwera i rolę dla zweryfikowanych. Rola bota musi być wyżej niż ta rola.',
-          '**3.** Wyślij panel weryfikacji na kanał. Osoby klikają **Zweryfikuj się**, logują się przez Discorda i dostają rolę.',
+          '**3.** Skopiuj swój link i wstaw go, gdzie chcesz, albo wyślij na kanał gotową wiadomość z przyciskiem. Osoby logują się przez Discorda i dostają rolę.',
           '**4.** Gdy stracisz serwer, zrób nowy, dodaj na niego bota i użyj **Pull**.',
         ].join('\n'),
     ].join('\n'),
@@ -10415,8 +10419,9 @@ async function verifyDashView(bot, days = 30) {
 
 function verifyPeopleView(bot, page = 1, query = '') {
   const q = query.toLowerCase();
+  const mark = isIP(q) ? ipMark(bot, q) : null;
   const all = Object.entries(bot.members)
-    .filter(([id, m]) => !q || id === q || m.name.toLowerCase().includes(q) || (m.note ?? '').toLowerCase().includes(q))
+    .filter(([id, m]) => !q || id === q || m.ip === mark || m.name.toLowerCase().includes(q) || (m.note ?? '').toLowerCase().includes(q))
     .sort((a, b) => b[1].at - a[1].at);
   const pages = Math.max(1, Math.ceil(all.length / verifyRules.perPage));
   const n = Math.min(Math.max(Math.trunc(page) || 1, 1), pages);
@@ -10426,7 +10431,7 @@ function verifyPeopleView(bot, page = 1, query = '') {
     b,
     [
       `-# ${q ? `Szukasz: ${cleanName(query)} • znaleziono: ${all.length}` : `Osób: ${all.length}`} • strona ${n} z ${pages}`,
-      list.map(([id, m]) => `${bot.blacklist.users[id] ? '🚫' : m.dead ? '💤' : '🟢'} <@${id}> **${m.name}** • ${flagOf(m.country)} • ${ts(m.at, 'd')}${m.vpn ? ' • VPN' : ''}${m.note ? ' • 📝' : ''}`).join('\n') || (q ? 'Nikogo nie znaleziono.' : 'Nikt się jeszcze nie zweryfikował.'),
+      list.map(([id, m]) => `${bot.blacklist.users[id] ? '🚫' : m.dead ? '💤' : '🟢'} <@${id}> **${m.name}** • ${flagOf(m.country)}${showIp(bot, m.addr) ? ` \`${showIp(bot, m.addr)}\`` : ''} • ${ts(m.at, 'd')}${m.vpn ? ' • VPN' : ''}${m.note ? ' • 📝' : ''}`).join('\n') || (q ? 'Nikogo nie znaleziono.' : 'Nikt się jeszcze nie zweryfikował.'),
       list.length ? '-# 🟢 aktywny • 💤 cofnięta zgoda • 🚫 zablokowany' : null,
     ].filter(Boolean).join('\n'),
   );
@@ -10449,6 +10454,7 @@ function verifyPersonView(bot, userId) {
             m ? row('Nazwa', `**${m.name}**`) : null,
             row('Konto założone', ts(Date.now() - accountAge(userId))),
             m ? row('Zweryfikowany', `${ts(m.at, 'f')}${m.first !== m.at ? ` • pierwszy raz ${ts(m.first, 'd')}` : ''}`) : point('Bez weryfikacji (wpis usunięty).'),
+            m ? row('🌐 Adres IP', showIp(bot, m.addr) ? `\`${showIp(bot, m.addr)}\`` : 'nieczytelny albo sprzed tej funkcji') : null,
             m ? row('Skąd', `${flagOf(m.country)} ${countryName(m.country)}${m.net ? ` • ${cleanName(m.net)}` : ''} • VPN: ${m.vpn === null ? 'nie sprawdzono' : m.vpn ? 'tak' : 'nie'}`) : null,
             m ? row('Zgoda', m.dead ? '💤 cofnięta, nie da się dodać na serwer' : '🟢 aktywna') : null,
             twins.length ? row('Ten sam adres', twins.slice(0, 10).map((id) => `<@${id}>`).join(', ')) : null,
@@ -10500,24 +10506,25 @@ const verifyPullModal = (bot, userId = null) =>
     ...(userId ? [] : [verifyField('country', 'Tylko z kraju', 'np. Polska albo PL, puste = wszyscy', { max: 40, required: false }), verifyField('days', 'Zweryfikowani w ostatnich dniach', 'np. 30, puste = wszyscy', { max: 4, required: false }), verifyField('limit', 'Ile osób najwyżej', 'np. 100, puste = wszyscy', { max: 6, required: false })]),
   );
 
+/** Adres z blacklisty, a gdy osoba usunęła swoje dane, sam początek skrótu. */
+const blackIp = (bot, mark) => showIp(bot, bot.blacklist.ips[mark]?.addr) ?? mark.slice(0, 6);
 function verifyBlackView(bot) {
   const bl = bot.blacklist;
   const b = verifyBoxOf('black', bot);
-  const some = (list, n = 12) => (list.length ? `${list.slice(0, n).join(', ')}${list.length > n ? ` i ${list.length - n} więcej` : ''}` : 'brak');
+  const some = (list, n = 12) => (list.length ? `${list.slice(-n).reverse().join(', ')}${list.length > n ? ` i ${list.length - n} więcej` : ''}` : 'brak');
   text(
     b,
     '>>> ' +
       [
         row(`👤 Osoby (${Object.keys(bl.users).length})`, some(Object.keys(bl.users).map((id) => `<@${id}>`))),
-        row(`🌐 Adresy (${Object.keys(bl.ips).length})`, some(Object.entries(bl.ips).map(([mark, e]) => `\`${mark.slice(0, 6)}\`${e.userId ? ` od <@${e.userId}>` : ''}`))),
+        row(`🌐 Adresy (${Object.keys(bl.ips).length})`, some(Object.entries(bl.ips).map(([mark, e]) => `\`${blackIp(bot, mark)}\`${e.userId ? ` od <@${e.userId}>` : ''}`))),
         row(`🌍 Kraje (${bl.countries.length})`, some(bl.countries.map((iso) => `${flagOf(iso)} ${countryName(iso)}`))),
         row(`📡 Dostawcy (${bl.networks.length})`, some(bl.networks.map((v) => `\`${v}\``))),
       ].join('\n'),
   );
-  text(b, `-# 🔒 ${x} Adresów IP nie zapisujemy, więc na liście jest tylko ich skrót.`);
   const entries = [
     ...Object.keys(bl.users).map((id) => ['u', id, `Osoba ${bot.members[id]?.name ?? id}`]),
-    ...Object.keys(bl.ips).map((mark) => ['i', mark, `Adres ${mark.slice(0, 6)}`]),
+    ...Object.keys(bl.ips).map((mark) => ['i', mark, `Adres ${blackIp(bot, mark)}`]),
     ...bl.countries.map((iso) => ['c', iso, `Kraj ${countryName(iso)}`]),
     ...bl.networks.map((v) => ['n', v, `Dostawca ${v}`]),
   ];
@@ -10541,10 +10548,10 @@ function verifyLogsView(bot) {
   const b = verifyBoxOf('logs', bot);
   const lines = bot.events.slice(0, 15).map((e) => {
     const [emoji, word] = eventWords[e.type] ?? ['•', e.type];
-    return `${ts(e.at, 'd')} ${ts(e.at, 't')} ${emoji} ${word} ${e.userId ? `<@${e.userId}>` : `**${cleanName(e.name)}**`}${e.reason ? ` • ${e.reason}` : ''}${e.count !== undefined ? ` • dodano: ${e.count}` : ''}`;
+    return `${ts(e.at, 'd')} ${ts(e.at, 't')} ${emoji} ${word} ${e.userId ? `<@${e.userId}>` : `**${cleanName(e.name)}**`}${showIp(bot, e.addr) ? ` • \`${showIp(bot, e.addr)}\`` : ''}${e.reason ? ` • ${e.reason}` : ''}${e.count !== undefined ? ` • dodano: ${e.count}` : ''}`;
   });
-  text(b, [row('Gdzie idą logi', bot.logs.webhook ? 'webhook' : bot.logs.channelId ? `<#${bot.logs.channelId}>` : 'tylko tutaj'), bot.logs.problem ? `⚠️ Ostatni błąd wysyłki: \`${cleanName(bot.logs.problem)}\`` : null, '', lines.join('\n') || 'Nic się jeszcze nie wydarzyło.'].filter((l) => l !== null).join('\n'));
-  addRow(b, verifyButton(`wf:logm:${bot.id}`, 'Ustaw kanał albo webhook', '📜', ButtonStyle.Primary), verifyButton(`wf:logs:${bot.id}`, 'Odśwież', '🔄'));
+  text(b, [row('Gdzie idą logi', bot.logs.webhook ? 'webhook' : bot.logs.channelId ? `<#${bot.logs.channelId}>` : 'tylko tutaj'), bot.logs.webhook || bot.logs.channelId ? row('Adres IP na kanale logów', bot.logs.ip ? '✅ tak, widzi go każdy, kto ma dostęp do kanału' : 'nie, tylko w tym panelu') : null, bot.logs.problem ? `⚠️ Ostatni błąd wysyłki: \`${cleanName(bot.logs.problem)}\`` : null, '', lines.join('\n') || 'Nic się jeszcze nie wydarzyło.'].filter((l) => l !== null).join('\n'));
+  addRow(b, verifyButton(`wf:logm:${bot.id}`, 'Ustaw kanał albo webhook', '📜', ButtonStyle.Primary), ...(bot.logs.webhook || bot.logs.channelId ? [verifyButton(`wf:logip:${bot.id}`, `IP w logach: ${bot.logs.ip ? 'wyłącz' : 'włącz'}`, '🌐', bot.logs.ip ? ButtonStyle.Secondary : ButtonStyle.Success)] : []), verifyButton(`wf:logs:${bot.id}`, 'Odśwież', '🔄'));
   return verifyNav(b, bot);
 }
 function verifyLookView(bot) {
@@ -10626,6 +10633,8 @@ function verifyBotView(bot) {
 function verifyLinksView(bot) {
   const b = verifyBoxOf('links', bot);
   text(b, [row('Link do weryfikacji', ''), codeBlock(verifyLink(bot)), row('Link do dodania bota', ''), codeBlock(verifyInvite(verifyApp(bot).appId ?? '0')), ...(bot.kind === 'own' ? [row('Redirect w Developer Portal', ''), codeBlock(verifyRedirect())] : [])].join('\n'));
+  text(b, `-# 🔗 ${x} Link wstaw, gdzie chcesz, także w swoim bocie. Hostingu nie potrzebujesz.`);
+  addRow(b, verifyButton(`wf:copy:${bot.id}`, 'Skopiuj link', '🔗', ButtonStyle.Success), linkButton('Zobacz stronę', '🌐', verifyLink(bot)));
   return verifyNav(b, bot);
 }
 function verifyDeleteView(bot) {
@@ -10726,14 +10735,16 @@ async function createVerifyBot(i, kind) {
   text(
     b,
     [
-      '✅ **Bot weryfikacji gotowy.**',
+      '✅ **Bot weryfikacji gotowy.** To Twój link, skopiuj go i wstaw, gdzie chcesz: na kanał, do ogłoszenia albo pod przycisk w swoim bocie.',
+      codeBlock(verifyLink(bot)),
+      point('Hostingu nie potrzebujesz. Strona i bot działają u nas.'),
       kind === 'own' && !bot.redirectOk ? `⚠️ Dodaj jeszcze w Developer Portal → OAuth2 → Redirects ten adres, bez niego logowanie nie zadziała:\n\`${verifyRedirect()}\`` : null,
       access.canInvite ? null : '⚠️ Bot nie ma prawa **Tworzenie zaproszeń**, więc Pull na ten serwer nie zadziała.',
-      point('Wyślij wiadomość z przyciskiem na kanał weryfikacji.'),
+      point('Wolisz gotową wiadomość z przyciskiem? Kliknij **Wyślij na kanał**.'),
       point('Potem ustaw kanał logów i zabezpieczenia.'),
     ].filter(Boolean).join('\n'),
   );
-  addRow(b, verifyButton(`wf:sendm:${bot.id}`, 'Wyślij na kanał', '📨', ButtonStyle.Success), linkButton('Zobacz stronę', '🔗', verifyLink(bot)));
+  addRow(b, verifyButton(`wf:copy:${bot.id}`, 'Skopiuj link', '🔗', ButtonStyle.Success), verifyButton(`wf:sendm:${bot.id}`, 'Wyślij na kanał', '📨', ButtonStyle.Primary), linkButton('Zobacz stronę', '🌐', verifyLink(bot)));
   return verifyNav(b, bot);
 }
 
@@ -10757,7 +10768,7 @@ const verifyModals = {
   pullm: (bot) => verifyPullModal(bot),
   pullone: (bot, userId) => verifyPullModal(bot, userId),
   auto: (bot) => verifyModal(`wf:autosubmit:${bot.id}`, '🏠 Serwer zapasowy', verifyField('guild', 'ID serwera zapasowego', 'puste = wyłącz', { max: 20, required: false, value: bot.backupGuildId, description: 'Musisz być tam administratorem, a bot weryfikacji musi tam być.' }), new LabelBuilder().setLabel('Auto-dodawanie').setDescription('Czy każda nowa osoba ma od razu trafiać na ten serwer.').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('auto').addOptions({ label: 'Tak, dodawaj od razu', value: 'tak', default: bot.autoAdd }, { label: 'Nie, dodam sam przez Pull', value: 'nie', default: !bot.autoAdd }))),
-  find: (bot) => verifyModal(`wf:findsubmit:${bot.id}`, '🔍 Szukaj osoby', verifyField('query', 'Nazwa, ID albo notatka', 'np. janek', { max: 60 })),
+  find: (bot) => verifyModal(`wf:findsubmit:${bot.id}`, '🔍 Szukaj osoby', verifyField('query', 'Nazwa, ID, adres IP albo notatka', 'np. janek', { max: 60 })),
   note: (bot, userId) => verifyModal(`wf:notesubmit:${bot.id}:${userId}`, '📝 Notatka', verifyField('note', 'Notatka (widzisz ją tylko Ty)', 'puste = usuń', { max: 200, required: false, value: bot.members[userId]?.note })),
   bladd: (bot) => verifyBlackModal(bot),
   blrem: (bot) => verifyBlackModal(bot, true),
@@ -10853,7 +10864,7 @@ const verifyActions = {
   async block(i, bot, userId, { address = false } = {}) {
     const m = bot.members[userId];
     bot.blacklist.users[userId] ??= { at: Date.now() };
-    if (address && m) bot.blacklist.ips[m.ip] ??= { at: Date.now(), userId };
+    if (address && m) bot.blacklist.ips[m.ip] ??= { at: Date.now(), userId, addr: m.addr };
     verifyEvent(bot, 'block', { userId, name: m?.name, reason: address ? 'razem z adresem' : undefined });
     if (bot.roleId) await verifyBotRest(bot, 'DELETE', `/guilds/${bot.guildId}/members/${userId}/roles/${bot.roleId}`, { reason: 'Blokada w weryfikacji' }).catch(() => {});
     return verifyPersonView(bot, userId);
@@ -10880,7 +10891,8 @@ const verifyActions = {
     if (Object.keys(bl.users).length + Object.keys(bl.ips).length + bl.countries.length + bl.networks.length >= 2000) throw userError('Blacklista jest pełna (2000 wpisów).');
     const [list, value, label] = blackEntry(bot, i.fields.getStringSelectValues('kind')?.[0], i.fields.getTextInputValue('value')?.trim() ?? '');
     if (value === bot.ownerId) throw userError('Nie możesz zablokować siebie.');
-    if (!Array.isArray(bl[list])) bl[list][value] ??= { at: Date.now() };
+    if (list === 'ips') bl.ips[value] ??= { at: Date.now(), addr: sealIp(bot, i.fields.getTextInputValue('value').trim()) };
+    else if (!Array.isArray(bl[list])) bl[list][value] ??= { at: Date.now() };
     else if (!bl[list].includes(value)) bl[list].push(value);
     verifyEvent(bot, 'block', blackEvent(list, value, label));
     return verifyBlackView(bot);
@@ -10904,9 +10916,15 @@ const verifyActions = {
     const parts = hook ? /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/(\d{17,20}\/[\w-]{40,100})\/?$/.exec(hook) : null;
     if (hook && !parts) throw userError('To nie jest link webhooka Discorda. Skopiuj go z: Ustawienia kanału → Integracje → Webhooki.');
     if (channelId) await verifyChannel(bot, channelId);
-    bot.logs = { channelId, webhook: parts ? seal(parts[1], `${bot.id}:webhook`) : null };
+    // Nowe miejsce logów może widzieć ktoś inny, więc adresy IP trzeba tam włączyć jeszcze raz.
+    bot.logs = { channelId, webhook: parts ? seal(parts[1], `${bot.id}:webhook`) : null, ip: false };
     verifyEvent(bot, 'set', { name: 'logi' });
     if (channelId || hook) await sendVerifyLog(bot, '📜 Logi włączone', ['Tu będą weryfikacje, odmowy i Pull.']);
+    return verifyLogsView(bot);
+  },
+  logip(i, bot) {
+    bot.logs.ip = !bot.logs.ip;
+    verifyEvent(bot, 'set', { name: 'adres IP w logach' });
     return verifyLogsView(bot);
   },
   async looksubmit(i, bot) {
@@ -10977,7 +10995,7 @@ const verifyActions = {
     if (wrong) throw userError(wrong);
     // Przejście na inny serwer też liczy się do tygodniowego limitu, żeby nie dało się go obejść tędy.
     if (guildId !== bot.guildId && !pullTargetAllowed(bot, guildId)) throw userError(`W tym tygodniu masz już ${verifyRules.targetsPerWeek} różne serwery. Następny dodasz za kilka dni.`);
-    if (guildId !== bot.guildId) Object.assign(bot, { panel: null, logs: { ...bot.logs, channelId: null } });
+    if (guildId !== bot.guildId) Object.assign(bot, { panel: null, logs: { ...bot.logs, channelId: null, ip: false } });
     if (guildId === bot.backupGuildId) Object.assign(bot, { backupGuildId: null, backupName: null, autoAdd: false });
     Object.assign(bot, { guildId, guildName: access.name, roleId, roleName: roleId ? cleanName(access.guild.roles.find((r) => r.id === roleId).name) : null, name: cleanName(i.fields.getTextInputValue('name') || bot.name).slice(0, 32) });
     verifyEvent(bot, 'set', { name: 'serwer i rola' });
@@ -11035,6 +11053,8 @@ async function routeVerify(i, action, botId, arg) {
   if (needsBot && bot.kind !== 'own' && !verifyShared) return replyV2(i, fail('Nasz bot weryfikacji chwilowo nie działa. Spróbuj później.'));
   verifyScreen.set(i.user.id, action === 'nav' ? i.values[0] : action);
   if (action === 'newown' || action === 'newshared') return i.showModal(verifyNewModal(action.slice(3)));
+  // Sam link w zwykłej wiadomości, żeby na telefonie łatwo go skopiować przytrzymaniem.
+  if (action === 'copy') return i.reply({ content: verifyLink(bot), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   if (verifyModals[action]) return i.showModal(verifyModals[action](bot, arg));
   await i.deferUpdate();
   try {
@@ -14568,7 +14588,7 @@ async function verifyBotsTest() {
       {
         guildId: HOME, user: { id: userId }, member: { permissions: { has: () => admin } }, client: { token: 'token-tanieboty', channels: { fetch: async () => null }, users: { fetch: async () => null } }, guild: null, values, customId,
         deferReply: async () => {}, deferUpdate: async () => {},
-        reply: async (p) => out.errors.push(view(p)), followUp: async (p) => out.errors.push(view(p)),
+        reply: async (p) => (p.content ? (out.content = p.content) : out.errors.push(view(p))), followUp: async (p) => out.errors.push(view(p)),
         editReply: async (p) => ((out.shown = view(p)), (out.files = p.files)),
         showModal: async (modal) => (out.modal = JSON.stringify(modal.toJSON())),
         fields: { getTextInputValue: (id) => fields[id] ?? '', getStringSelectValues: (id) => (select[id] ? [select[id]] : []), getUploadedFiles: (id) => ({ first: () => files[id] }) },
@@ -14603,8 +14623,10 @@ async function verifyBotsTest() {
     assert((await act(ANNA, 'wf:newsubmit:shared', form(G1, BOTROLE))).error.includes('rola bota'), 'rola integracji odrzucona');
     assert((await act(ANNA, 'wf:newsubmit:shared', form('abc'))).error.includes('ID serwera'), 'złe ID');
     assert(verifyBots.size === 0, 'nieudane próby nic nie zapisują');
-    assert((await act(ANNA, 'wf:newsubmit:shared', form(G1))).shown.includes('Bot weryfikacji gotowy'), 'bot utworzony');
+    const created = (await act(ANNA, 'wf:newsubmit:shared', form(G1))).shown;
     const bot = [...verifyBots.values()][0];
+    assert(created.includes('Bot weryfikacji gotowy') && created.includes(`https://weryfikacja.test/w/${bot.id}`), 'bot utworzony, link do skopiowania od razu');
+    assert((await act(ANNA, `wf:copy:${bot.id}`)).content === `https://weryfikacja.test/w/${bot.id}` && !(await act(OBCA, `wf:copy:${bot.id}`)).content, 'sam link do skopiowania');
     assert(bot.guildName === 'Serwer 1' && bot.ownerId === ANNA && bot.home === HOME, 'dane bota');
 
     // 3. Własny bot: token sprawdzony w Discordzie i zapisany tylko zaszyfrowany.
@@ -14790,10 +14812,11 @@ async function verifyBotsTest() {
     // 9. Każdy widok mieści się w limitach Discorda, także przy długich danych.
     for (let n = 0; n < 40; n++) {
       const id = String(200000000000000000n + BigInt(n));
-      bot.members[id] = { name: 'N'.repeat(60), at: Date.now() - n * DAY, first: Date.now() - 90 * DAY, ip: 'taki-sam', country: 'PL', net: 'D'.repeat(80), vpn: true, note: 'n'.repeat(200) };
+      bot.members[id] = { name: 'N'.repeat(60), at: Date.now() - n * DAY, first: Date.now() - 90 * DAY, ip: 'taki-sam', addr: sealIp(bot, '2001:0db8:1111:2222:3333:4444:5555:6666'), country: 'PL', net: 'D'.repeat(80), vpn: true, note: 'n'.repeat(200) };
       bot.blacklist.users[id] = { at: 1 };
+      bot.blacklist.ips[`skrot${n}`] = { at: 1, userId: id, addr: bot.members[id].addr };
       bot.blacklist.networks.push(`${n} ${'s'.repeat(55)}`);
-      verifyEvent(bot, n % 3 ? 'ok' : 'no', { userId: id, name: 'N'.repeat(60), reason: 'dostawca na blackliście' });
+      verifyEvent(bot, n % 3 ? 'ok' : 'no', { userId: id, name: 'N'.repeat(60), addr: bot.members[id].addr, reason: 'dostawca na blackliście' });
     }
     for (let n = 0; n < 90; n++) bot.daily[dayKey(Date.now() - n * DAY)] = { ok: (n * 7) % 23, no: n % 5, vpn: n % 3 };
     const views = { ...verifyViewsForTest(bot), admin: verifyAdminView(HOME) };
@@ -14813,13 +14836,36 @@ async function verifyBotsTest() {
     const chart = await act(ANNA, `wf:dash:${bot.id}:90`);
     if (await loadCanvas()) assert(chart.files.length === 1 && chart.shown.includes('attachment://wykres.png'), 'wykres');
     assert((await act(ANNA, `wf:findsubmit:${bot.id}`, { fields: { query: JAN } })).shown.includes('znaleziono: 1'), 'szukanie');
-    assert(!(await act(ANNA, `wf:person:${bot.id}`, { values: [JAN] })).shown.includes('203.0.113'), 'karta osoby bez adresu IP');
+    // Adres IP widzi właściciel bota: karta, lista, szukanie, historia, blacklista. W logach dopiero po włączeniu.
+    assert((await act(ANNA, `wf:person:${bot.id}`, { values: [JAN] })).shown.includes('`203.0.113.10`'), 'adres IP na karcie osoby');
+    const byIp = (await act(ANNA, `wf:findsubmit:${bot.id}`, { fields: { query: '203.0.113.10' } })).shown;
+    assert(byIp.includes('znaleziono: 1') && byIp.includes(JAN) && byIp.includes('`203.0.113.10`'), 'szukanie po adresie IP i adres na liście');
+    assert((await act(ANNA, `wf:blockip:${bot.id}:${JAN}`)).shown && (await act(ANNA, `wf:black:${bot.id}`)).shown.includes('`203.0.113.10`'), 'adres IP na blackliście');
+    await act(ANNA, `wf:unblock:${bot.id}:${JAN}`);
+    const logText = async (who, ip) => {
+      calls.length = 0;
+      ipInfoCache.clear();
+      await login(who, { ip });
+      return JSON.stringify(calls.filter((q) => q.path.startsWith('/webhooks/')).map((q) => q.body));
+    };
+    const quiet = await logText(EWA, '198.51.100.30');
+    await act(ANNA, `wf:logip:${bot.id}`);
+    assert(quiet.includes(EWA) && !quiet.includes('198.51.100.30') && (await logText(EWA, '198.51.100.30')).includes('||`198.51.100.30`||'), 'adres IP w logach dopiero po włączeniu');
+    assert((await act(ANNA, `wf:logs:${bot.id}`)).shown.includes('`198.51.100.30`'), 'adres IP w historii');
+    assert(!JSON.stringify(bot).includes('198.51.100') && !JSON.stringify(verifyAdminView(HOME).toJSON()).includes('198.51.100'), 'adres IP w bazie zaszyfrowany, administracja go nie widzi');
+    html = await (await get(`/w/${bot.id}`)).text();
+    assert(html.includes('adres IP') && html.includes('Widzi je właściciel serwera'), 'strona mówi, że zapisuje adres IP');
 
     // 10. Osoba usuwa swoje dane: znika wpis i ślad w historii, zgoda cofnięta.
     calls.length = 0;
     l = await login(OLA, { mode: 'usun', ip: '198.51.100.20' });
     assert(l.status === 200 && l.html.includes('Dane usunięte') && l.to.searchParams.get('scope') === 'identify' && !bot.members[OLA] && !JSON.stringify(bot.events).includes(OLA) && calls.some((q) => q.path === '/oauth2/token/revoke'), 'usunięcie danych na prośbę osoby');
     assert((await login(OLA, { mode: 'usun' })).html.includes('Nie mamy Twoich danych'), 'drugie usunięcie');
+    bot.blacklist.users[OLA] = { at: 1 };
+    await login(OLA, { ip: '198.51.100.40' });
+    assert(bot.events[0].type === 'no' && bot.events[0].userId === OLA && bot.events[0].addr, 'odmowa w historii');
+    assert((await login(OLA, { mode: 'usun' })).html.includes('Dane usunięte') && !JSON.stringify(bot.events).includes(OLA) && !bot.events.some((e) => e.type === 'no' && e.name === 'usunięta osoba' && e.addr), 'osoba po odmowie też usunie swoje dane');
+    delete bot.blacklist.users[OLA];
     // Osoba zweryfikowana u dwóch właścicieli na wspólnym bocie: usunięcie u jednego nie psuje drugiego.
     await act(ANNA, 'wf:newsubmit:shared', form(G2, '', 'Drugi'));
     const second = [...verifyBots.values()].find((o) => o.name === 'Drugi');
