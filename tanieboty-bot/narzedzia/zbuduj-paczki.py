@@ -49,7 +49,11 @@ def plain_dashes(s):
     return s.replace('—', '-').replace('–', '-')
 
 
-STYL = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'styl.js')).read()
+def snippet(name):
+    return open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)).read()
+
+
+STYL = snippet('styl.js')
 
 # Emoji w bocie Exchange: klucz → (zwykłe emoji, opis). Plik emotki/<klucz>.png podmienia je na własne.
 EXCHANGE_EMOJI = {
@@ -293,6 +297,10 @@ const DEFAULT_AMOUNT_RANKS = idPairs(clientConfig.rangiKwoty);
     s = sub(s, r"const configFile = [^\n]+\nconst fileConfig = [^\n]+", 'const fileConfig = clientConfig;')
     s = s.replace("❌ | Nie wybrano żadnej opcji", '👇 ︲ Kliknij, aby wybrać opcję')
 
+    s = exchange_extras(s)
+
+    # Folder serwera bez ustawień (np. sam dziennik po nagłym wyłączeniu) nie może zatrzymać bota.
+    s = rep(s, "    if (k === 'settings') {\n", "    if (k === 'settings') {\n      g.settings ??= {};\n")
     # Test: dane tamtego serwera → zmyślone.
     cut = s.index('// ═══ SPRAWDZENIE OFFLINE')
     live, test = s[:cut], s[cut:]
@@ -328,6 +336,56 @@ const DEFAULT_AMOUNT_RANKS = idPairs(clientConfig.rangiKwoty);
                 names + [''] + [f'{k.lower()}: metoda płatności / waluta' for k in EXCHANGE_METHODS if k not in EXCHANGE_EMOJI])
     keys = re.search(r"const BANNER_KEYS = \[(.*?)\];", s, re.S)[1]
     folder_list(d, 'banery', BANNERS_INFO, re.findall(r"'([^']+)'", keys))
+
+
+def exchange_extras(s):
+    """Funkcje ponad oryginał: ochrona, QR, nasłuch wypłat, lista oszustów, wezwania, /nuke, captcha (narzedzia/exchange-dodatki.js)."""
+    s = rep(s, "import { createHash } from 'node:crypto';\n", "import { createHash } from 'node:crypto';\nimport { deflateSync } from 'node:zlib';\nimport qrcode from 'qrcode-generator';\n")
+    s = rep(s, '// ═══ INTERAKCJE (przyciski, menu, modale) ═', snippet('exchange-dodatki.js') + '// ═══ INTERAKCJE (przyciski, menu, modale) ═')
+    head = "  const [ns, action, ...rest] = i.customId.split(':');\n  const g = guild(i.guildId);\n"
+    s = rep(s, "async function handleComponent(i) {\n" + head, "async function handleComponent(i) {\n" + head + "  if (EXTRA_NS.has(ns) || (ns === 'dane' && action === 'qr')) return extraComponent(i, g, ns, action, rest);\n")
+    s = rep(s, "async function handleModal(i) {\n" + head, "async function handleModal(i) {\n" + head + "  if (ns === 'osz') return extraModal(i, g);\n")
+    # Przejęcie: captcha i nasłuch.
+    a = s.index("    if (action === 'claim') {")
+    b = s.index("    if (action === 'unclaim') {", a)
+    claim = s[a:b]
+    claim = rep(claim, "      const now = Date.now();\n", "      if (await claimCaptcha(i, g, rest)) return;\n      if (ticket.claimedBy) return i.editReply(v2(fail(`Ticket przejął już <@${ticket.claimedBy}>.`)));\n      const now = Date.now();\n")
+    claim = rep(claim, "await i.deferReply({ flags: V2_EPHEMERAL });", "if (!i.deferred) await i.deferReply({ flags: V2_EPHEMERAL });")
+    s = s[:a] + claim + s[b:]
+    s = rep(s, "claimLogView(tk, channel, gg, claimer), ticketTypes[tk.type].log, 'ticket');\n  return noData;", "claimLogView(tk, channel, gg, claimer), ticketTypes[tk.type].log, 'ticket');\n  syncWatch(dg, tk);\n  return noData;")
+    s = rep(s, ".setLabel('× SKOPIUJ DANE').setEmoji(emojis.wallet).setStyle(ButtonStyle.Secondary)],", ".setLabel('× SKOPIUJ DANE').setEmoji(emojis.wallet).setStyle(ButtonStyle.Secondary),\n      new ButtonBuilder().setCustomId(`dane:qr:${userId}:${m}`).setLabel('× KOD QR').setEmoji(emojis.search).setStyle(ButtonStyle.Secondary)],")
+    s = rep(s, "  if (ticket.claimedBy) blocks.push(`> ${emojis.arrow} × **Obsługuje:** <@${ticket.claimedBy}>`);\n  if (ticket.priority)", "  if (g.scammers?.[ticket.userId]) blocks.push(line(emojis.alert, `**Uwaga: ta osoba jest na liście oszustów!** Powód: ${code(g.scammers[ticket.userId].reason)}`));\n  if (ticket.claimedBy) blocks.push(`> ${emojis.arrow} × **Obsługuje:** <@${ticket.claimedBy}>`);\n  if (ticket.priority)")
+    # Zdarzenia.
+    s = rep(s, "  countMember(member.guild.id, 'joined');\n", "  countMember(member.guild.id, 'joined');\n  if (await raidGuard(member)) return;\n")
+    s = rep(s, "    GatewayIntentBits.GuildInvites,\n    GatewayIntentBits.GuildMessages,\n", "    GatewayIntentBits.GuildInvites,\n    GatewayIntentBits.GuildModeration, // dziennik zdarzeń dla anty-nuke\n    GatewayIntentBits.GuildMessages,\n")
+    s = rep(s, "  client.on(Events.GuildRoleDelete,", "  client.on(Events.GuildAuditLogEntryCreate, (entry, dg) => onAuditEntry(entry, dg).catch((e) => console.error('Anty-nuke:', e.message)));\n  client.on(Events.GuildRoleDelete, (r) => rememberRemoved(r.guild, 'role', r));\n  client.on(Events.ChannelDelete, (ch) => ch.guild && rememberRemoved(ch.guild, 'channel', ch));\n  client.on(Events.GuildRoleDelete,")
+    s = rep(s, "  startDailyLcTimer(c);\n", "  setInterval(() => tickWatch(c).catch((e) => console.error('Nasłuch wypłat:', e.message)), 60_000);\n  startDailyLcTimer(c);\n")
+    s = rep(s, "  if (g.settings.leaveChannelId) {", "  if (raidKicked.delete(member.id)) return;\n  if (g.settings.leaveChannelId) {")
+    s = rep(s, "  await run(m, `${powod} • ${i.user.tag}`);\n", "  await run(m, `${powod} • ${i.user.tag}`);\n  if (kind === 'Ban' || kind === 'Kick') countAction(i, kind === 'Ban' ? AuditLogEvent.MemberBanAdd : AuditLogEvent.MemberKick, m.id);\n")
+    # Kto widzi nowe komendy: /wezwij i /qr wszyscy, /oszusci exchangerzy i administracja (klienci mają panel).
+    s = rep(s, "const PUBLIC_COMMANDS = new Set(['termchat']);", "const PUBLIC_COMMANDS = new Set(['termchat', 'wezwij', 'qr']);")
+    s = rep(s, "'odprzejmij', 'kyc']);", "'odprzejmij', 'kyc', 'oszusci']);")
+    # Panele, logi, ustawienia.
+    s = rep(s, "  znizka: { name: 'Wylosuj zniżkę', view: (g) => znizkaPanelView(g) },\n", "  znizka: { name: 'Wylosuj zniżkę', view: (g) => znizkaPanelView(g) },\n  oszusci: { name: 'Sprawdź oszusta', view: (g) => oszusciPanelView(g) },\n")
+    s = rep(s, "  ['fixy', 'Fixy'],", "  ['ochrona', 'Logi ochrony i moderacji'], ['fixy', 'Fixy'],")
+    s = rep(s, "security: ['logisecurity']", "security: ['logisecurity'], ochrona: ['logiochron', 'logimoderac']")
+    # „logi security” zostają wyciszone jak w oryginale - trafiają na kanał „ochrona”, dopiero gdy ktoś go ustawi.
+    s = rep(s, "  if (MUTED_LOGS.has(kind)) return false;\n", "  if (kind === 'security') kind = 'ochrona';\n  if (MUTED_LOGS.has(kind)) return false;\n")
+    s = rep(s, "      .addChannelOption((o) => o.setName('upomnienia')", "      .addChannelOption((o) => o.setName('oszusci').setDescription('Karty z listy oszustów').addChannelTypes(ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('wezwania').setDescription('Wezwania moderatora (/wezwij)').addChannelTypes(ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('upomnienia')")
+    s = rep(s, "upomnienia: 'staffWarnChannelId',", "upomnienia: 'staffWarnChannelId', oszusci: 'scamChannelId', wezwania: 'wezwaniaChannelId',")
+    s = rep(s, "    .addSubcommand((s) => s.setName('ping')", """    .addSubcommand((s) => s.setName('captcha').setDescription('Captcha przy przejmowaniu ticketów')
+      .addBooleanOption((o) => o.setName('wlaczona').setDescription('Włączyć?').setRequired(true)))
+    .addSubcommand((s) => s.setName('nasluch').setDescription('Wykrywanie wypłat i wpłat LTC / SOL w ticketach wymiany')
+      .addBooleanOption((o) => o.setName('wlaczony').setDescription('Włączyć?').setRequired(true))
+      .addIntegerOption((o) => o.setName('potwierdzenia').setDescription('Po ilu potwierdzeniach LTC wpłata jest pewna (domyślnie 1)').setMinValue(1).setMaxValue(6)))
+    .addSubcommand((s) => s.setName('ping')""")
+    s = rep(s, "      if (sub === 'ping') gg.settings.pingChannelIds", "      if (sub === 'captcha') gg.settings.claimCaptcha = i.options.getBoolean('wlaczona');\n      if (sub === 'nasluch') Object.assign(gg.settings, { watchPayouts: i.options.getBoolean('wlaczony'), watchConfirmations: i.options.getInteger('potwierdzenia') ?? watchConf(gg) });\n      if (sub === 'ping') gg.settings.pingChannelIds")
+    s = rep(s, "      ['Ping nowych osób',", "      ['Lista oszustów', chRef(s.scamChannelId)], ['Wezwania moderatora', chRef(s.wezwaniaChannelId)],\n      ['Ping nowych osób',")
+    s = rep(s, "      ['Limit przejętych ticketów', `", "      ['Captcha przejęcia', code(s.claimCaptcha ? 'włączona' : 'wyłączona')], ['Nasłuch LTC / SOL', code(watchOn(g) ? `włączony, potwierdzenia: ${watchConf(g)}` : 'wyłączony')],\n      ['Ochrona', `anty-nuke ${code(ochronaOf(g).nuke ? 'włączony' : 'wyłączony')} • anty-raid ${code(ochronaOf(g).raid ? 'włączony' : 'wyłączony')}`],\n      ['Limit przejętych ticketów', `")
+    # Sprawdzenie offline.
+    s = rep(s, "if (process.argv.includes('--check')) { selfTest(); process.exit(0); }", "if (process.argv.includes('--check')) { selfTest(); await extraTest(); process.exit(0); }")
+    s = rep(s, "function selfTest() {\n", snippet('exchange-dodatki.test.js') + "\nfunction selfTest() {\n")
+    return s
 
 
 def folder_list(d, folder, info, names):
@@ -446,22 +504,29 @@ Baza bota jest w folderze `data/`. Aktualizacja podmienia `index.js`, a `config.
 '''
 READMES = {
     'exchange': '# Bot Exchange\n' + README_COMMON + "| `haslo` | zdanie pod nazwą |\n| `kolor2` | drugi kolor nicku bota (przejście kolorów) |\n" + '''
-Bot potrzebuje roli z **Administratorem**, ustawionej wysoko na liście ról.
+Bot potrzebuje roli z **Administratorem**, ustawionej nad rolami administracji. Bez tego anty-nuke nie zabierze nikomu rang.
 
 ## Pierwsze kroki na serwerze
 
 1. `/setup role` - administracja, exchanger, zarząd, właściciel, klient, zweryfikowany, blacklista, urlop, zawieszony.
 2. `/setup kategorie` - pomoc, zarząd, middleman, rekrutacja, odwołania, kategorie kwot (poniżej 50, od 50, 100, 200, 500), przejęte i zrealizowane.
-3. `/setup kanaly` - legit checki, opinie, blacklista, boosty, zaproszenia, rozliczenia, urlopy, zmiany, upomnienia, daily, dzienne LC, propozycje.
+3. `/setup kanaly` - legit checki, opinie, blacklista, boosty, zaproszenia, rozliczenia, urlopy, zmiany, upomnienia, daily, dzienne LC, propozycje, oszuści, wezwania.
 4. `/setup logi` i `/setup statystyki` - kanały logów i liczniki w nazwach kanałów.
 5. `/powitania ustaw` - powitania i pożegnania.
 6. `/prowizje ustaw`, `/prowizje minimum`, `/prowizje-zmien` - Twoje prowizje. Startowe stawki są przykładowe.
 7. `/rangi-kwoty dodaj` albo `/rangi-kwoty wklej` - rangi klientów za wymienioną kwotę.
-8. `/panel` - wysyła wybrany panel: tickety, rekrutacja, panel klienta, legit check, regulamin, weryfikacja, kadra, rankingi, prowizje, kalkulator, opinie, zniżki, czy legit, backup.
+8. `/panel` - wysyła wybrany panel: tickety, rekrutacja, panel klienta, legit check, regulamin, weryfikacja, kadra, rankingi, prowizje, kalkulator, opinie, zniżki, czy legit, sprawdź oszusta, backup.
 9. `/setup pokaz` - podgląd całej konfiguracji.
 
 Dodatkowo:
 
+- `/ochrona anty-nuke`, `/ochrona anty-raid`, `/ochrona wiek-konta` - ochrona serwera, na start wyłączona. Ustawia ją właściciel, a zaufane osoby i boty dodaje przez `/ochrona zaufany`. Alarmy: `/setup logi typ:ochrona` i DM do właściciela.
+- `/setup captcha` - krótka captcha przed przejęciem ticketu.
+- `/setup nasluch` - bot sprawdza co minutę adresy LTC i SOL z „Moich danych” klienta i exchangera i pisze w tickecie o wpłacie i wypłacie. Na start włączony.
+- `/oszusci dodaj`, `/oszusci sprawdz` i panel „Sprawdź oszusta” - lista oszustów. Karty trafiają na kanał z `/setup kanaly oszusci`.
+- `/wezwij` - każdy może wezwać moderatora, raz na 5 minut. Kanał ustawia `/setup kanaly wezwania`.
+- `/qr` (dla wszystkich) i przycisk „Kod QR” przy danych do płatności.
+- `/nuke` - czyści cały kanał, ustawienia i panele bota zostają.
 - `/setup backup` - link do Vaultcorda klienta. Bez niego panel Backup się nie wyśle.
 - `/setup ping` - krótki ping nowej osoby po weryfikacji na wybranych kanałach.
 - `/norma bypass` i `/ticket bypass` - bot sam tworzy rangi przy pierwszym użyciu.
@@ -509,6 +574,8 @@ for name, folder, fn in [('exchange', 'plnexchange', exchange), ('mcshop', 'wate
         pkg.pop('license', None)
         if 'discord-html-transcripts' in pkg['dependencies']:
             pkg['dependencies']['discord-html-transcripts'] = '3.2.0'  # 3.3.0 jest zepsute
+        if name == 'exchange':
+            pkg['dependencies']['qrcode-generator'] = '2.0.4'  # kody QR, bez zależności
         pkg['overrides'] = {'undici': '^6.29.2', 'ws': '^8.23.4'}
         json.dump(pkg, open(os.path.join(d, 'package.json'), 'w'), indent=2, ensure_ascii=False)
         open(os.path.join(d, 'README.md'), 'w').write(READMES[name])

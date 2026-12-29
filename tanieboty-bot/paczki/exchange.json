@@ -1,16 +1,25 @@
 {
   "nazwa": "Bot Exchange",
   "emoji": "🔄",
-  "opis": "Gotowy bot pod wymianę walut i krypto.",
-  "wersja": "2.0.0",
+  "opis": "Pełny bot pod wymianę walut i krypto.",
+  "wersja": "2.1.0",
   "jezyk": "nodejs",
   "ram": 384,
   "funkcje": [
-    "Tickety wymiany z formularzem i statusami",
-    "Kalkulator i lista prowizji dla każdego kierunku",
-    "Prowizje ustawiane jedną komendą",
-    "Oceny po transakcji i zapis rozmowy",
-    "Powitania, pożegnania i liczenie zaproszeń",
-    "Statystyki i ogłoszenia"
+    "Tickety wymiany, middlemana, pomocy, rekrutacji i odwołań",
+    "Prowizje dla każdego kierunku, progi kwot, kalkulator i cennik",
+    "Kursy walut i krypto na żywo, kody QR do portfeli",
+    "Nasłuch LTC i SOL: bot sam wykrywa wpłatę i wypłatę w tickecie",
+    "Legit checki, auto-LC, opinie i dzienne podsumowania",
+    "Lista oszustów ze sprawdzaniem osoby, blacklista i KYC",
+    "Panel klienta, zapisane dane do wypłat, rangi za kwotę, zniżki",
+    "Panel exchangera: limity, zarobki, rozliczenia, urlopy, normy",
+    "Captcha przy przejmowaniu ticketów",
+    "Upomnienia, warny, kadra i rekrutacja",
+    "Anty-nuke, anty-raid, antylink i minimalny wiek konta",
+    "Ban, kick, mute, czyszczenie, /nuke i wzywanie moderatora",
+    "Konkursy, zaproszenia, propozycje, topki i priorytet",
+    "Powitania, weryfikacja, regulamin i liczniki na kanałach",
+    "Logi, zapis rozmów z ticketów i panel właściciela"
   ]
 }

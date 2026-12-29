@@ -14,7 +14,7 @@ const TITLE_LINE = /^(#{1,3} )?(\*\*)?```([^`\n]+)```(\*\*)?(?:\n+|$)/;
 const LEADING_EMOJI = /^((?:\p{Regional_Indicator}{2}|[\p{Extended_Pictographic}\p{Emoji_Presentation}][\p{Extended_Pictographic}\p{Emoji_Modifier}\u200d\ufe0f]*))?\s*[︲・|]?\s*(.*)$/u;
 const FOOTER_LINE = /^-# .*(?:・ \d{4}|© \d{4}[^\n]*)$/;
 const ROW_SIGN = /^((?:> )?(?:### |-# )?)(<a?:\w+:\d+>|[^\s\w*`_<#@[\](){}.,:;'"„”!?/\\+=-]{1,12}) × /gmu;
-const SHORT_NAMES = /(?<!\p{L})(?:kyc|lc|dm|id|blik|psc|vcc|ltc|btc|eth|usdt|usdc|trx|xmr|txid|mc|smp)(?!\p{L})/gu;
+const SHORT_NAMES = /(?<!\p{L})(?:kyc|qr|lc|dm|id|blik|psc|vcc|ltc|btc|eth|usdt|usdc|trx|xmr|txid|mc|smp)(?!\p{L})/gu;
 const panelNames = new Map(); // nagłówek ozdobny → zwykły tekst (do stopki)
 
 /** „💱 EXCHANGE × KONKURS” → emoji, tekst nagłówka i nazwa panelu do stopki. */

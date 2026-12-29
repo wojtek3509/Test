@@ -110,7 +110,14 @@ for name, folder in [('exchange', 'plnexchange'), ('mcshop', 'watershop-bot')]:
         meant += [f'podkomenda: /{x}' for x in gone if re.fullmatch(ZAMIERZONE[name].get('komendy', '$^'), x)]
         options = lambda f, cs: {k for k in f if k not in subs(cs) and ' ' in k}
         report('opcje komend', options(fa, ca), options(fb, cb))
-        problems += [f'inne ustawienia: /{k}: {fa[k]} → {fb[k]}' for k in fa if k in fb and fa[k] != fb[k]]
+        for k in fa:
+            if k not in fb or fa[k] == fb[k]:
+                continue
+            ca2, cb2 = fa[k].get('choices') or [], fb[k].get('choices') or []
+            if {**fa[k], 'choices': 0} == {**fb[k], 'choices': 0} and set(ca2) <= set(cb2):  # ten sam wybór, tylko z nowymi pozycjami
+                print(f"   /{k}: wybory {len(ca2)}/{len(ca2)}, nowe: {', '.join(x for x in cb2 if x not in ca2)}")
+            else:
+                problems.append(f'inne ustawienia: /{k}: {fa[k]} → {fb[k]}')
         sa, sb = static(a), static(b)
         for kind in sa:
             report(kind, sa[kind], sb[kind])
