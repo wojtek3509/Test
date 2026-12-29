@@ -108,11 +108,11 @@ Właściciel bota kopiuje z panelu link prosto do autoryzacji Discorda (`https:/
 ### Zabezpieczenia
 
 - Tokeny, Client Secret, webhooki i adresy IP są zaszyfrowane (AES-256-GCM). Klucz leży w `klucz-weryfikacji.json` obok `index.js`, poza bazą i kopiami. **Zrób jego kopię i nikomu go nie wysyłaj.** Bez niego osoby muszą zweryfikować się od nowa.
-- Adres IP osoby widzi tylko właściciel bota: na liście i karcie osoby, w historii i na blackliście. W bazie jest zaszyfrowany. Na kanał logów trafia dopiero po włączeniu **IP w logach**. Informacja o tym jest w zasadach prywatności (link w oknie autoryzacji Discorda) i na stronie po zalogowaniu. Nie usuwaj jej, bo adres IP to dane osobowe.
+- Adres IP osoby widzi tylko właściciel bota: na liście i karcie osoby, w historii i na blackliście. W bazie jest zaszyfrowany. Na kanał logów trafia dopiero po włączeniu **IP w logach**. Informacja o tym jest na stronie `/prywatnosc`. Link do niej jest w oknie autoryzacji Discorda (Privacy Policy URL w Developer Portal) i na dole strony po zalogowaniu. Nie usuwaj jej, bo adres IP to dane osobowe.
 - Kod z Discorda działa raz i tylko z Client Secret bota. Usuwanie danych wymaga podpisanego, jednorazowego linku w tej samej przeglądarce. Strona ma limity zapytań.
 - Bota założy i Pull zrobi tylko administrator danego serwera. Najwyżej 3 nowe serwery w tygodniu na bota.
 - Rola po weryfikacji nie może mieć uprawnień administracji.
-- Każda osoba widzi zgodę w oknie Discorda, a po zalogowaniu to, co zapisaliśmy, i sama usunie swoje dane („Usuń moje dane”).
+- Każda osoba widzi zgodę w oknie Discorda, a po zalogowaniu linki do prywatności i do usunięcia swoich danych („Usuń moje dane”).
 - Panel admina → **Boty weryfikacji**: lista botów z Twojego serwera i wyłącznik. Danych osób tam nie widać.
 
 Dane botów są w `data/weryfikacja/` (jeden plik na bota) i w kopiach zapasowych.

@@ -9974,8 +9974,8 @@ async function verifyHttp(req, res) {
     });
     res.end(req.method === 'HEAD' ? undefined : html);
   };
-  const page = (status, heading, message, { bot = null, tone = 'no', button = null, note = '', foot = '', headers } = {}) =>
-    send(status, verifyPage({ bot, heading, main: `<p>${esc(message)}</p>${note}`, button, foot, nonce, status: tone }), headers);
+  const page = (status, heading, message, { bot = null, tone = 'no', button = null, foot = '', headers } = {}) =>
+    send(status, verifyPage({ bot, heading, main: `<p>${esc(message)}</p>`, button, foot, nonce, status: tone }), headers);
 
   if (!['GET', 'HEAD'].includes(req.method)) return page(405, 'Tego tu nie ma', 'Ta strona służy tylko do weryfikacji.');
   // Sprawdzenie dla skryptu instalacyjnego: bez żadnych danych.
@@ -10030,10 +10030,9 @@ async function verifyHttp(req, res) {
     const code = url.searchParams.get('code');
     if (!code || url.searchParams.get('error')) return page(400, 'Weryfikacja przerwana', 'Bez zgody w Discordzie nie możemy Cię zweryfikować.', { bot, button: again, headers: clear });
     const r = await finishVerify(bot, state.mode, code, ip);
-    // Osoba od razu widzi, co zapisaliśmy i jak to usunąć (także po odmowie, bo zostaje w historii).
-    const note = r.saved ? '<ul><li><b>Zapisaliśmy</b> nazwę i ID konta, adres IP, kraj i dostawcę internetu. Widzi je właściciel serwera.</li></ul>' : '';
+    // Co zapisujemy i kto to widzi, mówi strona „Prywatność”. Link do niej i do usunięcia danych jest zawsze na dole, także po odmowie.
     const foot = r.saved ? `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>` : '';
-    return page(r.ok ? 200 : 403, r.heading, r.message, { bot, tone: r.ok ? 'ok' : 'no', button: r.ok ? r.button : r.retry ? again : null, note, foot, headers: clear });
+    return page(r.ok ? 200 : 403, r.heading, r.message, { bot, tone: r.ok ? 'ok' : 'no', button: r.ok ? r.button : r.retry ? again : null, foot, headers: clear });
   }
   return page(404, 'Tego tu nie ma', 'Sprawdź, czy link jest cały.');
 }
@@ -14612,7 +14611,8 @@ async function verifyBotsTest() {
     assert(csp.includes("default-src 'none'") && csp.includes("frame-ancestors 'none'") && r.headers.get('strict-transport-security') && r.headers.get('cache-control') === 'no-store' && r.headers.get('referrer-policy') === 'no-referrer', 'nagłówki bezpieczeństwa');
     assert((await get(`/w/${bot.id}`, { key: null })).status === 403 && (await get(`/w/${bot.id}`, { key: 'zly' })).status === 403, 'bez klucza nginx strona nie działa');
     assert((await get('/zdrowie', { key: null })).status === 200 && (await get('/w/niematakiego')).status === 404 && (await get('/w/../../config.json')).status === 404 && (await get(`/w/${bot.id}`, { method: 'POST' })).status === 405, 'inne adresy');
-    assert((await get('/prywatnosc')).status === 200, 'prywatność');
+    const privacy = await (await get('/prywatnosc')).text();
+    assert(privacy.includes('adres IP') && privacy.includes('właściciel serwera'), 'prywatność mówi o adresie IP i o tym, kto go widzi');
 
     const login = async (who, { b = bot, mode = 'start', ip = '203.0.113.10', cookie, state } = {}) => {
       verifyHits.clear();
@@ -14631,7 +14631,7 @@ async function verifyBotsTest() {
     // Skopiowany link: powrót z Discorda bez ciasteczka i bez podpisu działa, ale tylko do weryfikacji.
     delete bot.members[JAN];
     const direct = await (await get(`/oauth/callback?code=abc&state=${bot.id}`)).text();
-    assert(direct.includes('Gotowe') && direct.includes('adres IP') && direct.includes(`/w/${bot.id}/usun`) && bot.members[JAN], 'weryfikacja ze skopiowanego linku i informacja o danych');
+    assert(direct.includes('Gotowe') && !direct.includes('adres IP') && direct.includes('href="/prywatnosc"') && direct.includes(`/w/${bot.id}/usun`) && bot.members[JAN], 'weryfikacja ze skopiowanego linku, linki do prywatności i usunięcia danych');
     assert((await get('/oauth/callback?code=abc&state=niematakiego')).status === 400 && (await get(`/oauth/callback?state=${bot.id}&error=access_denied`)).status === 400, 'nieznany bot i brak zgody');
     // Ten sam state drugi raz, cudze ciasteczko, podrobiony i przeterminowany state.
     const used = l.to.searchParams.get('state');
