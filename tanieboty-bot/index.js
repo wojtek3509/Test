@@ -6988,6 +6988,73 @@ command(
   },
 );
 
+// ─── /powiadom: wezwanie klienta na ticket (DM) ─────────────────────────
+// Działa też w starych ticketach i takich, których nie ma w bazie (klient z opisu kanału).
+const SUMMON_GAP_MS = 60_000; // jeden ticket najwyżej raz na minutę
+const lastSummon = new Map();
+
+function summonView(guildId, channelId, userName, ticketLabel, message) {
+  const b = box(colors.brand);
+  text(
+    b,
+    [
+      title('Jesteś wzywany!', '🔔'),
+      '>>> ' +
+        [
+          point(`Hej **${userName}**, **czekamy na Ciebie w Twoim tickecie** <#${channelId}>.`),
+          ticketLabel ? row('Ticket', ticketLabel) : null,
+          point('Kliknij przycisk poniżej, żeby do niego przejść.'),
+        ]
+          .filter(Boolean)
+          .join('\n'),
+    ].join('\n'),
+  );
+  if (message) {
+    sep(b);
+    text(b, `### 💬 ${x} Wiadomość\n${codeBlock(message)}`);
+  }
+  sep(b);
+  b.addActionRowComponents((r) =>
+    r.setComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Przejdź do ticketu').setEmoji('🎫').setURL(`https://discord.com/channels/${guildId}/${channelId}`)),
+  );
+  text(b, '-# Na tę wiadomość nie odpisuj, napisz w tickecie.');
+  footer(b);
+  return b;
+}
+
+command(
+  new SlashCommandBuilder()
+    .setName('powiadom')
+    .setDescription('Wyślij klientowi z tego ticketu powiadomienie na DM')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .setDMPermission(false)
+    .addStringOption((o) => o.setName('wiadomosc').setDescription('Dopisek dla klienta, np. „Bot gotowy, sprawdź” (nieobowiązkowe)').setMaxLength(500)),
+  async (i) => {
+    const saved = getTicket(i.guildId, i.channelId);
+    const ticket = saved ?? ticketTopic(i.channel?.topic);
+    if (!ticket || ticket.closedAt) return replyFail(i, 'Użyj tej komendy na kanale otwartego ticketu.');
+    if (!isStaff(i.member, guild(i.guildId).settings)) return replyFail(i, 'Tylko admin może to zrobić.');
+    const wait = (lastSummon.get(i.channelId) ?? 0) + SUMMON_GAP_MS - Date.now();
+    if (wait > 0) return replyFail(i, `Klient był już przed chwilą powiadomiony. Następny raz ${ts(Date.now() + wait)}.`);
+    // Od razu, żeby dwa szybkie kliknięcia nie wysłały dwóch wiadomości.
+    lastSummon.set(i.channelId, Date.now());
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const t = ticketTypes[ticket.type];
+    const user = await i.client.users.fetch(ticket.userId).catch(() => null);
+    const view = summonView(i.guildId, i.channelId, user?.globalName ?? user?.username ?? 'kliencie', t ? `${t.emoji} ${t.label}` : null, i.options.getString('wiadomosc')?.trim());
+    const sent = await user?.send({ components: [view], flags: V2, allowedMentions: { parse: [] } }).then(() => true, () => false);
+    if (sent) return i.editReply({ components: [ok(`Powiadomienie wysłane na DM do <@${ticket.userId}>.`)], flags: V2, allowedMentions: { parse: [] } });
+    // Zablokowane DM (albo klient wyszedł z serwera) - chociaż ping w tickecie.
+    const pinged = await i.channel.send({ content: `🔔 <@${ticket.userId}>, czekamy na Ciebie w tym tickecie.`, allowedMentions: { users: [ticket.userId] } }).then(() => true, () => false);
+    if (!pinged) lastSummon.delete(i.channelId);
+    return i.editReply({
+      components: [fail(`<@${ticket.userId}> ma zablokowane wiadomości prywatne albo wyszedł z serwera, więc DM nie doszedł.${pinged ? ' Oznaczyłem tę osobę tutaj, w tickecie.' : ''}`)],
+      flags: V2,
+      allowedMentions: { parse: [] },
+    });
+  },
+);
+
 command(
   new SlashCommandBuilder()
     .setName('clear')
@@ -9975,6 +10042,7 @@ function emojiCoverageTest() {
   for (const [k, f] of Object.entries(panelBuilders)) views[`panel ${k}`] = f(g, null);
   views['karta opinii'] = reviewCard(g.reviews[0], user);
   for (const [n, v] of hostingViewsForTest().entries()) views[`hosting ${n}`] = v;
+  views['powiadomienie DM'] = summonView('1', '2', 'klient', '🎫 Ticket', 'tekst');
   views['formularz opinii'] = reviewModal('1');
   for (const type of Object.keys(ticketTypes)) views[`formularz ${type}`] = ticketModal(type);
   views['formularz zrealizowane'] = doneModal();
@@ -10134,6 +10202,51 @@ async function restoreTest() {
   }
 }
 
+
+async function summonTest() {
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`Test /powiadom nie przeszedł: ${msg}`);
+  };
+  const GID = 'summon-guild';
+  const g = guild(GID);
+  g.settings.staffRoleId = 'staff';
+  g.tickets.t1 = { channelId: 't1', type: 'bot', userId: '111111', openedAt: 1, form: {} };
+  g.tickets.closed = { channelId: 'closed', type: 'bot', userId: '111111', openedAt: 1, closedAt: 2, form: {} };
+  const dms = [];
+  const pings = [];
+  const run = async (channelId, { topic = null, staff = true, dmOpen = true, message = null } = {}) => {
+    const i = {
+      guildId: GID,
+      channelId,
+      channel: { topic, send: async (p) => pings.push([channelId, p]) },
+      member: { permissions: { has: () => false }, roles: { cache: new Set(staff ? ['staff'] : []) } },
+      client: { users: { fetch: async (id) => ({ id, username: 'klient', send: async (p) => (dmOpen ? dms.push([id, JSON.stringify(p.components[0].toJSON())]) : Promise.reject(new Error('Cannot send messages to this user'))) }) } },
+      options: { getString: () => message },
+      deferReply: async () => {},
+      reply: async (p) => (i.out = JSON.stringify(p.components[0].toJSON())),
+      editReply: async (p) => (i.out = JSON.stringify(p.components[0].toJSON())),
+    };
+    await commands.get('powiadom').execute(i);
+    return i.out;
+  };
+  try {
+    assert((await run('t1', { staff: false })).includes('Tylko admin') && !dms.length, 'klient nie może');
+    assert((await run('t1', { message: 'Bot gotowy' })).includes('wysłane na DM'), 'wysłane');
+    assert(dms.length === 1 && dms[0][0] === '111111' && dms[0][1].includes('JESTEŚ WZYWANY!') && dms[0][1].includes('Bot gotowy') && dms[0][1].includes(`https://discord.com/channels/${GID}/t1`), 'DM z dopiskiem i przyciskiem do ticketu');
+    assert((await run('t1')).includes('przed chwilą') && dms.length === 1, 'najwyżej raz na minutę');
+    // Stary ticket spoza bazy: klient z opisu kanału.
+    await run('stary', { topic: '🖥️ Hosting bota discord • jan (222222)' });
+    assert(dms.at(-1)[0] === '222222' && dms.at(-1)[1].includes('Hosting bota discord'), 'stary ticket spoza bazy');
+    assert((await run('zwykly', { topic: 'Kanał ogólny' })).includes('otwartego ticketu') && (await run('closed')).includes('otwartego ticketu') && dms.length === 2, 'zwykły kanał i zamknięty ticket');
+    lastSummon.clear();
+    assert((await run('t1', { dmOpen: false })).includes('zablokowane') && pings.length === 1 && pings[0][1].allowedMentions.users[0] === '111111', 'zablokowane DM → ping w tickecie');
+  } finally {
+    lastSummon.clear();
+    delete store.guilds[GID];
+  }
+  console.log('✅ Test /powiadom: DM do klienta, stare tickety, zablokowane DM OK');
+}
+
 // ═══ START ═════════════════════════════════════════════════════════════
 
 
@@ -10156,6 +10269,7 @@ if (process.argv.includes('--check')) {
   emojiCoverageTest();
   await nameStyleTest();
   await restoreTest();
+  await summonTest();
   process.exit(0);
 }
 

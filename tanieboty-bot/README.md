@@ -29,6 +29,10 @@ Bot dla serwera sprzedającego boty Discord i hosting. Cały interfejs jest zbud
 | 🧹 Czyszczenie | `/clear ilosc:1-100` | Usuwa ostatnie wiadomości na kanale (dla osób z uprawnieniem „Zarządzanie wiadomościami”). Discord nie pozwala usuwać hurtem wiadomości starszych niż 14 dni - bot je pomija i o tym informuje. |
 | 🖥️ Hosting | `/panel typ:cennik` + `config.json → hosting` | Sprzedaż hostingu botów na Twoim panelu Pterodactyl: zakup automatyczny za krypto (serwer tworzy się sam), zakup ręczny w tickecie, przypomnienia, blokada po terminie i przedłużanie. Szczegóły niżej. |
 
+## Powiadomienie klienta
+
+`/powiadom [wiadomosc]` na kanale ticketu wysyła klientowi DM „Jesteś wzywany!” z przyciskiem do ticketu i opcjonalnym dopiskiem. Działa też w ticketach otwartych przed dodaniem komendy. Tylko dla adminów, najwyżej raz na minutę. Gdy klient ma zablokowane DM, bot oznacza go w tickecie.
+
 ## Zamykanie ticketu i legit check
 
 1. Admin klika **Zamknij** i wybiera **✅ Zrealizowane** albo **❌ Niezrealizowane**.
