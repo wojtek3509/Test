@@ -2,7 +2,7 @@
 // Uruchomienie: npm install && node index.js   (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -33,6 +33,7 @@ import {
   StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
+  UserSelectMenuBuilder,
 } from 'discord.js';
 import { createTranscript } from 'discord-html-transcripts';
 
@@ -567,10 +568,10 @@ const reviewProducts = {
 const reviewCooldownMinutes = 60;
 
 // Sklep z ekranem laptopa (/panel typ:sklep) - zakładka „Boty na zamówienie” (maks. 6 pozycji).
-// [nazwa, cena, opis, emoji]. Cena np. 'od 30 zł', a null = „Wycena w tickecie”.
+// [nazwa, cena, opis, emoji, paczka?]. Cena np. 'od 30 zł', a null = „Wycena w tickecie”. Z paczką cena bierze się z panelu admina.
 const shopBots = [
-  ['Bot pod exchange', null, 'Wymiana walut i krypto: kursy, kalkulator, tickety wymiany i legit checki.', '🔄'],
-  ['Bot pod shopa', null, 'Sklep na Discordzie: produkty, cennik, zamówienia w ticketach i płatności.', '🛒'],
+  ['Bot pod exchange', null, 'Wymiana walut i krypto: kursy, kalkulator, tickety wymiany i legit checki.', '🔄', 'exchange'],
+  ['Bot pod shopa', null, 'Sklep na Discordzie: produkty, cennik, zamówienia w ticketach i płatności.', '🛒', 'mcshop'],
   ['Własny bot', null, 'Masz inny pomysł? Opisz go, a zrobimy bota dokładnie pod Twój serwer.', '🤖'],
 ]
 
@@ -706,6 +707,7 @@ const dataFiles = {
   'statystyki.json': ['stats', 'legitVotes'],
   'panele.json': ['panels'],
   'hosting.json': ['hosting'],
+  'klienci.json': ['licenses', 'vouchers', 'moveKeys', 'sales'],
 };
 const OTHER_FILE = 'inne.json';
 const fileOfKey = (key) => Object.keys(dataFiles).find((f) => dataFiles[f].includes(key)) ?? OTHER_FILE;
@@ -889,6 +891,10 @@ function guild(id) {
   g.hosting.servers ??= {};
   g.hosting.usedTx ??= [];
   g.hosting.unknownTx ??= [];
+  g.licenses ??= {};
+  g.vouchers ??= {};
+  g.moveKeys ??= {};
+  g.sales ??= {};
   return g;
 }
 
@@ -970,6 +976,9 @@ const bannerFiles = {
   tickety: 'baner-tickety.jpg',
   regulamin: 'baner-regulamin.jpg',
   weryfikacja: 'baner-weryfikacja.jpg',
+  boty: 'baner-boty.jpg',
+  klient: 'baner-panel-klienta.jpg',
+  admin: 'baner-panel-admina.jpg',
   opinie: 'baner-opinie.jpg',
   legit: 'baner-czy-legit.jpg',
   cennik: 'baner-cennik.jpg',
@@ -1299,7 +1308,10 @@ function pricingPanel(g, logo) {
   banner(b, bannerUrl(g, 'cennik'));
   sep(b);
   b.addActionRowComponents((r) =>
-    r.setComponents(new ButtonBuilder().setCustomId('tk:quick:hosting').setLabel('Kup hosting').setEmoji('🖥️').setStyle(ButtonStyle.Primary)),
+    r.setComponents(
+      new ButtonBuilder().setCustomId('tk:quick:hosting').setLabel('Kup hosting').setEmoji('🖥️').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('kl:bots').setLabel('Mój hosting').setEmoji('🔍').setStyle(ButtonStyle.Secondary),
+    ),
   );
   sep(b);
   footer(b);
@@ -1391,7 +1403,8 @@ function isStaff(member, settings) {
   return member?.permissions?.has(PermissionFlagsBits.Administrator) || (settings.staffRoleId && member?.roles?.cache?.has(settings.staffRoleId));
 }
 
-function ticketModal(type) {
+/** Formularz ticketu. preset = wartości wpisane z góry (np. wybrana paczka bota). */
+function ticketModal(type, preset = {}) {
   const t = ticketTypes[type];
   return new ModalBuilder()
     .setCustomId(`tk:form:${type}`)
@@ -1413,6 +1426,7 @@ function ticketModal(type) {
           .setRequired(f.required !== false)
           .setMaxLength(f.max ?? (f.style === 'long' ? 1000 : 100));
         if (f.placeholder) input.setPlaceholder(f.placeholder);
+        if (preset[f.id]) input.setValue(String(preset[f.id]));
         return label.setTextInputComponent(input);
       }),
     );
@@ -1544,7 +1558,7 @@ function ticketChannelName(user) {
   return clean(user.username) || `ticket-${user.id}`;
 }
 
-async function onTicketSelect(i, type) {
+async function onTicketSelect(i, type, preset = {}) {
   const { settings } = guild(i.guildId);
   if (!ticketCategoryFor(settings, type)) return replyV2(i, fail('Bot nie jest skonfigurowany. Administrator musi użyć `/setup podstawowe` albo `/generuj`.'));
   const open = openTicketsOf(i.guildId, i.user.id);
@@ -1552,7 +1566,7 @@ async function onTicketSelect(i, type) {
   if (type !== 'hosting' && open.length >= settings.maxOpen) {
     return replyV2(i, fail(`Masz już otwarty ticket: ${open.map((t) => `<#${t.channelId}>`).join(', ')}`));
   }
-  await i.showModal(ticketModal(type));
+  await i.showModal(ticketModal(type, preset));
 }
 
 async function onTicketForm(i, type) {
@@ -2178,7 +2192,7 @@ async function deployLocations() {
 }
 
 /** Tworzy serwer w panelu. external_id sprawia, że ponowna próba nie utworzy drugiego serwera. */
-async function createPanelServer({ owner, lang, externalId, name, discordId }) {
+async function createPanelServer({ owner, lang, externalId, name, discordId, memory = hostingLimits.memory, note = '' }) {
   try {
     return (await ptero('GET', `/servers/external/${externalId}`)).attributes;
   } catch (err) {
@@ -2188,13 +2202,13 @@ async function createPanelServer({ owner, lang, externalId, name, discordId }) {
   const res = await ptero('POST', '/servers', {
     external_id: externalId,
     name,
-    description: `${brand.name} • Discord ${discordId}`,
+    description: `${brand.name} • Discord ${discordId}${note}`,
     user: owner,
     egg: egg.id,
     docker_image: egg.image,
     startup: egg.startup,
     environment: egg.environment,
-    limits: { memory: hostingLimits.memory, swap: hostingLimits.swap, disk: hostingLimits.disk, io: hostingLimits.io, cpu: hostingLimits.cpu, threads: null },
+    limits: { memory, swap: hostingLimits.swap, disk: hostingLimits.disk, io: hostingLimits.io, cpu: hostingLimits.cpu, threads: null },
     feature_limits: { databases: hostingLimits.databases, allocations: 0, backups: hostingLimits.backups },
     deploy: { locations: await deployLocations(), dedicated_ip: false, port_range: [] },
     start_on_completion: false,
@@ -3427,6 +3441,8 @@ async function hostingTick(client) {
     for (const [guildId, g] of Object.entries(store.guilds)) {
       if (!g.hosting) continue;
       if (Object.values(g.hosting.orders ?? {}).length) await processOrders(client, guildId).catch((err) => console.error('Hosting (płatności):', err));
+      // Pliki paczek przerwane restartem bota wgrywają się dalej w tle.
+      if (hostingReady()) resumeDeploys(client, guildId).catch((err) => console.error('Paczki:', err.message));
       if (checkTerms && hostingReady()) await checkExpirations(client, guildId).catch((err) => console.error('Hosting (terminy):', err));
     }
   } finally {
@@ -3681,7 +3697,9 @@ function shopData(g) {
   });
   const cheapestDaily = Math.min(...plans.map((p) => p.pln / p.days));
   for (const p of plans) p.best = plans.length > 1 && p.pln / p.days === cheapestDaily;
+  const bots = shopBots.map(([name, price, desc, emoji, pkg]) => [name, (pkg && packageOf(g, pkg)?.price) || price, desc, emoji]);
   return {
+    bots,
     reviews: s,
     legitChecks: g.stats.done ?? 0,
     legitYes: g.legitVotes?.yes ?? 0,
@@ -3822,8 +3840,8 @@ async function drawStart(ctx, lib, box, data) {
   }
 }
 
-async function drawBots(ctx, lib, box) {
-  const list = shopBots.slice(0, 6);
+async function drawBots(ctx, lib, box, data) {
+  const list = data.bots.slice(0, 6);
   const cols = Math.min(3, Math.max(1, list.length));
   const rows = Math.max(1, Math.ceil(list.length / cols));
   const gap = 18;
@@ -4161,7 +4179,7 @@ function shopTabText(g, tab) {
   const d = shopData(g);
   const lines = {
     start: [point(`**${brand.tagline}.**`), ...['boty', 'hosting', 'opinie', 'kontakt'].map((t) => point(`${shopTabs[t].emoji} **${shopTabs[t].label}** - ${shopTabs[t].description}`))],
-    boty: shopBots.map(([name, price, desc, emoji]) => row(`${emoji} ${name}`, `${desc} \`${price ?? 'wycena w tickecie'}\``)),
+    boty: d.bots.map(([name, price, desc, emoji]) => row(`${emoji} ${name}`, `${desc} \`${price ?? 'wycena w tickecie'}\``)),
     hosting: [
       ...d.plans.map((p) => row(p.name, `\`${p.price}\` • ${p.days} dni${p.best ? ' • najtaniej' : ''}`)),
       `-# ${hostingLimits.memory} MB RAM • ${d.disk} dysku • ${hostingLimits.cpu}% CPU • ${d.langs.join(', ')}`,
@@ -4279,6 +4297,9 @@ const panelBuilders = {
   vouch: (g, logo) => vouchPanel(g, logo),
   sklep: (g, logo) => shopPanel(g, logo),
   weryfikacja: (g, logo) => verifyPanel(g, logo),
+  boty: (g, logo) => botsPanel(g, logo),
+  klient: (g, logo) => clientPanel(g, logo),
+  admin: (g, logo) => adminPanel(g, logo),
 };
 
 /** Wysyła panel na kanał i zapamiętuje go. Zły link do baneru → wysyła bez baneru. */
@@ -4336,6 +4357,9 @@ const panelTitleMarkers = {
   vouch: ['× JAK NAPISAĆ LEGIT CHECKA?```', '× JAK NAPISAĆ VOUCHA?```'],
   sklep: ['× SKLEP```'],
   weryfikacja: ['× WERYFIKACJA```'],
+  boty: ['× BOTY DISCORD```'],
+  klient: ['× PANEL KLIENTA```'],
+  admin: ['× PANEL ADMINA```'],
 };
 
 /** Szuka na kanałach (ostatnie 50 wiadomości) paneli bota spoza bazy i zapisuje najnowszy panel każdego rodzaju. */
@@ -4427,9 +4451,15 @@ async function rebuildFromChannels(client, guildId, { refresh = true } = {}) {
   }
   const lcChannel = g.settings.lcChannelId ? await client.channels.fetch(g.settings.lcChannelId).catch(() => null) : null;
   if (lcChannel?.messages) {
-    const vouches = (await fetchHistory(lcChannel)).filter((m) => /^\s*\+rep\b/i.test(m.content ?? '')).length;
+    const reps = (await fetchHistory(lcChannel)).filter((m) => /^\s*\+rep\b/i.test(m.content ?? ''));
+    const vouches = reps.length;
     result.vouche = vouches;
     updateGuild(guildId, (gg) => {
+      // Zakupy klientów (statystyki i topka) z treści legit checków.
+      for (const m of reps) {
+        const sale = gg.sales[m.id] ? null : parseVouch(m);
+        if (sale) gg.sales[m.id] = sale;
+      }
       gg.stats.done = Math.max(gg.stats.done, vouches);
       gg.stats.lc = Math.max(gg.stats.lc, vouches);
     });
@@ -4545,6 +4575,15 @@ function parseHostingLog(content) {
   return { id: Number(m[1]), userId: m[2], lang, plan, expiresAt: Number(m[4]) * 1000 };
 }
 
+/** Paczka i licencja zapisane w opisie serwera w panelu. */
+function restoredPackage(guildId, a, userId) {
+  const m = /paczka ([a-z0-9_-]+) • licencja (TB-[A-Z0-9-]+)/.exec(a.description ?? '');
+  if (!m) return {};
+  const [, pkg, license] = m;
+  updateGuild(guildId, (g) => (g.licenses[license] ??= { id: license, userId, package: pkg, name: packageCatalog()[pkg]?.name ?? pkg, serverId: a.id, createdAt: Date.parse(a.created_at) || Date.now(), history: [] }));
+  return { package: pkg, license, deploy: { status: 'done', at: Date.now(), version: packageCatalog()[pkg]?.version ?? null } };
+}
+
 /** Serwery klientów: najnowszy termin z logów + dane z panelu. unknown = serwery klientów w panelu bez terminu w logach. */
 async function restoreHosting(client, discordGuild) {
   const { settings } = guild(discordGuild.id);
@@ -4588,6 +4627,7 @@ async function restoreHosting(client, discordGuild) {
       lang: entry.lang,
       plan: entry.plan,
       payment: null,
+      ...restoredPackage(discordGuild.id, a, entry.userId),
       createdAt: Date.parse(a.created_at) || Date.now(),
       expiresAt: entry.expiresAt,
       suspended: Boolean(a.suspended),
@@ -6482,6 +6522,9 @@ command(
           { name: '✅ Jak napisać legit checka (kanał legit checków)', value: 'vouch' },
           { name: '🛒 Sklep (ekran laptopa)', value: 'sklep' },
           { name: '🔐 Weryfikacja (przycisk z linkiem)', value: 'weryfikacja' },
+          { name: '🤖 Boty Discord (oferta i ceny)', value: 'boty' },
+          { name: '👤 Panel klienta (boty, hosting, licencje, vouchery)', value: 'klient' },
+          { name: '🛡️ Panel admina (generowanie botów, tylko na prywatny kanał)', value: 'admin' },
         ),
     )
     .addChannelOption((o) => o.setName('kanal').setDescription('Kanał docelowy (domyślnie bieżący)').addChannelTypes(ChannelType.GuildText))
@@ -6506,6 +6549,7 @@ command(
     const missing = Object.entries(needed).filter(([flag]) => !perms?.has(PermissionFlagsBits[flag]));
     if (missing.length) return replyFail(i, `Bot nie ma uprawnień na ${channel}:\n${missing.map(([, n]) => `> • ${n}`).join('\n')}`);
 
+    if (type === 'admin' && channel.permissionsFor(i.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel)) return replyFail(i, 'Ten kanał widzą wszyscy. Panel admina wyślij na kanał widoczny tylko dla administracji.');
     await i.deferReply({ flags: V2_EPHEMERAL });
     if (type === 'sklep') await writeShopBanner(shopBannerData);
     const { warning } = await postPanel(i.client, i.guild, channel, type);
@@ -7421,6 +7465,1393 @@ command(
   },
 );
 
+// ═══ PACZKI BOTÓW, PANEL KLIENTA I PANEL ADMINA ═══════════════════════
+// Paczka = gotowy bot do sprzedaży. Pliki leżą obok index.js w folderze paczki/: <id>.zip (pliki bota) i <id>.json (opis).
+// Nowa paczka: wrzuć oba pliki do paczki/ - bot sam ją pokaże na panelu i w generatorze (bez zmian w kodzie).
+// Cenę i widoczność zmienia się w panelu admina (zapis w bazie).
+
+let packagesDir = join(dirname(fileURLToPath(import.meta.url)), 'paczki');
+const packageDefaults = {
+  exchange: {
+    name: 'Bot Exchange',
+    emoji: '🔄',
+    about: 'Gotowy bot pod wymianę walut i krypto.',
+    features: ['Tickety wymiany z formularzem i statusami', 'Kalkulator i lista prowizji', 'Kursy ustawiane komendą', 'Oceny i transcripty', 'Powitania i zaproszenia'],
+  },
+  mcshop: {
+    name: 'Bot MC Shop',
+    emoji: '🛒',
+    about: 'Gotowy bot pod sklep Minecraft.',
+    features: ['Cenniki trybów i kalkulator', 'Tickety zakupu i sprzedaży', 'Legit checki i statystyki', 'Konkursy, koło fortuny i nagrody', 'Bonusy dla stałych klientów'],
+  },
+  custom: {
+    name: 'Bot na zamówienie',
+    emoji: '✏️',
+    about: 'Masz inny pomysł? Zrobimy bota od zera pod Twój serwer.',
+    features: ['Funkcje i wygląd dokładnie pod Ciebie', 'Wycena przed rozpoczęciem pracy', 'Pomoc przy uruchomieniu'],
+    customOnly: true,
+  },
+};
+const PACKAGE_MEMORY = 384; // MB RAM dla serwera z paczką (instalacja bibliotek potrzebuje więcej niż pusty serwer)
+
+const isPackageId = (id) => /^[a-z0-9_-]{1,30}$/.test(id);
+const packageZip = (id) => join(packagesDir, `${id}.zip`);
+
+/** Paczki: opisy z kodu + pliki paczki/<id>.json. */
+function packageCatalog() {
+  const list = { ...packageDefaults };
+  if (existsSync(packagesDir)) {
+    for (const file of readdirSync(packagesDir)) {
+      const id = /^(.+)\.json$/.exec(file)?.[1];
+      if (!id || !isPackageId(id)) continue;
+      try {
+        const d = readJsonObject(join(packagesDir, file));
+        list[id] = {
+          ...list[id],
+          name: String(d.nazwa ?? list[id]?.name ?? id).slice(0, 60),
+          emoji: d.emoji ?? list[id]?.emoji ?? '🤖',
+          about: String(d.opis ?? list[id]?.about ?? '').slice(0, 300),
+          features: (Array.isArray(d.funkcje) ? d.funkcje : (list[id]?.features ?? [])).slice(0, 15).map((f) => String(f).slice(0, 120)),
+          lang: hostingLanguages[d.jezyk] ? d.jezyk : 'nodejs',
+          memory: Number(d.ram) || PACKAGE_MEMORY,
+          version: d.wersja ? String(d.wersja).slice(0, 20) : null,
+          price: d.cena ?? null,
+        };
+      } catch (err) {
+        warnOnce(`paczka:${id}`, `⚠️ Paczka ${file}: ${err.message}`);
+      }
+    }
+  }
+  const custom = list.custom;
+  delete list.custom;
+  if (custom) list.custom = custom; // „na zamówienie” zawsze na końcu
+  return list;
+}
+
+/** Paczka z ceną i widocznością ustawioną na tym serwerze. */
+function packageOf(g, id) {
+  const p = packageCatalog()[id];
+  if (!p) return null;
+  const own = g.settings.packages?.[id] ?? {};
+  return { lang: 'nodejs', memory: PACKAGE_MEMORY, version: null, ...p, id, price: own.price !== undefined ? own.price : (p.price ?? null), hidden: Boolean(own.hidden), ready: !p.customOnly && existsSync(packageZip(id)) };
+}
+const packagesOf = (g) => Object.keys(packageCatalog()).map((id) => packageOf(g, id));
+const visiblePackages = (g) => packagesOf(g).filter((p) => !p.hidden).slice(0, 25);
+const priceLabel = (p) => p.price ?? (p.customOnly ? 'wycena indywidualna' : 'cena w tickecie');
+
+/** Nazwy plików w archiwum ZIP (z katalogu centralnego). */
+function zipEntries(buffer) {
+  let end = buffer.length - 22;
+  while (end >= 0 && buffer.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('to nie jest plik ZIP');
+  const names = [];
+  let pos = buffer.readUInt32LE(end + 16);
+  for (let n = buffer.readUInt16LE(end + 10); n > 0; n--) {
+    if (buffer.readUInt32LE(pos) !== 0x02014b50) throw new Error('uszkodzony ZIP');
+    const len = buffer.readUInt16LE(pos + 28);
+    names.push(buffer.toString('utf8', pos + 46, pos + 46 + len));
+    pos += 46 + len + buffer.readUInt16LE(pos + 30) + buffer.readUInt16LE(pos + 32);
+  }
+  return names;
+}
+
+/** Problem z plikiem paczki albo null. Pilnuje, żeby do klientów nie poszedł czyjś token ani baza. */
+function packageProblem(id) {
+  const p = packageCatalog()[id];
+  if (!p) return 'nie ma takiej paczki';
+  if (p.customOnly) return 'bot na zamówienie nie ma gotowych plików';
+  if (!existsSync(packageZip(id))) return `brak pliku paczki/${id}.zip`;
+  try {
+    const names = zipEntries(readFileSync(packageZip(id)));
+    const main = { python: 'main.py', java: 'bot.jar' }[p.lang ?? 'nodejs'] ?? 'index.js';
+    if (!names.includes(main)) return `w ZIP-ie brakuje ${main} (pliki mają być od razu w środku, bez dodatkowego folderu)`;
+    const secret = names.find((n) => /(^|\/)(config\.json|\.env)$/.test(n) || /^data\/.*\.json$/.test(n));
+    if (secret) return `w ZIP-ie jest ${secret} - usuń go, bo klient dostałby cudzy token albo bazę`;
+    if (names.some((n) => n.startsWith('/') || n.split('/').includes('..'))) return 'ZIP ma niedozwolone ścieżki';
+    return null;
+  } catch (err) {
+    return err.message;
+  }
+}
+
+// ─── Wgrywanie paczki na serwer klienta ────────────────────────────────
+
+const panelConfigUrl = (rec) => `${panelUrl()}/server/${rec.identifier}/files/edit#/config.json`;
+
+/** Zapytanie Client API dla konkretnego serwera; body: obiekt (JSON) albo Buffer (plik). */
+function pteroClient(rec, method, path, body = null, timeout = 60_000) {
+  const raw = Buffer.isBuffer(body) || typeof body === 'string';
+  return getJson(`${panelUrl()}/api/client/servers/${rec.identifier}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${hostingConfig.clientApiKey}`, Accept: 'application/json', 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
+    body: body === null ? undefined : raw ? body : JSON.stringify(body),
+    timeout,
+  });
+}
+const emptyConfig = () => `${JSON.stringify({ token: 'TUTAJ_WKLEJ_TOKEN', guildId: '', nazwa: '', link: '' }, null, 2)}\n`;
+const writePanelFile = (rec, file, content) => pteroClient(rec, 'POST', `/files/write?file=${encodeURIComponent(file)}`, content, 180_000);
+
+/** Czeka, aż panel skończy instalację nowego serwera (do 5 minut). */
+async function waitForInstall(rec) {
+  for (let n = 0; n < 60; n++) {
+    const a = (await ptero('GET', `/servers/${rec.id}`)).attributes;
+    if (a.status === 'install_failed') throw userError('Instalacja serwera w panelu się nie powiodła (sprawdź Install Script jajka).');
+    if (a.status !== 'installing' && a.container?.installed !== 0) return;
+    await hostingDelay(5000);
+  }
+  throw new Error('instalacja serwera trwa zbyt długo');
+}
+
+async function uploadPackage(rec, packageId) {
+  const zip = readFileSync(packageZip(packageId));
+  const unpack = () => pteroClient(rec, 'POST', '/files/decompress', { root: '/', file: 'paczka.zip' }, 180_000);
+  try {
+    await writePanelFile(rec, '/paczka.zip', zip);
+    await unpack();
+  } catch (err) {
+    // Zapasowo ta sama droga co Upload w panelu: jednorazowy link do węzła.
+    console.warn(`Paczka ${packageId}: zapis przez panel się nie udał (${err.message}), próbuję przez węzeł.`);
+    const url = (await pteroClient(rec, 'GET', '/files/upload'))?.attributes?.url;
+    if (!url) throw err;
+    const form = new FormData();
+    form.append('files', new Blob([zip], { type: 'application/zip' }), 'paczka.zip');
+    await getJson(`${url}&directory=${encodeURIComponent('/')}`, { method: 'POST', body: form, timeout: 180_000 });
+    await unpack();
+  }
+  await pteroClient(rec, 'POST', '/files/delete', { root: '/', files: ['paczka.zip'] }).catch(() => {});
+}
+
+const deploying = new Map();
+/** Wgrywa pliki paczki na nowy serwer. Przerwane (np. restart bota) dokańcza hostingTick. Zwraca true po sukcesie. */
+function deployPackage(client, guildId, rec) {
+  const id = `${guildId}:${rec.id}`;
+  // Panel admina i tło mogą trafić na ten sam serwer - wgrywanie idzie raz, a oba czekają na ten sam wynik.
+  if (!deploying.has(id)) deploying.set(id, runDeploy(client, guildId, rec).finally(() => deploying.delete(id)));
+  return deploying.get(id);
+}
+
+async function runDeploy(client, guildId, rec) {
+  if (rec.deleted || rec.deploy?.status !== 'pending') return rec.deploy?.status === 'done';
+  try {
+    if (!hostingConfig.clientApiKey) throw userError('Brak `clientApiKey` w config.json → hosting. Bez niego bot nie wgra plików.');
+    const problem = packageProblem(rec.package);
+    if (problem) throw userError(`Paczka \`${rec.package}\`: ${problem}`);
+    await waitForInstall(rec);
+    await uploadPackage(rec, rec.package);
+    await writePanelFile(rec, '/config.json', emptyConfig());
+    updateGuild(guildId, () => (rec.deploy = { status: 'done', at: Date.now(), version: packageCatalog()[rec.package]?.version ?? null }));
+    await sendHostingDm(client, rec.userId, packageReadyView(rec, guildId));
+    return true;
+  } catch (err) {
+    const attempts = (rec.deploy.attempts ?? 0) + 1;
+    const final = err.userFacing || attempts >= 5;
+    updateGuild(guildId, () => Object.assign(rec.deploy, { attempts, error: String(err.message).slice(0, 200), status: final ? 'error' : 'pending' }));
+    console.error(`Paczka ${rec.package} → serwer ${rec.id} (próba ${attempts}):`, err.message);
+    if (final) {
+      await hostingLog(client, guildId, [`### ⚠️ ${x} Pliki bota nie zostały wgrane`, recLine(rec), row('Paczka', `\`${rec.package}\``), row('Błąd', `\`${String(err.message).replace(/`/g, '').slice(0, 200)}\``), point('Popraw przyczynę i użyj w panelu admina: **Wgraj pliki ponownie**.')].join('\n'), colors.danger);
+    }
+    return false;
+  }
+}
+
+async function resumeDeploys(client, guildId) {
+  for (const rec of Object.values(hostingServers(guildId))) {
+    if (!rec.deleted && rec.deploy?.status === 'pending') await deployPackage(client, guildId, rec);
+  }
+}
+
+// ─── Licencje ──────────────────────────────────────────────────────────
+
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // bez 0/O, 1/I/L
+const randomCode = (groups = 2) => Array.from({ length: groups }, () => Array.from({ length: 4 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join('')).join('-');
+const licensesOf = (g, userId) => Object.values(g.licenses).filter((l) => l.userId === userId);
+
+function newLicenseId(g) {
+  let id;
+  do id = `TB-${randomCode()}`;
+  while (g.licenses[id]);
+  return id;
+}
+
+/** Tworzy serwer z paczką (albo pusty), licencję i wysyła klientowi dane. Pliki wgrywa potem deployPackage. */
+async function createClientBot(client, guildId, { userId, packageId = null, lang = 'nodejs', days, plan = null, email, name, adminId, key }) {
+  const g = guild(guildId);
+  const pkg = packageId ? packageOf(g, packageId) : null;
+  if (packageId) {
+    const problem = packageProblem(packageId);
+    if (problem) throw userError(`Paczka: ${problem}`);
+    if (!hostingConfig.clientApiKey) throw userError('Brak `clientApiKey` w config.json → hosting. Bez niego bot nie wgra plików do serwera klienta.');
+  }
+  const user = await client.users.fetch(userId);
+  const account = await ensurePanelUser(user, email);
+  const licenseId = pkg ? newLicenseId(g) : null;
+  const useLang = pkg?.lang ?? lang;
+  const server = await createPanelServer({
+    owner: account.user.id,
+    lang: useLang,
+    externalId: `tb-${key}`,
+    name: cleanServerName(name) ?? `${pkg?.name ?? hostingLanguages[useLang].label.split(' (')[0]} • ${user.username}`.slice(0, 60),
+    discordId: user.id,
+    memory: pkg?.memory,
+    // Paczka i licencja także w opisie serwera - dzięki temu /przywroc odtworzy je po utracie bazy.
+    note: pkg ? ` • paczka ${pkg.id} • licencja ${licenseId}` : '',
+  });
+  // Ponowna próba po już udanym utworzeniu: serwer i licencja są zapisane.
+  const known = g.hosting.servers[server.id];
+  if (known && !known.deleted) return { rec: known, account, dmOk: true, pkg, licenseId: known.license ?? null };
+  const now = Date.now();
+  const rec = {
+    id: server.id,
+    identifier: server.identifier,
+    name: server.name,
+    userId: user.id,
+    pteroUserId: account.user.id,
+    lang: useLang,
+    plan,
+    payment: 'reczne',
+    createdAt: now,
+    expiresAt: now + days * DAY,
+    suspended: false,
+    reminded: [],
+    ...(pkg ? { package: pkg.id, license: licenseId, deploy: { status: 'pending', attempts: 0 } } : {}),
+  };
+  updateGuild(guildId, (gg) => {
+    gg.hosting.servers[rec.id] = rec;
+    if (pkg) gg.licenses[licenseId] = { id: licenseId, userId: user.id, package: pkg.id, name: pkg.name, serverId: rec.id, createdAt: now, history: [] };
+  });
+  await giveClientRole(client, guildId, user.id);
+  const dm = await sendHostingDm(client, user.id, pkg ? packageWelcomeView(rec, account, guildId) : hostingReadyView(rec, account, guildId));
+  await hostingLog(
+    client,
+    guildId,
+    [`### 🆕 ${x} ${pkg ? `Nowy bot: ${pkg.name}` : 'Nowy hosting'}`, recLine(rec), pkg ? row('Licencja', `\`${licenseId}\``) : null, row('Wygenerował', `<@${adminId}>`), dm ? null : row('⚠️ DM', 'klient ma zablokowane wiadomości prywatne')].filter(Boolean).join('\n'),
+    colors.success,
+  );
+  return { rec, account, dmOk: Boolean(dm), pkg, licenseId };
+}
+
+const credentialLines = (rec, account) => [
+  row('🌐 Panel', panelUrl()),
+  row('📧 Login (e-mail)', `\`${account.user.email}\``),
+  row('🔑 Hasło', account.password ? `||\`${account.password}\`||` : 'to samo, co do Twojego konta w panelu'),
+  row('📅 Hosting do', `${ts(rec.expiresAt, 'f')} (${ts(rec.expiresAt)})`),
+];
+
+function packageWelcomeView(rec, account, guildId) {
+  const l = guild(guildId).licenses[rec.license];
+  const b = box(colors.success);
+  text(b, [title('Twój bot już się stawia', '🤖'), `Dziękujemy za zakup! **${l?.name ?? rec.name}** instaluje się na Twoim serwerze. Za chwilę napiszemy, co dalej.`].join('\n'));
+  sep(b);
+  text(b, '>>> ' + [...credentialLines(rec, account), row('🔑 Licencja', `\`${rec.license}\``)].join('\n'));
+  if (account.password) text(b, '-# Po zalogowaniu zmień hasło: ikona konta w panelu → Update Password.');
+  sep(b);
+  footer(b);
+  return b;
+}
+
+const configLinkButton = (rec) => new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Wpisz token').setEmoji('🔑').setURL(panelConfigUrl(rec));
+const controlButton = (guildId, rec, action, label, emoji, styleOf, disabled = false) =>
+  new ButtonBuilder().setCustomId(`bt:${action}:${guildId}:${rec.id}`).setLabel(label).setEmoji(emoji).setStyle(styleOf).setDisabled(disabled);
+
+function packageReadyView(rec, guildId) {
+  const b = box(colors.success);
+  text(b, [title('Bot gotowy do startu', '🚀'), `Pliki **${rec.name}** są już na serwerze. Zostały 3 kroki:`].join('\n'));
+  sep(b);
+  text(
+    b,
+    [
+      `### 1️⃣ ${x} Token bota`,
+      point('Wejdź na [Developer Portal](https://discord.com/developers/applications) → **New Application** → **Bot** → **Reset Token** i skopiuj token.'),
+      point('Na tej samej stronie włącz trzy przełączniki **Privileged Gateway Intents**.'),
+      `### 2️⃣ ${x} Wpisz go w panelu`,
+      point('Kliknij **Wpisz token**, wklej token w miejsce `TUTAJ_WKLEJ_TOKEN`, w `guildId` ID swojego serwera, a w `nazwa` nazwę, którą ma pokazywać bot. Zapisz: **Save Content**.'),
+      point('**Nikomu nie wysyłaj tokena**, nawet nam.'),
+      `### 3️⃣ ${x} Uruchom`,
+      point('Kliknij **Uruchom bota**. Pierwszy start trwa minutę lub dwie. Link do zaproszenia bota zobaczysz w konsoli panelu.'),
+    ].join('\n'),
+  );
+  sep(b);
+  b.addActionRowComponents((r) => r.setComponents(configLinkButton(rec), controlButton(guildId, rec, 'start', 'Uruchom bota', '▶️', ButtonStyle.Success)));
+  sep(b);
+  footer(b);
+  return b;
+}
+
+// ─── Historia zakupów klienta ──────────────────────────────────────────
+
+const plnNumber = (value) => {
+  const m = /(\d+(?:[.,]\d{1,2})?)/.exec(String(value ?? '').replace(/(\d)\s+(?=\d{3}\b)/g, '$1'));
+  return m ? Number(m[1].replace(',', '.')) : 0;
+};
+const plnFormat = (n) => `${n.toFixed(2)} PLN`;
+
+/** Zakupy: zrealizowane tickety, opłacone zamówienia krypto i legit checki odczytane z kanału (po utracie bazy). */
+function salesOf(g) {
+  const list = [];
+  const seenRep = new Set();
+  for (const t of Object.values(g.tickets)) {
+    if (t.result !== 'done' || !t.deal) continue;
+    const rep = /\/(\d+)$/.exec(t.lcUrl ?? '')?.[1];
+    if (rep) seenRep.add(rep);
+    list.push({ userId: t.userId, product: t.deal.product, price: plnNumber(t.deal.price), at: t.closedAt ?? t.openedAt });
+  }
+  for (const o of Object.values(g.hosting.orders)) {
+    if (o.status === 'done') list.push({ userId: o.userId, product: `${o.renew ? 'Przedłużenie hostingu' : 'Hosting'} ${planOf(o.plan)[0]}`, price: Number(o.pln) || 0, at: o.doneAt ?? o.createdAt });
+  }
+  const auto = list.slice();
+  for (const [id, s] of Object.entries(g.sales)) {
+    // Ten sam zakup już policzony: vouch z ticketu albo rep po zakupie krypto (ta sama osoba i cena, do 7 dni później).
+    if (seenRep.has(id) || auto.some((o) => o.userId === s.userId && Math.abs(o.price - s.price) < 0.01 && s.at >= o.at - 3600_000 && s.at - o.at < 7 * DAY)) continue;
+    list.push(s);
+  }
+  return list.sort((a, b) => b.at - a.at);
+}
+
+/** „+rep @sprzedawca Bot pod exch 100.00 PLN BLIK” → zakup. */
+function parseVouch(message) {
+  if (message.author?.bot || message.webhookId || !message.author?.id) return null;
+  const m = /^\s*\+rep\s+<@!?\d+>\s+([^\n]+?)\s*\[?\s*((?:\d{1,3}(?: \d{3})+|\d+)(?:[.,]\d{1,2})?)\s*(?:pln|zł)(?![a-ząćęłńóśźż])/i.exec(message.content ?? '');
+  return m ? { userId: message.author.id, product: m[1].replace(/[[\]`]/g, '').trim().slice(0, 80), price: plnNumber(m[2]), at: message.createdTimestamp ?? Date.now() } : null;
+}
+
+function clientRanking(g) {
+  const sums = new Map();
+  for (const s of salesOf(g)) {
+    const c = sums.get(s.userId) ?? { userId: s.userId, total: 0, count: 0 };
+    c.total += s.price;
+    c.count++;
+    sums.set(s.userId, c);
+  }
+  return [...sums.values()].sort((a, b) => b.total - a.total || b.count - a.count);
+}
+
+// ─── Panele publiczne ──────────────────────────────────────────────────
+
+function botsPanel(g, logo) {
+  const list = visiblePackages(g);
+  const b = box();
+  header(
+    b,
+    [
+      title('Boty Discord', '🤖'),
+      '>>> ' +
+        [
+          point('**Szukasz gotowego bota?** Stawiamy go na naszym hostingu i oddajemy gotowego do startu.'),
+          point('**Masz własny pomysł?** Zrobimy bota od zera pod Twój serwer.'),
+          point('Wybierz bota z menu, żeby zobaczyć **funkcje i cenę**.'),
+        ].join('\n'),
+    ].join('\n'),
+    logo,
+  );
+  sep(b);
+  text(b, [`### 📦 ${x} Oferta`, ...list.map((p) => row(`${p.emoji} ${p.name}`, `\`${priceLabel(p)}\``))].join('\n'));
+  text(b, `-# 🖥️ ${x} Hosting bota od ${hostingPlans[0][1]} za ${hostingPlans[0][3]} dni. Start, restart i przedłużenie masz pod ręką w panelu klienta.`);
+  banner(b, bannerUrl(g, 'boty'));
+  sep(b);
+  if (list.length) {
+    b.addActionRowComponents((r) =>
+      r.setComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId('pk:show')
+          .setPlaceholder('Wybierz bota i zobacz szczegóły')
+          .addOptions(list.map((p) => ({ label: p.name.slice(0, 100), value: p.id, description: `${priceLabel(p)}`.slice(0, 100), emoji: selectEmoji(p.emoji) }))),
+      ),
+    );
+  }
+  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId('tk:quick:bot').setLabel('Wyceń swojego bota').setEmoji('✏️').setStyle(ButtonStyle.Primary)));
+  sep(b);
+  footer(b);
+  return b;
+}
+
+function packageView(p) {
+  const b = box();
+  text(b, [title(p.name, p.emoji), p.about ? `>>> ${p.about}` : null].filter(Boolean).join('\n'));
+  sep(b);
+  text(b, [`### 📋 ${x} Co potrafi`, ...p.features.map((f) => point(f)), '', row('💰 Cena', `\`${priceLabel(p)}\``), p.customOnly ? null : point('Bota stawiamy na naszym hostingu z plikami w środku. Wpisujesz tylko swój token.')].filter((l) => l !== null).join('\n'));
+  sep(b);
+  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId(`pk:buy:${p.id}`).setLabel('Zamów').setEmoji('🛒').setStyle(ButtonStyle.Success)));
+  footer(b);
+  return b;
+}
+
+const clientOptions = [
+  ['stats', 'Moje statystyki', '📊', 'Ile zamówień i za ile'],
+  ['history', 'Historia zamówień', '📅', 'Lista Twoich zakupów'],
+  ['top', 'Topka klientów', '🏆', 'Kto zamówił u nas najwięcej'],
+  ['bots', 'Moje boty i hosting', '🖥️', 'Stan, start, restart, przedłużenie'],
+  ['licenses', 'Moje licencje', '🔑', 'Kody licencji i przeniesienie na inną osobę'],
+  ['voucher', 'Użyj vouchera', '🎁', 'Darmowe dni hostingu z kodu'],
+  ['move', 'Klucz przenoszenia', '🔐', 'Zabezpiecz dane na wypadek utraty konta'],
+];
+
+function clientPanel(g, logo) {
+  const b = box();
+  header(
+    b,
+    [
+      title('Panel klienta', '👤'),
+      '>>> ' +
+        [
+          point('**Twoje boty w jednym miejscu:** sprawdzisz, czy działają, uruchomisz je i zrestartujesz bez logowania do panelu.'),
+          point('**Przedłużysz hosting**, użyjesz vouchera i przeniesiesz licencję.'),
+          point('Zobaczysz swoje **zamówienia** i topkę klientów.'),
+        ].join('\n'),
+      '-# Odpowiedzi widzisz tylko Ty.',
+    ].join('\n'),
+    logo,
+  );
+  banner(b, bannerUrl(g, 'klient'));
+  sep(b);
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId('kl:menu')
+        .setPlaceholder('Wybierz, co chcesz zrobić')
+        .addOptions(clientOptions.map(([value, label, emoji, description]) => ({ label, value, description, emoji: selectEmoji(emoji) }))),
+    ),
+  );
+  sep(b);
+  footer(b);
+  return b;
+}
+
+// ─── Widoki panelu klienta ─────────────────────────────────────────────
+
+const ownServers = (g, userId) => Object.values(g.hosting.servers).filter((r) => r.userId === userId && !r.deleted);
+
+function clientStatsView(g, userId) {
+  const mine = salesOf(g).filter((s) => s.userId === userId);
+  const place = clientRanking(g).findIndex((c) => c.userId === userId) + 1;
+  return notice(
+    [
+      title('Twoje statystyki', '📊'),
+      '>>> ' +
+        [
+          row('🛒 Zamówienia', `\`${mine.length}\``),
+          row('💰 Łącznie', `\`${plnFormat(mine.reduce((a, s) => a + s.price, 0))}\``),
+          row('🏆 Miejsce w topce', place ? `\`#${place}\`` : '`-`'),
+          row('🖥️ Aktywne serwery', `\`${ownServers(g, userId).filter((r) => !r.suspended).length}\``),
+          row('🔑 Licencje', `\`${licensesOf(g, userId).length}\``),
+          mine.length ? row('📅 Klient od', ts(mine.at(-1).at, 'D')) : point('Nie masz jeszcze zamówień. Zajrzyj do naszej oferty!'),
+        ].join('\n'),
+    ].join('\n'),
+  );
+}
+
+function clientHistoryView(g, userId) {
+  const mine = salesOf(g).filter((s) => s.userId === userId);
+  const lines = mine.slice(0, 15).map((s) => `${ts(s.at, 'd')} • **${String(s.product).replace(/[*`\n]/g, '')}** • \`${plnFormat(s.price)}\``);
+  return notice([title('Historia zamówień', '📅'), lines.join('\n') || 'Nie masz jeszcze zamówień.', mine.length > 15 ? `-# i ${mine.length - 15} starszych` : ''].filter(Boolean).join('\n'));
+}
+
+function clientTopView(g, userId) {
+  const all = clientRanking(g);
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = all.slice(0, 10).map((c, n) => `${medals[n] ?? `**${n + 1}.**`} <@${c.userId}> • \`${plnFormat(c.total)}\` • zamówień: ${c.count}`);
+  const place = all.findIndex((c) => c.userId === userId);
+  return notice([title('Topka klientów', '🏆'), lines.join('\n') || 'Topka jest jeszcze pusta.', place >= 10 ? `\nTwoje miejsce: **#${place + 1}** • \`${plnFormat(all[place].total)}\`` : ''].filter(Boolean).join('\n'), colors.gold);
+}
+
+const serverStates = {
+  running: ['🟢', 'działa'],
+  starting: ['🟡', 'uruchamia się'],
+  stopping: ['🟡', 'zatrzymuje się'],
+  offline: ['🔴', 'wyłączony'],
+};
+/** Stan serwera z panelu: { state, memory, uptime } albo null, gdy nie da się go sprawdzić. */
+async function serverState(rec) {
+  if (!hostingConfig.clientApiKey || !panelUrl() || rec.suspended) return null;
+  const a = (await pteroClient(rec, 'GET', '/resources', null, 8000).catch(() => null))?.attributes;
+  return a ? { state: a.current_state, memory: Math.round((a.resources?.memory_bytes ?? 0) / 1048576), uptime: a.resources?.uptime ?? 0 } : null;
+}
+
+function botControlView(guildId, rec, info, note = null) {
+  const g = guild(guildId);
+  const [icon, label] = rec.suspended ? ['⛔', 'zablokowany (koniec okresu)'] : (serverStates[info?.state] ?? ['⚪', 'nie udało się sprawdzić']);
+  const last = salesOf(g).find((s) => s.userId === rec.userId && /hosting/i.test(s.product));
+  const b = box(rec.suspended ? colors.danger : info?.state === 'running' ? colors.success : colors.brand);
+  text(
+    b,
+    [
+      title('Mój bot', '🖥️'),
+      note ? `${note}\n` : null,
+      '>>> ' +
+        [
+          row('Nazwa', `**${rec.name}**`),
+          row('Stan', `${icon} ${label}`),
+          info?.state === 'running' ? row('Pamięć', `\`${info.memory} MB\` • działa od ${duration(info.uptime)}`) : null,
+          row(rec.suspended ? 'Zablokowany od' : 'Hosting do', rec.suspended ? ts(rec.suspendedAt ?? rec.expiresAt, 'f') : `${ts(rec.expiresAt, 'f')} (${ts(rec.expiresAt)})`),
+          last ? row('Ostatnia wpłata', `\`${plnFormat(last.price)}\` • ${ts(last.at, 'd')}`) : null,
+          rec.package ? row('Bot', packageCatalog()[rec.package]?.name ?? rec.package) : row('Język', langLabel(rec.lang)),
+          rec.license ? row('Licencja', `\`${rec.license}\``) : null,
+          rec.deploy?.status === 'pending' ? row('Pliki bota', '⏳ jeszcze się wgrywają') : rec.deploy?.status === 'error' ? row('Pliki bota', '⚠️ błąd wgrywania, administracja już o tym wie') : null,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+  sep(b);
+  const canPower = Boolean(hostingConfig.clientApiKey) && !rec.suspended && rec.deploy?.status !== 'pending';
+  if (canPower) {
+    const on = ['running', 'starting'].includes(info?.state);
+    b.addActionRowComponents((r) =>
+      r.setComponents(
+        controlButton(guildId, rec, 'start', 'Start', '▶️', ButtonStyle.Success, on),
+        controlButton(guildId, rec, 'restart', 'Restart', '🔄', ButtonStyle.Primary, info?.state === 'offline'),
+        controlButton(guildId, rec, 'stop', 'Stop', '⛔', ButtonStyle.Danger, info?.state === 'offline'),
+        controlButton(guildId, rec, 'view', 'Odśwież', '🔍', ButtonStyle.Secondary),
+      ),
+    );
+  }
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      renewButton(guildId, rec),
+      renameButton(guildId, rec),
+      ...(rec.package && panelUrl() ? [configLinkButton(rec)] : []),
+      ...(panelUrl() ? [new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Panel').setEmoji('🌐').setURL(`${panelUrl()}/server/${rec.identifier}`)] : []),
+    ),
+  );
+  sep(b);
+  footer(b);
+  return b;
+}
+
+function botListView(guildId, recs) {
+  const b = box();
+  const icon = (r) => (r.suspended ? '⛔' : r.expiresAt - Date.now() < 3 * DAY ? '🟡' : '🟢');
+  text(b, [title('Moje boty i hosting', '🖥️'), ...recs.slice(0, 25).map((r) => `${icon(r)} **${r.name}** • ${r.suspended ? 'zablokowany' : `do ${ts(r.expiresAt, 'd')} (${ts(r.expiresAt)})`}`)].join('\n'));
+  sep(b);
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId(`bt:pick:${guildId}`)
+        .setPlaceholder('Wybierz bota, żeby nim zarządzać')
+        .addOptions(recs.slice(0, 25).map((s) => ({ label: s.name.slice(0, 100), value: String(s.id), description: `ID ${s.id}`, emoji: selectEmoji('🖥️') }))),
+    ),
+  );
+  footer(b);
+  return b;
+}
+
+function noBotsView() {
+  const b = box(colors.neutral);
+  text(b, [title('Moje boty i hosting', '🖥️'), '**Nie masz jeszcze u nas bota ani hostingu.**', point('Hosting działa 24/7, a o końcu okresu przypomnimy Ci na DM.'), point('Masz już hosting, a tu go nie widać? Napisz w tickecie, dopiszemy go.')].join('\n'));
+  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId('tk:quick:hosting').setLabel('Kup hosting').setEmoji('🖥️').setStyle(ButtonStyle.Primary)));
+  return b;
+}
+
+async function clientBotsView(guildId, userId) {
+  const recs = ownServers(guild(guildId), userId).sort((a, b) => a.expiresAt - b.expiresAt);
+  if (!recs.length) return noBotsView();
+  if (recs.length === 1) return botControlView(guildId, recs[0], await serverState(recs[0]));
+  return botListView(guildId, recs);
+}
+
+function licensesView(guildId, userId) {
+  const g = guild(guildId);
+  const list = licensesOf(g, userId);
+  if (!list.length) {
+    return notice([title('Moje licencje', '🔑'), '**Nie masz jeszcze licencji.**', point('Licencję dostajesz razem z kupionym botem, przychodzi też na DM.'), point('Masz od nas bota, a licencji nie widać? Napisz w tickecie, dopiszemy ją.')].join('\n'), colors.neutral);
+  }
+  const b = box();
+  text(
+    b,
+    [
+      title('Moje licencje', '🔑'),
+      ...list.slice(0, 15).map((l) => {
+        const rec = g.hosting.servers[l.serverId];
+        return `\`${l.id}\` • **${l.name}**${rec && !rec.deleted ? ` • hosting do ${ts(rec.expiresAt, 'd')}` : ' • bez hostingu'}${l.pending && l.pending.until > Date.now() ? ` • ⏳ czeka na przyjęcie przez <@${l.pending.to}>` : ''}`;
+      }),
+      '',
+      '-# Sprzedajesz bota? Przenieś licencję tutaj. Hosting przechodzi razem z nią, a nowa osoba musi ją przyjąć.',
+    ].join('\n'),
+  );
+  sep(b);
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId('li:pick')
+        .setPlaceholder('Wybierz licencję do przeniesienia')
+        .addOptions(list.slice(0, 25).map((l) => ({ label: l.name.slice(0, 100), value: l.id, description: l.id, emoji: selectEmoji('🔑') }))),
+    ),
+  );
+  footer(b);
+  return b;
+}
+
+function licenseTransferView(license) {
+  const b = box(colors.warning);
+  text(b, [title('Przenieś licencję', '🔑'), row('Licencja', `\`${license.id}\` • ${license.name}`), point('Wybierz nowego właściciela. Dostanie DM i musi przyjąć licencję w ciągu **24 godzin**.'), point('Po przyjęciu **stracisz dostęp** do bota i jego plików.'), point('Zresetuj potem swój token w [Developer Portal](https://discord.com/developers/applications), żeby nowa osoba nie mogła go użyć.')].join('\n'));
+  b.addActionRowComponents((r) => r.setComponents(new UserSelectMenuBuilder().setCustomId(`li:to:${license.id}`).setPlaceholder('Wybierz nowego właściciela')));
+  if (license.pending) b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId(`li:cancel:${license.id}`).setLabel('Anuluj trwające przeniesienie').setEmoji('❌').setStyle(ButtonStyle.Danger)));
+  return b;
+}
+
+function licenseOfferView(guildId, license, fromId) {
+  const rec = guild(guildId).hosting.servers[license.serverId];
+  const b = box(colors.gold);
+  text(
+    b,
+    [
+      title('Ktoś przekazuje Ci bota', '🔑'),
+      '>>> ' + [row('Od', `<@${fromId}>`), row('Bot', license.name), row('Licencja', `\`${license.id}\``), rec && !rec.deleted ? row('Hosting', `**${rec.name}** do ${ts(rec.expiresAt, 'f')}`) : point('Bez hostingu.')].join('\n'),
+      '-# Po przyjęciu bot i jego pliki są Twoje. Poprzedni właściciel powinien zresetować swój token bota, a Ty wpiszesz własny. Masz 24 godziny.',
+    ].join('\n'),
+  );
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new ButtonBuilder().setCustomId(`li:accept:${guildId}:${license.id}`).setLabel('Przyjmuję').setEmoji('✅').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`li:reject:${guildId}:${license.id}`).setLabel('Odrzucam').setEmoji('❌').setStyle(ButtonStyle.Danger),
+    ),
+  );
+  footer(b);
+  return b;
+}
+
+// ─── Obsługa: boty klienta (działa też w DM) ───────────────────────────
+
+const powerAt = new Map();
+async function routeBots(i, action, guildId, id) {
+  const g = store.guilds[guildId] && guild(guildId);
+  const rec = g?.hosting.servers[action === 'pick' ? i.values?.[0] : id];
+  if (!rec || rec.deleted) return replyV2(i, fail('Ten serwer już nie istnieje.'));
+  if (rec.userId !== i.user.id) return replyV2(i, fail('To nie jest Twój bot.'));
+  if (action === 'pick') {
+    await i.deferUpdate();
+    return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec))], flags: V2 });
+  }
+  if (action === 'view') {
+    await i.deferUpdate();
+    return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec))], flags: V2 });
+  }
+  if (!['start', 'restart', 'stop'].includes(action)) return;
+  if (rec.suspended) return replyV2(i, fail('Hosting tego bota się skończył. Przedłuż go, a bot uruchomi się sam.'));
+  if (rec.deploy?.status === 'pending') return replyV2(i, fail('Pliki bota jeszcze się wgrywają. Spróbuj za minutę.'));
+  if (!hostingConfig.clientApiKey) return replyV2(i, fail('Sterowanie jest chwilowo niedostępne. Użyj panelu.'));
+  const wait = (powerAt.get(rec.id) ?? 0) + 10_000 - Date.now();
+  if (wait > 0) return replyV2(i, fail(`Poczekaj jeszcze ${Math.ceil(wait / 1000)} s przed kolejnym kliknięciem.`));
+  powerAt.set(rec.id, Date.now());
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  try {
+    await pteroClient(rec, 'POST', '/power', { signal: action });
+  } catch (err) {
+    console.warn(`Hosting: ${action} serwera ${rec.id}:`, err.message);
+    return i.editReply({ components: [fail('Panel nie odpowiada. Spróbuj za chwilę.')], flags: V2 });
+  }
+  await hostingDelay(2500);
+  const done = { start: '▶️ Bot się uruchamia.', restart: '🔄 Bot się restartuje.', stop: '⛔ Bot się zatrzymuje.' }[action];
+  return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), `**${done}** Stan sprawdzisz przyciskiem „Odśwież”.${rec.package && action !== 'stop' ? '\n-# Bot po chwili znów jest wyłączony? Sprawdź token i `guildId` w `config.json`.' : ''}`)], flags: V2 });
+}
+
+// ─── Obsługa: licencje ─────────────────────────────────────────────────
+
+function acceptModal(guildId, licenseId) {
+  return new ModalBuilder()
+    .setCustomId(`li:acceptsubmit:${guildId}:${licenseId}`)
+    .setTitle('🔑 Przyjęcie bota')
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('E-mail do Twojego konta w panelu')
+        .setDescription('Na ten adres założymy konto, przez które wejdziesz do plików bota.')
+        .setTextInputComponent(new TextInputBuilder().setCustomId('email').setStyle(TextInputStyle.Short).setPlaceholder('np. jan.kowalski@gmail.com').setMaxLength(100)),
+    );
+}
+
+/** Nowy właściciel serwera w panelu (nazwa, external_id i opis bez zmian). */
+async function changeServerOwner(rec, pteroUserId, discordId) {
+  const a = (await ptero('GET', `/servers/${rec.id}`)).attributes;
+  const description = String(a.description ?? '').replace(/Discord \d+/, `Discord ${discordId}`);
+  await ptero('PATCH', `/servers/${rec.id}/details`, { name: a.name, user: pteroUserId, external_id: a.external_id ?? null, description: description || null });
+}
+
+/** Osoby dodane do serwera przez poprzedniego właściciela tracą dostęp. */
+async function removeSubusers(rec) {
+  if (!hostingConfig.clientApiKey) return;
+  try {
+    for (const u of (await pteroClient(rec, 'GET', '/users'))?.data ?? []) await pteroClient(rec, 'DELETE', `/users/${u.attributes.uuid}`);
+  } catch (err) {
+    console.warn(`Hosting: nie usunięto współużytkowników serwera ${rec.id}:`, err.message);
+  }
+}
+
+const licenseBusy = new Set();
+async function acceptLicense(i, guildId, license, email) {
+  const g = guild(guildId);
+  const from = license.userId;
+  const rec = g.hosting.servers[license.serverId];
+  const hasServer = rec && !rec.deleted;
+  let account = null;
+  if (hasServer) {
+    if (!hostingReady()) throw userError('Panel jest chwilowo niedostępny. Spróbuj później.');
+    account = await ensurePanelUser(i.user, email);
+    // W config.json jest token poprzedniego właściciela - zatrzymujemy bota i czyścimy plik, zanim oddamy dostęp.
+    const wipe = rec.package && hostingConfig.clientApiKey;
+    if (wipe && rec.suspended) throw userError('Hosting tego bota jest zablokowany (koniec okresu). Poprzedni właściciel musi go najpierw przedłużyć.');
+    const oldConfig = wipe
+      ? await pteroClient(rec, 'GET', `/files/contents?file=${encodeURIComponent('/config.json')}`).catch((err) => {
+          if (notFound(err)) return null;
+          throw err;
+        })
+      : null;
+    if (wipe) {
+      await pteroClient(rec, 'POST', '/power', { signal: 'stop' });
+      await writePanelFile(rec, '/config.json', emptyConfig());
+    }
+    try {
+      await changeServerOwner(rec, account.user.id, i.user.id);
+    } catch (err) {
+      if (oldConfig) await writePanelFile(rec, '/config.json', `${JSON.stringify(oldConfig, null, 2)}\n`).catch(() => {});
+      throw err;
+    }
+    await removeSubusers(rec);
+  }
+  updateGuild(guildId, () => {
+    license.history = [...(license.history ?? []), { from, to: i.user.id, at: Date.now() }].slice(-20);
+    license.userId = i.user.id;
+    delete license.pending;
+    if (hasServer) Object.assign(rec, { userId: i.user.id, pteroUserId: account.user.id });
+  });
+  await giveClientRole(i.client, guildId, i.user.id, 'Przeniesiona licencja');
+  await sendHostingDm(i.client, from, notice([title('Licencja przekazana', '🔑'), row('Licencja', `\`${license.id}\` • ${license.name}`), row('Nowy właściciel', `<@${i.user.id}>`)].join('\n'), colors.success));
+  await hostingLog(i.client, guildId, [`### 🔑 ${x} Licencja przeniesiona`, row('Licencja', `\`${license.id}\` • ${license.name}`), row('Z', `<@${from}>`), row('Na', `<@${i.user.id}>`), hasServer ? recLine(rec) : null].filter(Boolean).join('\n'));
+  return { account, rec: hasServer ? rec : null };
+}
+
+async function routeLicenses(i, action, a, b) {
+  // W panelu na serwerze: li:pick, li:to:<licencja>, li:cancel:<licencja>. W DM: li:accept|reject|acceptsubmit:<serwer>:<licencja>.
+  if (['accept', 'reject', 'acceptsubmit'].includes(action)) {
+    const license = store.guilds[a] && guild(a).licenses[b];
+    if (!license?.pending || license.pending.to !== i.user.id || license.pending.until < Date.now()) return replyV2(i, fail('Ta propozycja jest już nieaktualna.'));
+    if (action === 'reject') {
+      const from = license.userId;
+      updateGuild(a, () => delete license.pending);
+      await i.update({ components: [notice([title('Licencja odrzucona', '❌'), 'Nic się nie zmieniło.'].join('\n'), colors.neutral)] });
+      return sendHostingDm(i.client, from, notice([title('Licencja nie została przyjęta', '❌'), `<@${i.user.id}> odrzucił/a licencję \`${license.id}\`. Bot dalej jest Twój.`].join('\n'), colors.warning));
+    }
+    if (action === 'accept') {
+      const rec = guild(a).hosting.servers[license.serverId];
+      const needsEmail = rec && !rec.deleted && hostingReady() && !(await Promise.race([findPanelUser(i.user.id).catch(() => null), new Promise((r) => setTimeout(r, 2000, null).unref())])); // okienko trzeba otworzyć w 3 s
+      if (needsEmail) return i.showModal(acceptModal(a, b));
+    }
+    if (licenseBusy.has(b)) return replyV2(i, fail('Licencja już się przenosi…'));
+    licenseBusy.add(b);
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    try {
+      const { account, rec } = await acceptLicense(i, a, license, action === 'acceptsubmit' ? i.fields.getTextInputValue('email').trim() : null);
+      const lines = [title('Bot jest Twój', '✅'), row('Licencja', `\`${license.id}\` • ${license.name}`)];
+      if (rec) lines.push(...credentialLines(rec, account), point('Wpisz swój token i ID serwera, a potem uruchom bota w panelu klienta.'));
+      const view = notice(lines.join('\n'), colors.success);
+      if (rec?.package) view.addActionRowComponents((r) => r.setComponents(configLinkButton(rec), controlButton(a, rec, 'start', 'Uruchom bota', '▶️', ButtonStyle.Success)));
+      return i.editReply({ components: [view], flags: V2 });
+    } catch (err) {
+      if (!err.userFacing) console.error('Licencja (przeniesienie):', err);
+      return i.editReply({ components: [fail(err.userFacing ? err.message : 'Nie udało się przenieść bota. Spróbuj za chwilę albo napisz w tickecie.')], flags: V2 });
+    } finally {
+      licenseBusy.delete(b);
+    }
+  }
+  const license = guild(i.guildId).licenses[action === 'pick' ? i.values?.[0] : a];
+  if (!license || license.userId !== i.user.id) return replyV2(i, fail('Nie znaleziono Twojej licencji.'));
+  if (action === 'pick') return i.update({ components: [licenseTransferView(license)] });
+  if (action === 'cancel') {
+    updateGuild(i.guildId, () => delete license.pending);
+    return i.update({ components: [ok('Przeniesienie anulowane. Bot dalej jest Twój.')] });
+  }
+  if (action === 'to') {
+    const to = i.values[0];
+    if (to === i.user.id) return replyV2(i, fail('To już jest Twoja licencja.'));
+    const target = await i.client.users.fetch(to).catch(() => null);
+    if (!target || target.bot) return replyV2(i, fail('Wybierz osobę, nie bota.'));
+    await i.deferUpdate();
+    updateGuild(i.guildId, () => (license.pending = { to, until: Date.now() + DAY }));
+    const dm = await sendHostingDm(i.client, to, licenseOfferView(i.guildId, license, i.user.id));
+    if (!dm) {
+      updateGuild(i.guildId, () => delete license.pending);
+      return i.editReply({ components: [fail(`<@${to}> ma zablokowane wiadomości prywatne. Poproś o włączenie DM i spróbuj ponownie.`)], flags: V2, allowedMentions: { parse: [] } });
+    }
+    return i.editReply({ components: [ok(`Wysłano propozycję do <@${to}>. Bot jest Twój, dopóki jej nie przyjmie.`)], flags: V2, allowedMentions: { parse: [] } });
+  }
+}
+
+// ─── Vouchery i klucz przenoszenia ─────────────────────────────────────
+
+/** Ochrona przed zgadywaniem kodów: 5 błędnych prób na 10 minut. */
+const codeAttempts = new Map();
+function codeBlocked(userId) {
+  const list = (codeAttempts.get(userId) ?? []).filter((t) => Date.now() - t < 10 * 60_000);
+  codeAttempts.set(userId, list);
+  return list.length >= 5;
+}
+const codeMiss = (userId) => codeAttempts.set(userId, [...(codeAttempts.get(userId) ?? []), Date.now()]);
+const cleanCode = (v) => String(v ?? '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+
+function voucherModal(recs) {
+  const m = new ModalBuilder().setCustomId('kl:vouchersubmit').setTitle('🎁 Użyj vouchera');
+  m.addLabelComponents(new LabelBuilder().setLabel('Kod').setTextInputComponent(new TextInputBuilder().setCustomId('code').setStyle(TextInputStyle.Short).setPlaceholder('np. TB-ABCD-EFGH').setMaxLength(40)));
+  m.addLabelComponents(
+    new LabelBuilder()
+      .setLabel('Do którego bota dodać dni?')
+      .setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('server').setPlaceholder('Wybierz…').addOptions(recs.slice(0, 25).map((r) => ({ label: r.name.slice(0, 100), value: String(r.id), description: `ID ${r.id}` })))),
+  );
+  return m;
+}
+
+async function onVoucherSubmit(i) {
+  const g = guild(i.guildId);
+  if (codeBlocked(i.user.id)) return replyV2(i, fail('Za dużo błędnych kodów. Spróbuj za 10 minut.'));
+  const v = g.vouchers[cleanCode(i.fields.getTextInputValue('code'))];
+  if (!v || (v.until && v.until < Date.now()) || v.usedBy.length >= v.max) {
+    codeMiss(i.user.id);
+    return replyV2(i, fail('Ten kod jest nieprawidłowy, wygasł albo został już wykorzystany.'));
+  }
+  if (v.usedBy.includes(i.user.id)) return replyV2(i, fail('Ten voucher został już przez Ciebie użyty.'));
+  const rec = g.hosting.servers[i.fields.getStringSelectValues('server')[0]];
+  if (!rec || rec.deleted || rec.userId !== i.user.id) return replyV2(i, fail('To nie jest Twój serwer.'));
+  // Zajmujemy użycie od razu, żeby dwa szybkie kliknięcia nie dodały dni dwa razy.
+  updateGuild(i.guildId, () => v.usedBy.push(i.user.id));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  try {
+    await extendHosting(i.guildId, rec.id, v.days);
+  } catch (err) {
+    updateGuild(i.guildId, () => (v.usedBy = v.usedBy.filter((id) => id !== i.user.id)));
+    console.error('Voucher:', err.message);
+    return i.editReply({ components: [fail('Panel nie odpowiada, voucher nie został zużyty. Spróbuj za chwilę.')], flags: V2 });
+  }
+  await hostingLog(i.client, i.guildId, [`### 🎁 ${x} Voucher użyty (+${v.days} dni)`, recLine(rec), row('Kod', `\`${v.code}\` • ${v.usedBy.length}/${v.max}`)].join('\n'), colors.success);
+  return i.editReply({ components: [ok(`Dodano **${v.days} dni** do **${rec.name}**. Hosting działa do ${ts(rec.expiresAt, 'f')}.`)], flags: V2 });
+}
+
+const hashKey = (key) => createHash('sha256').update(key).digest('hex');
+
+function moveKeyView(g, userId) {
+  const has = g.moveKeys[userId];
+  const b = box();
+  text(
+    b,
+    [
+      title('Klucz przenoszenia', '🔐'),
+      point('Stracisz konto Discord? Z tym kluczem przeniesiesz na nowe konto **boty, hosting, licencje i historię zamówień**.'),
+      point('Zapisz klucz poza Discordem. **Kto go ma, może przejąć Twoje boty**, więc nikomu go nie dawaj.'),
+      row('Twój klucz', has ? `utworzony ${ts(has.at, 'd')}` : '`brak`'),
+    ].join('\n'),
+  );
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new ButtonBuilder().setCustomId('kl:keynew').setLabel(has ? 'Wygeneruj nowy' : 'Wygeneruj klucz').setEmoji('🔐').setStyle(ButtonStyle.Primary),
+      ...(has ? [new ButtonBuilder().setCustomId('kl:keydel').setLabel('Usuń klucz').setEmoji('🚫').setStyle(ButtonStyle.Danger)] : []),
+      new ButtonBuilder().setCustomId('kl:keyuse').setLabel('Mam klucz ze starego konta').setEmoji('🔑').setStyle(ButtonStyle.Secondary),
+    ),
+  );
+  return b;
+}
+
+/** Przenosi wszystko ze starego konta Discord na nowe. */
+async function moveClientData(client, guildId, from, to) {
+  const g = guild(guildId);
+  const recs = Object.values(g.hosting.servers).filter((r) => r.userId === from);
+  // Konto w panelu podpinamy do nowego Discorda (jeśli nowe konto nie ma jeszcze swojego).
+  if (recs.length && hostingReady()) {
+    const [old, own] = [await findPanelUser(from), await findPanelUser(to)];
+    if (old && !own && !old.root_admin) {
+      await ptero('PATCH', `/users/${old.id}`, { email: old.email, username: old.username, first_name: old.first_name, last_name: old.last_name, external_id: `discord-${to}` });
+    }
+    const owner = own ?? (old?.root_admin ? null : old);
+    for (const r of recs.filter((x) => !x.deleted)) {
+      await changeServerOwner(r, owner?.id ?? r.pteroUserId, to);
+      if (owner) r.pteroUserId = owner.id;
+    }
+  }
+  const moved = { servers: recs.filter((r) => !r.deleted).length, licenses: 0, orders: salesOf(g).filter((s) => s.userId === from).length };
+  updateGuild(guildId, () => {
+    for (const r of recs) r.userId = to;
+    for (const l of Object.values(g.licenses)) if (l.userId === from) (l.userId = to), (l.history = [...(l.history ?? []), { from, to, at: Date.now(), key: true }].slice(-20)), delete l.pending, moved.licenses++;
+    for (const o of Object.values(g.hosting.orders)) if (o.userId === from) o.userId = to;
+    for (const t of Object.values(g.tickets)) if (t.userId === from && t.closedAt) t.userId = to;
+    for (const s of Object.values(g.sales)) if (s.userId === from) s.userId = to;
+    delete g.moveKeys[from];
+  });
+  await giveClientRole(client, guildId, to, 'Klucz przenoszenia');
+  return moved;
+}
+
+async function onMoveKeySubmit(i) {
+  const g = guild(i.guildId);
+  if (codeBlocked(i.user.id)) return replyV2(i, fail('Za dużo błędnych kluczy. Spróbuj za 10 minut.'));
+  const hash = hashKey(cleanCode(i.fields.getTextInputValue('key')));
+  const from = Object.keys(g.moveKeys).find((id) => g.moveKeys[id].hash === hash);
+  if (!from) {
+    codeMiss(i.user.id);
+    return replyV2(i, fail('Ten klucz jest nieprawidłowy albo został już użyty.'));
+  }
+  if (from === i.user.id) return replyV2(i, fail('To klucz tego konta. Użyj go dopiero na nowym koncie Discord.'));
+  if (licenseBusy.has(hash)) return replyV2(i, fail('Przenoszenie już trwa…'));
+  licenseBusy.add(hash);
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  try {
+    const m = await moveClientData(i.client, i.guildId, from, i.user.id);
+    await sendHostingDm(i.client, from, notice([title('Dane przeniesione na inne konto', '🔐'), `Twoje boty i licencje w **${brand.name}** przeszły na <@${i.user.id}> po użyciu klucza przenoszenia.`, '-# To nie Ty? Od razu napisz do nas w tickecie.'].join('\n'), colors.warning));
+    await hostingLog(i.client, i.guildId, [`### 🔐 ${x} Dane klienta przeniesione`, row('Ze starego konta', `<@${from}> (\`${from}\`)`), row('Na nowe', `<@${i.user.id}> (\`${i.user.id}\`)`), row('Serwery', `${m.servers} • licencje ${m.licenses} • zamówienia ${m.orders}`)].join('\n'), colors.warning);
+    return i.editReply({ components: [ok(`Przeniesiono: serwery **${m.servers}**, licencje **${m.licenses}**, zamówienia **${m.orders}**. Klucz przestał działać.`)], flags: V2 });
+  } catch (err) {
+    console.error('Klucz przenoszenia:', err.message);
+    return i.editReply({ components: [fail('Panel nie odpowiada, nic nie zostało przeniesione. Klucz dalej działa, spróbuj za chwilę.')], flags: V2 });
+  } finally {
+    licenseBusy.delete(hash);
+  }
+}
+
+const singleInputModal = (customId, titleText, id, label, placeholder, { max = 60, value = null, required = true } = {}) => {
+  const input = new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setPlaceholder(placeholder).setMaxLength(max).setRequired(required);
+  if (value) input.setValue(value);
+  return new ModalBuilder().setCustomId(customId).setTitle(titleText).addLabelComponents(new LabelBuilder().setLabel(label).setTextInputComponent(input));
+};
+
+/** Menu w panelu wraca do podpowiedzi po wybraniu opcji. */
+const resetPanel = (i, type) => i.message?.edit?.({ components: [panelBuilders[type](guild(i.guildId), logoOf(i.guild, i.client))], flags: V2 })?.catch(() => {});
+
+async function routeClient(i, action) {
+  const g = guild(i.guildId);
+  if (action === 'bots') {
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    return i.editReply({ components: [await clientBotsView(i.guildId, i.user.id)], flags: V2, allowedMentions: { parse: [] } });
+  }
+  if (action === 'menu') {
+    const pick = i.values[0];
+    if (pick === 'stats') await replyV2(i, clientStatsView(g, i.user.id));
+    if (pick === 'history') await replyV2(i, clientHistoryView(g, i.user.id));
+    if (pick === 'top') await replyV2(i, clientTopView(g, i.user.id));
+    if (pick === 'licenses') await replyV2(i, licensesView(i.guildId, i.user.id));
+    if (pick === 'move') await replyV2(i, moveKeyView(g, i.user.id));
+    if (pick === 'bots') await routeClient(i, 'bots');
+    if (pick === 'voucher') {
+      const recs = ownServers(g, i.user.id);
+      if (recs.length) await i.showModal(voucherModal(recs));
+      else await replyV2(i, fail('Voucher dodaje dni do hostingu, a nie masz jeszcze u nas serwera.'));
+    }
+    return resetPanel(i, 'klient');
+  }
+  if (action === 'vouchersubmit') return onVoucherSubmit(i);
+  if (action === 'keynew') {
+    const key = `TBK-${randomCode(6)}`;
+    updateGuild(i.guildId, (gg) => (gg.moveKeys[i.user.id] = { hash: hashKey(key), at: Date.now() }));
+    return i.update({ components: [notice([title('Twój klucz przenoszenia', '🔐'), codeBlock(key), point('Zapisz go **teraz**, poza Discordem. Drugi raz go nie pokażemy.'), point('Poprzedni klucz przestał działać.')].join('\n'), colors.success)] });
+  }
+  if (action === 'keydel') {
+    updateGuild(i.guildId, (gg) => delete gg.moveKeys[i.user.id]);
+    return i.update({ components: [ok('Klucz usunięty.')] });
+  }
+  if (action === 'keyuse') return i.showModal(singleInputModal('kl:keysubmit', '🔐 Klucz ze starego konta', 'key', 'Klucz', 'TBK-…'));
+  if (action === 'keysubmit') return onMoveKeySubmit(i);
+}
+
+async function routePackages(i, action, id) {
+  const g = guild(i.guildId);
+  if (action === 'show') {
+    const p = packageOf(g, i.values[0]);
+    await replyV2(i, p && !p.hidden ? packageView(p) : fail('Tego bota nie ma już w ofercie.'));
+    return resetPanel(i, 'boty');
+  }
+  if (action === 'buy') {
+    const p = packageOf(g, id);
+    if (!p || p.hidden) return replyV2(i, fail('Tego bota nie ma już w ofercie.'));
+    return onTicketSelect(i, 'bot', p.customOnly ? {} : { desc: `${p.name} (${priceLabel(p)})\nCo jeszcze dodać: `, budget: p.price ? String(plnNumber(p.price)) : null });
+  }
+}
+
+// ─── Panel admina ──────────────────────────────────────────────────────
+
+const isAdmin = (member) => Boolean(member?.permissions?.has(PermissionFlagsBits.Administrator));
+const adminOptions = [
+  ['gen', 'Wygeneruj bota klientowi', '🤖', 'Serwer z plikami paczki, licencja i DM'],
+  ['servers', 'Serwery klientów', '🖥️', 'Lista i terminy'],
+  ['prices', 'Ceny i widoczność botów', '💰', 'To, co widać na panelu botów'],
+  ['vouchers', 'Vouchery', '🎁', 'Kody na darmowe dni hostingu'],
+  ['sales', 'Sprzedaż', '📈', 'Ten miesiąc, poprzedni i razem'],
+  ['files', 'Pliki paczek', '📦', 'Sprawdź, wgraj ponownie, zaktualizuj'],
+  ['license', 'Dopisz licencję', '🔑', 'Dla klienta, który kupił bota wcześniej'],
+];
+
+function adminPanel(g, logo) {
+  const b = box(colors.gold);
+  header(b, [title('Panel admina', '🛡️'), '>>> ' + [point('**Wygeneruj bota:** wybierasz klienta, paczkę i okres, a serwer z plikami, licencja i wiadomość do klienta robią się same.'), point('Ceny, vouchery, sprzedaż i pliki paczek też są tutaj.')].join('\n'), '-# Działa tylko dla administratorów serwera.'].join('\n'), logo);
+  banner(b, bannerUrl(g, 'admin'));
+  sep(b);
+  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId('am:gen').setLabel('Wygeneruj bota').setEmoji('🤖').setStyle(ButtonStyle.Success)));
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId('am:menu')
+        .setPlaceholder('Inne opcje')
+        .addOptions(adminOptions.slice(1).map(([value, label, emoji, description]) => ({ label, value, description, emoji: selectEmoji(emoji) }))),
+    ),
+  );
+  sep(b);
+  footer(b);
+  return b;
+}
+
+// Szkic generowanego bota (admin → wybory z menu), ważny 15 minut.
+const adminDrafts = new Map();
+const TRIAL_DAYS = 3;
+const draftOf = (i) => {
+  const key = `${i.guildId}:${i.user.id}`;
+  const d = adminDrafts.get(key);
+  if (d && Date.now() - d.at < 15 * 60_000) return d;
+  const fresh = { at: Date.now(), userId: null, target: null, plan: null };
+  adminDrafts.set(key, fresh);
+  return fresh;
+};
+const draftPlans = () => [...hostingPlans.map(([name, price, id, days]) => ({ id, days, label: `${name} (${days} dni) - ${price}` })), { id: 'test', days: TRIAL_DAYS, label: `Test (${TRIAL_DAYS} dni)` }];
+/** Co postawić: paczka albo pusty serwer danego języka. */
+function draftTargets(g) {
+  return [
+    ...packagesOf(g).filter((p) => p.ready).map((p) => ({ id: `p:${p.id}`, label: p.name, emoji: p.emoji, description: `Paczka z plikami • ${priceLabel(p)}` })),
+    ...Object.entries(hostingLanguages).filter(([, l]) => !l.manualOnly).map(([id, l]) => ({ id: `l:${id}`, label: `Pusty serwer: ${l.label}`, emoji: l.emoji, description: 'Bez plików, klient wgrywa swoje' })),
+  ].slice(0, 25);
+}
+
+function draftView(g, d) {
+  const targets = draftTargets(g);
+  const plans = draftPlans();
+  const t = targets.find((o) => o.id === d.target);
+  const p = plans.find((o) => o.id === d.plan);
+  const b = box(colors.gold);
+  const notReady = packagesOf(g).filter((k) => !k.customOnly && !k.ready).map((k) => `\`${k.id}.zip\``);
+  text(
+    b,
+    [
+      title('Generowanie bota', '🤖'),
+      row('1. Klient', d.userId ? `<@${d.userId}>` : '`wybierz`'),
+      row('2. Bot', t ? `${t.emoji} ${t.label}` : '`wybierz`'),
+      row('3. Okres', p ? p.label : '`wybierz`'),
+      notReady.length ? `-# ⚠️ Brak plików w folderze paczki: ${notReady.join(', ')}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  );
+  const user = new UserSelectMenuBuilder().setCustomId('am:duser').setPlaceholder('Klient');
+  if (d.userId) user.setDefaultUsers(d.userId);
+  b.addActionRowComponents((r) => r.setComponents(user));
+  b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:dtarget').setPlaceholder('Bot').addOptions(targets.map((o) => ({ label: o.label.slice(0, 100), value: o.id, description: o.description.slice(0, 100), emoji: selectEmoji(o.emoji), default: o.id === d.target })))));
+  b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:dplan').setPlaceholder('Okres hostingu').addOptions(plans.map((o) => ({ label: o.label, value: o.id, default: o.id === d.plan })))));
+  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId('am:dnext').setLabel('Dalej').setEmoji('➡️').setStyle(ButtonStyle.Success).setDisabled(!(d.userId && t && p))));
+  return b;
+}
+
+const draftModal = () =>
+  new ModalBuilder()
+    .setCustomId('am:dsubmit')
+    .setTitle('🤖 Wygeneruj bota')
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('E-mail klienta (login do panelu)')
+        .setDescription('Zostaw puste, jeśli klient ma już u nas konto w panelu.')
+        .setTextInputComponent(new TextInputBuilder().setCustomId('email').setStyle(TextInputStyle.Short).setRequired(false).setPlaceholder('np. jan.kowalski@gmail.com').setMaxLength(100)),
+      new LabelBuilder()
+        .setLabel('Nazwa serwera')
+        .setDescription('Zostaw puste, a bot nazwie go sam.')
+        .setTextInputComponent(new TextInputBuilder().setCustomId('name').setStyle(TextInputStyle.Short).setRequired(false).setPlaceholder('np. Exchange Janka').setMaxLength(40)),
+    );
+
+const generating = new Set();
+async function onGenerateSubmit(i) {
+  const g = guild(i.guildId);
+  const key = `${i.guildId}:${i.user.id}`;
+  const d = adminDrafts.get(key);
+  const target = draftTargets(g).find((o) => o.id === d?.target);
+  const plan = draftPlans().find((o) => o.id === d?.plan);
+  if (!d?.userId || !target || !plan) return replyV2(i, fail('Wybory wygasły. Kliknij **Wygeneruj bota** jeszcze raz.'));
+  if (!hostingReady()) return replyV2(i, fail('Brak konfiguracji panelu (config.json → hosting).'));
+  if (generating.has(key)) return replyV2(i, fail('Poprzedni bot jeszcze się tworzy.'));
+  generating.add(key);
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  const show = (container) => i.editReply({ components: [container], flags: V2, allowedMentions: { parse: [] } }).catch(() => {});
+  try {
+    await show(notice([title('Tworzę serwer', '⏳'), row('Klient', `<@${d.userId}>`), row('Bot', `${target.emoji} ${target.label}`)].join('\n'), colors.warning));
+    const [kind, id] = target.id.split(':');
+    const res = await createClientBot(i.client, i.guildId, {
+      userId: d.userId,
+      packageId: kind === 'p' ? id : null,
+      lang: kind === 'l' ? id : 'nodejs',
+      days: plan.days,
+      plan: plan.id === 'test' ? null : plan.id,
+      email: i.fields.getTextInputValue('email')?.trim() || null,
+      name: i.fields.getTextInputValue('name')?.trim() || null,
+      adminId: i.user.id,
+      key: `a${d.at.toString(36)}${i.user.id.slice(-4)}`,
+    });
+    adminDrafts.delete(key);
+    let files = null;
+    if (res.pkg) {
+      await show(notice([title('Wgrywam pliki bota', '⏳'), recLine(res.rec), '-# Panel instaluje serwer. Zwykle trwa to do minuty, możesz zamknąć tę wiadomość.'].join('\n'), colors.warning));
+      files = await deployPackage(i.client, i.guildId, res.rec);
+    }
+    const lines = [
+      title(files === false ? 'Serwer jest, pliki jeszcze nie' : 'Gotowe', files === false ? '⚠️' : '✅'),
+      recLine(res.rec),
+      res.licenseId ? row('Licencja', `\`${res.licenseId}\``) : null,
+      files === false ? row('Pliki', res.rec.deploy.status === 'pending' ? `bot spróbuje ponownie sam (\`${res.rec.deploy.error}\`)` : `błąd: \`${res.rec.deploy.error}\``) : null,
+      row('DM', res.dmOk ? 'klient dostał dane i instrukcję' : '**zablokowane** - przekaż dane sam:'),
+      ...(res.dmOk ? [] : credentialLines(res.rec, res.account)),
+    ];
+    return show(notice(lines.filter(Boolean).join('\n'), files === false || !res.dmOk ? colors.warning : colors.success));
+  } catch (err) {
+    if (!err.userFacing) console.error('Generowanie bota:', err);
+    return show(fail(err.userFacing ? err.message : describeError(err)));
+  } finally {
+    generating.delete(key);
+  }
+}
+
+function pricesView(g) {
+  const b = box(colors.gold);
+  const list = packagesOf(g);
+  text(b, [title('Ceny i widoczność', '💰'), ...list.map((p) => row(`${p.emoji} ${p.name}`, `\`${priceLabel(p)}\`${p.hidden ? ' • 🚫 ukryty' : ''}`))].join('\n'));
+  b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:price').setPlaceholder('Zmień cenę').addOptions(list.slice(0, 25).map((p) => ({ label: p.name, value: p.id, emoji: selectEmoji(p.emoji) })))));
+  b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:hide').setPlaceholder('Pokaż albo ukryj na panelu').addOptions(list.slice(0, 25).map((p) => ({ label: `${p.hidden ? 'Pokaż' : 'Ukryj'}: ${p.name}`.slice(0, 100), value: p.id, emoji: selectEmoji(p.emoji) })))));
+  return b;
+}
+
+function vouchersView(g) {
+  const b = box(colors.gold);
+  const list = Object.values(g.vouchers).sort((a, c) => c.at - a.at);
+  const state = (v) => (v.usedBy.length >= v.max ? 'wykorzystany' : v.until && v.until < Date.now() ? 'wygasł' : `użyto ${v.usedBy.length}/${v.max}`);
+  text(b, [title('Vouchery', '🎁'), list.slice(0, 20).map((v) => `\`${v.code}\` • **+${v.days} dni** • ${state(v)}${v.until ? ` • do ${ts(v.until, 'd')}` : ''}`).join('\n') || 'Nie ma jeszcze żadnego vouchera.'].join('\n'));
+  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId('am:vnew').setLabel('Nowy voucher').setEmoji('🎁').setStyle(ButtonStyle.Success)));
+  if (list.length) b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:vdel').setPlaceholder('Usuń voucher').addOptions(list.slice(0, 25).map((v) => ({ label: v.code, value: v.code, description: `+${v.days} dni, ${state(v)}` })))));
+  return b;
+}
+
+const voucherNewModal = () => {
+  const field = (id, label, placeholder, required, description) => {
+    const l = new LabelBuilder().setLabel(label).setTextInputComponent(new TextInputBuilder().setCustomId(id).setStyle(TextInputStyle.Short).setPlaceholder(placeholder).setRequired(required).setMaxLength(30));
+    return description ? l.setDescription(description) : l;
+  };
+  return new ModalBuilder().setCustomId('am:vsubmit').setTitle('🎁 Nowy voucher').addLabelComponents(field('days', 'Ile dni hostingu', 'np. 7', true), field('max', 'Ile osób może go użyć', 'np. 1', true), field('valid', 'Ile dni kod jest ważny', 'np. 14', false, 'Puste = bez terminu.'), field('code', 'Własny kod', 'np. SWIETA2026', false, 'Puste = bot wylosuje.'));
+};
+
+function onVoucherCreate(i) {
+  const num = (id, max) => {
+    const n = Number(i.fields.getTextInputValue(id)?.trim());
+    return Number.isInteger(n) && n >= 1 && n <= max ? n : null;
+  };
+  const days = num('days', 3650);
+  const max = num('max', 1000);
+  const validRaw = i.fields.getTextInputValue('valid')?.trim();
+  const valid = validRaw ? num('valid', 3650) : null;
+  if (!days || !max || (validRaw && !valid)) return replyV2(i, fail('Wpisz same liczby: dni od 1 do 3650, osoby od 1 do 1000.'));
+  const g = guild(i.guildId);
+  const code = cleanCode(i.fields.getTextInputValue('code')) || `TB-${randomCode()}`;
+  if (code.length < 5) return replyV2(i, fail('Własny kod musi mieć co najmniej 5 znaków, inaczej łatwo go zgadnąć.'));
+  if (g.vouchers[code]) return replyV2(i, fail('Taki kod już istnieje.'));
+  updateGuild(i.guildId, (gg) => (gg.vouchers[code] = { code, days, max, usedBy: [], at: Date.now(), until: valid ? Date.now() + valid * DAY : null, by: i.user.id }));
+  return replyV2(i, notice([title('Voucher gotowy', '🎁'), codeBlock(code), row('Daje', `+${days} dni hostingu`), row('Dla', `${max} os.`), valid ? row('Ważny do', ts(Date.now() + valid * DAY, 'f')) : null, point('Klient używa go w panelu klienta: **Użyj vouchera**.')].filter(Boolean).join('\n'), colors.success));
+}
+
+function salesView(g) {
+  const all = salesOf(g);
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+  const sum = (list) => `\`${plnFormat(list.reduce((a, s) => a + s.price, 0))}\` • zamówień: ${list.length}`;
+  const products = new Map();
+  for (const s of all) products.set(s.product, (products.get(s.product) ?? 0) + 1);
+  const servers = Object.values(g.hosting.servers).filter((r) => !r.deleted);
+  return notice(
+    [
+      title('Sprzedaż', '📈'),
+      '>>> ' + [row('Ten miesiąc', sum(all.filter((s) => s.at >= start))), row('Poprzedni miesiąc', sum(all.filter((s) => s.at >= prev && s.at < start))), row('Razem', sum(all)), row('Serwery klientów', `działa ${servers.filter((r) => !r.suspended).length} • zablokowane ${servers.filter((r) => r.suspended).length}`), row('Kończą się w 7 dni', `\`${servers.filter((r) => !r.suspended && r.expiresAt - Date.now() < 7 * DAY).length}\``)].join('\n'),
+      products.size ? `### 🏆 ${x} Najczęściej kupowane\n${[...products].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([p, n]) => `**${String(p).replace(/[*`\n]/g, '')}** • ${n}`).join('\n')}` : null,
+      '-# Liczone ze zrealizowanych ticketów, zakupów krypto i legit checków.',
+    ].filter(Boolean).join('\n'),
+    colors.gold,
+  );
+}
+
+// ─── Licencja dopisana ręcznie (boty sprzedane przed panelem admina) ───
+
+function licenseGrantView() {
+  const b = box(colors.gold);
+  text(b, [title('Dopisz licencję', '🔑'), point('Wybierz klienta, który ma już od nas bota.')].join('\n'));
+  b.addActionRowComponents((r) => r.setComponents(new UserSelectMenuBuilder().setCustomId('am:luser').setPlaceholder('Klient')));
+  return b;
+}
+
+/** Serwery klienta, które nie mają jeszcze licencji. */
+const unlicensedServers = (g, userId) => ownServers(g, userId).filter((r) => !r.license || !g.licenses[r.license]);
+
+function licenseGrantModal(g, userId) {
+  const servers = unlicensedServers(g, userId).slice(0, 24);
+  return new ModalBuilder()
+    .setCustomId(`am:lsubmit:${userId}`)
+    .setTitle('🔑 Dopisz licencję')
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Nazwa bota').setTextInputComponent(new TextInputBuilder().setCustomId('name').setStyle(TextInputStyle.Short).setPlaceholder('np. Bot Exchange').setMaxLength(60)),
+      new LabelBuilder()
+        .setLabel('Hosting klienta')
+        .setDescription('Przy przeniesieniu licencji serwer przejdzie razem z nią.')
+        .setStringSelectMenuComponent(
+          new StringSelectMenuBuilder()
+            .setCustomId('server')
+            .setPlaceholder('Wybierz…')
+            .addOptions([...servers.map((r) => ({ label: r.name.slice(0, 100), value: String(r.id), description: `ID ${r.id}` })), { label: 'Bez hostingu u nas', value: 'none' }]),
+        ),
+    );
+}
+
+async function onLicenseGrant(i, userId) {
+  const g = guild(i.guildId);
+  const name = i.fields.getTextInputValue('name').replace(/[`*\n]/g, '').trim();
+  if (!name) return replyV2(i, fail('Wpisz nazwę bota.'));
+  const pick = i.fields.getStringSelectValues('server')[0];
+  const rec = pick === 'none' ? null : unlicensedServers(g, userId).find((r) => String(r.id) === pick);
+  if (pick !== 'none' && !rec) return replyV2(i, fail('Ten serwer ma już licencję albo nie należy do tego klienta.'));
+  await i.deferReply({ flags: V2_EPHEMERAL });
+  const id = newLicenseId(g);
+  updateGuild(i.guildId, (gg) => {
+    gg.licenses[id] = { id, userId, package: null, name, serverId: rec?.id ?? null, createdAt: Date.now(), history: [] };
+    if (rec) rec.license = id;
+  });
+  const dm = await sendHostingDm(i.client, userId, notice([title('Twoja licencja', '🔑'), row('Bot', name), row('Licencja', `\`${id}\``), point('Znajdziesz ją w panelu klienta: **Moje licencje**.')].join('\n'), colors.success));
+  await hostingLog(i.client, i.guildId, [`### 🔑 ${x} Licencja dopisana`, row('Klient', `<@${userId}>`), row('Licencja', `\`${id}\` • ${name}`), rec ? recLine(rec) : null, row('Dodał', `<@${i.user.id}>`)].filter(Boolean).join('\n'));
+  return i.editReply({ components: [ok(`Licencja \`${id}\` dopisana dla <@${userId}>.${dm ? '' : ' Klient ma zablokowane DM, przekaż mu kod sam.'}`)], flags: V2, allowedMentions: { parse: [] } });
+}
+
+const outdatedBots = (g, id) => {
+  const version = packageCatalog()[id]?.version ?? null;
+  return Object.values(g.hosting.servers).filter((r) => r.package === id && !r.deleted && !r.suspended && r.deploy?.status === 'done' && version && r.deploy.version !== version);
+};
+
+function filesView(g) {
+  const b = box(colors.gold);
+  const list = packagesOf(g).filter((p) => !p.customOnly);
+  const failed = Object.values(g.hosting.servers).filter((r) => !r.deleted && r.deploy?.status === 'error');
+  text(
+    b,
+    [
+      title('Pliki paczek', '📦'),
+      ...list.map((p) => {
+        const problem = packageProblem(p.id);
+        const old = outdatedBots(g, p.id).length;
+        return row(`${p.emoji} ${p.name}`, `${problem ? `❌ ${problem}` : `✅ gotowa${p.version ? ` • wersja ${p.version}` : ''}`}${old ? ` • do aktualizacji: **${old}**` : ''}`);
+      }),
+      hostingConfig.clientApiKey ? null : '⚠️ Brak `clientApiKey` w config.json: bot nie wgra plików do serwerów.',
+      '-# Aktualizacja podmienia pliki bota u klientów i go restartuje. Token, ustawienia i baza klienta zostają, ale ręczne zmiany w `index.js` przepadną.',
+    ].filter(Boolean).join('\n'),
+  );
+  const updatable = list.filter((p) => !packageProblem(p.id) && outdatedBots(g, p.id).length);
+  if (updatable.length) b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:update').setPlaceholder('Zaktualizuj boty klientów').addOptions(updatable.slice(0, 25).map((p) => ({ label: `${p.name}: ${outdatedBots(g, p.id).length}`, value: p.id, emoji: selectEmoji(p.emoji) })))));
+  if (failed.length) b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('am:retry').setPlaceholder('Wgraj pliki ponownie').addOptions(failed.slice(0, 25).map((s) => ({ label: s.name.slice(0, 100), value: String(s.id), description: String(s.deploy.error ?? '').slice(0, 100) || 'błąd' })))));
+  return b;
+}
+
+/** Nowa wersja paczki u klientów, po kolei. Token i baza zostają (paczka nie zawiera config.json ani data/). */
+async function updateClientBots(client, guildId, packageId) {
+  const g = guild(guildId);
+  const problem = packageProblem(packageId);
+  if (problem) throw userError(`Paczka: ${problem}`);
+  const version = packageCatalog()[packageId].version;
+  const result = { done: 0, failed: [] };
+  for (const rec of outdatedBots(g, packageId)) {
+    try {
+      const info = await serverState(rec);
+      await uploadPackage(rec, packageId);
+      updateGuild(guildId, () => (rec.deploy = { status: 'done', at: Date.now(), version }));
+      if (['running', 'starting'].includes(info?.state)) await pteroClient(rec, 'POST', '/power', { signal: 'restart' });
+      result.done++;
+    } catch (err) {
+      console.error(`Aktualizacja bota ${rec.id}:`, err.message);
+      result.failed.push(rec);
+    }
+  }
+  return result;
+}
+
+async function routeAdmin(i, action, id) {
+  if (!isAdmin(i.member)) return replyV2(i, fail('Ten panel jest tylko dla administratorów serwera.'));
+  const g = guild(i.guildId);
+  if (action === 'gen') {
+    adminDrafts.delete(`${i.guildId}:${i.user.id}`);
+    if (!hostingReady()) return replyV2(i, fail('Brak konfiguracji panelu (config.json → hosting).'));
+    return replyV2(i, draftView(g, draftOf(i)));
+  }
+  if (action === 'menu') {
+    const pick = i.values[0];
+    if (pick === 'servers') await replyV2(i, hostingListView(Object.values(g.hosting.servers).filter((r) => !r.deleted), 'Serwery klientów'));
+    if (pick === 'prices') await replyV2(i, pricesView(g));
+    if (pick === 'vouchers') await replyV2(i, vouchersView(g));
+    if (pick === 'sales') await replyV2(i, salesView(g));
+    if (pick === 'files') await replyV2(i, filesView(g));
+    if (pick === 'license') await replyV2(i, licenseGrantView());
+    return resetPanel(i, 'admin');
+  }
+  if (['duser', 'dtarget', 'dplan'].includes(action)) {
+    const d = draftOf(i);
+    d.at = Date.now();
+    if (action === 'duser') {
+      if (i.users?.first?.()?.bot) return replyV2(i, fail('Wybierz osobę, nie bota.'));
+      d.userId = i.values[0] ?? null;
+    }
+    if (action === 'dtarget') d.target = i.values[0];
+    if (action === 'dplan') d.plan = i.values[0];
+    return i.update({ components: [draftView(g, d)], allowedMentions: { parse: [] } });
+  }
+  if (action === 'luser') {
+    if (i.users?.first?.()?.bot) return replyV2(i, fail('Wybierz osobę, nie bota.'));
+    return i.showModal(licenseGrantModal(g, i.values[0]));
+  }
+  if (action === 'lsubmit') return onLicenseGrant(i, id);
+  if (action === 'dnext') return i.showModal(draftModal());
+  if (action === 'dsubmit') return onGenerateSubmit(i);
+  if (action === 'price') {
+    const p = packageOf(g, i.values[0]);
+    return p && i.showModal(singleInputModal(`am:pricesubmit:${p.id}`, '💰 Cena bota', 'price', `Cena: ${p.name}`.slice(0, 45), 'np. 50 zł (puste = cena w tickecie)', { max: 30, value: p.price, required: false }));
+  }
+  if (action === 'pricesubmit' || action === 'hide') {
+    const pid = action === 'hide' ? i.values[0] : id;
+    if (!packageCatalog()[pid]) return replyV2(i, fail('Nie ma takiej paczki.'));
+    let price = null;
+    if (action === 'pricesubmit') {
+      price = i.fields.getTextInputValue('price')?.replace(/[`*\n]/g, '').trim() || null;
+      if (price && /^\d+([.,]\d{1,2})?$/.test(price)) price += ' zł';
+    }
+    updateGuild(i.guildId, (gg) => {
+      const own = ((gg.settings.packages ??= {})[pid] ??= {});
+      if (action === 'hide') own.hidden = !own.hidden;
+      else own.price = price;
+    });
+    if (i.isFromMessage?.() === false) await replyV2(i, pricesView(g));
+    else await i.update({ components: [pricesView(g)] });
+    return refreshPanel(i.client, i.guildId, 'boty');
+  }
+  if (action === 'vnew') return i.showModal(voucherNewModal());
+  if (action === 'vsubmit') return onVoucherCreate(i);
+  if (action === 'vdel') {
+    updateGuild(i.guildId, (gg) => delete gg.vouchers[i.values[0]]);
+    return i.update({ components: [vouchersView(g)] });
+  }
+  if (action === 'retry') {
+    const rec = g.hosting.servers[i.values[0]];
+    if (!rec || rec.deploy?.status !== 'error') return replyV2(i, fail('Ten serwer nie wymaga już wgrywania.'));
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    updateGuild(i.guildId, () => (rec.deploy = { status: 'pending', attempts: 0 }));
+    const done = await deployPackage(i.client, i.guildId, rec);
+    return i.editReply({ components: [done ? ok(`Pliki wgrane: **${rec.name}**. Klient dostał instrukcję na DM.`) : fail(`Nadal błąd: \`${rec.deploy.error}\``)], flags: V2 });
+  }
+  if (action === 'update') {
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    try {
+      const r = await updateClientBots(i.client, i.guildId, i.values[0]);
+      return i.editReply({ components: [notice([title('Aktualizacja botów', '📦'), row('Zaktualizowane', `**${r.done}**`), r.failed.length ? row('Nieudane', r.failed.map((s) => `\`#${s.id}\` ${s.name}`).join(', ').slice(0, 900)) : null].filter(Boolean).join('\n'), r.failed.length ? colors.warning : colors.success)], flags: V2 });
+    } catch (err) {
+      return i.editReply({ components: [fail(err.userFacing ? err.message : describeError(err))], flags: V2 });
+    }
+  }
+}
+
 // ═══ ROUTING INTERAKCJI ════════════════════════════════════════════════
 
 const inviteUrl = (clientId) => `https://discord.com/oauth2/authorize?client_id=${clientId}&permissions=8&scope=bot%20applications.commands`;
@@ -7443,7 +8874,13 @@ async function route(i) {
     if (action === 'submit' && i.isModalSubmit()) return onReviewSubmit(i, guildId);
   }
   if (scope === 'hs') return routeHosting(i);
+  // Sterowanie botem i przyjmowanie licencji działają też w DM (ID serwera Discord jest w customId).
+  if (scope === 'bt') return routeBots(i, action, arg, i.customId.split(':')[3]);
+  if (scope === 'li') return routeLicenses(i, action, arg, i.customId.split(':')[3]);
   if (!i.inGuild()) return;
+  if (scope === 'kl') return routeClient(i, action);
+  if (scope === 'pk') return routePackages(i, action, arg);
+  if (scope === 'am') return routeAdmin(i, action, arg);
   if (scope === 'sh') return routeShop(i, action);
 
   if (scope === 'tk') {
@@ -10034,7 +11471,367 @@ async function shopTest() {
 
 
 /** Każdy panel, widok i formularz: po podmianie nie zostaje żadne zwykłe emoji, które ma swój odpowiednik wśród własnych. */
+/** Paczki, panel admina, sterowanie, licencje, vouchery i klucz przenoszenia na symulowanym panelu Pterodactyl. */
+async function packagesTest() {
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`Test paczek nie przeszedł: ${msg}`);
+  };
+  const GID = '900000000000000001';
+  const [ADMIN, JAN, OLA, NOWY] = ['11', '22', '33', '44'];
+  const saved = { config: hostingConfig, fetch: httpFetch, delay: hostingDelay, dir: packagesDir };
+  hostingConfig = { panelUrl: 'http://panel.test', apiKey: 'ptla_t', clientApiKey: 'ptlc_t', eggs: { nodejs: { nest: 5, egg: 15 } } };
+  hostingDelay = async () => {};
+  eggCache.clear();
+
+  // Mały ZIP z podanymi plikami (bez kompresji) - paczki w teście nie zależą od plików na dysku.
+  const zip = (names) => {
+    const locals = [];
+    const central = [];
+    let offset = 0;
+    for (const n of names) {
+      const name = Buffer.from(n);
+      const l = Buffer.alloc(30);
+      l.writeUInt32LE(0x04034b50, 0);
+      l.writeUInt16LE(name.length, 26);
+      const c = Buffer.alloc(46);
+      c.writeUInt32LE(0x02014b50, 0);
+      c.writeUInt16LE(name.length, 28);
+      c.writeUInt32LE(offset, 42);
+      locals.push(l, name);
+      central.push(c, name);
+      offset += 30 + name.length;
+    }
+    const cd = Buffer.concat(central);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(names.length, 10);
+    end.writeUInt32LE(cd.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cd, end]);
+  };
+  const tmp = join(dirname(fileURLToPath(import.meta.url)), 'data', `test-paczki-${process.pid}`);
+  mkdirSync(tmp, { recursive: true });
+  packagesDir = tmp;
+  const put = (id, names, json = {}) => {
+    writeFileSync(join(tmp, `${id}.zip`), zip(names));
+    writeFileSync(join(tmp, `${id}.json`), JSON.stringify({ nazwa: `Bot ${id}`, emoji: '🔄', opis: 'Opis', funkcje: ['Tickety'], wersja: '1.0.0', ...json }));
+  };
+  put('exchange', ['index.js', 'package.json']);
+
+  const panel = { users: [], servers: new Map(), files: new Map(), state: new Map(), power: [], decompressed: [], failWrite: 0, failDecompress: 0, failDetails: 0, installing: 2, nodeUploads: 0, subusers: [{ attributes: { uuid: 'sub1' } }] };
+  let seq = 50;
+  const gone = [404, { errors: [{ detail: 'not found' }] }];
+  const panelRoute = (method, path, body, raw) => {
+    let m;
+    if ((m = /^\/api\/application\/users\/external\/discord-(\w+)$/.exec(path))) {
+      const u = panel.users.find((x) => x.external_id === `discord-${m[1]}`);
+      return u ? [200, { attributes: u }] : gone;
+    }
+    if (path.startsWith('/api/application/users?')) return [200, { data: [] }];
+    if (path === '/api/application/users') return panel.users.push({ id: panel.users.length + 1, ...body }), [201, { attributes: panel.users.at(-1) }];
+    if ((m = /^\/api\/application\/users\/(\d+)$/.exec(path))) return Object.assign(panel.users[m[1] - 1], body), [200, {}];
+    if (path.startsWith('/api/application/nests/')) return [200, { attributes: { id: 15, docker_image: 'img', startup: 'start', relationships: { variables: { data: [] } } } }];
+    if (path === '/api/application/locations') return [200, { data: [{ attributes: { id: 1 } }] }];
+    if ((m = /^\/api\/application\/servers\/external\/(.+)$/.exec(path))) {
+      const s = [...panel.servers.values()].find((x) => x.external_id === m[1]);
+      return s ? [200, { attributes: s }] : gone;
+    }
+    if (path === '/api/application/servers' && method === 'POST') {
+      const s = { ...body, id: ++seq, identifier: `srv${seq}`, status: 'installing', container: { installed: 0 } };
+      panel.servers.set(s.id, s);
+      return [201, { attributes: s }];
+    }
+    if ((m = /^\/api\/application\/servers\/(\d+)(\/\w+)?$/.exec(path))) {
+      const s = panel.servers.get(Number(m[1]));
+      if (method === 'GET') {
+        if (s.status === 'installing' && --panel.installing <= 0) Object.assign(s, { status: null, container: { installed: 1 } });
+        return [200, { attributes: s }];
+      }
+      if (m[2] === '/details') {
+        if (panel.failDetails-- > 0) return [500, { errors: [{ detail: 'awaria' }] }];
+        return Object.assign(s, body), [200, { attributes: s }];
+      }
+      return [204, null];
+    }
+    if ((m = /^\/api\/client\/servers\/(\w+)(\/.*)$/.exec(path))) {
+      const [, id, rest] = m;
+      if (rest === '/resources') return [200, { attributes: { current_state: panel.state.get(id) ?? 'offline', resources: { memory_bytes: 104857600, uptime: 60000 } } }];
+      if (rest === '/power') return panel.power.push([id, body.signal]), panel.state.set(id, body.signal === 'stop' ? 'offline' : 'running'), [204, null];
+      if (rest.startsWith('/files/write')) {
+        if (panel.failWrite-- > 0) return [500, { errors: [{ detail: 'awaria' }] }];
+        panel.files.set(`${id}:${decodeURIComponent(rest.split('file=')[1])}`, raw);
+        return [204, null];
+      }
+      if (rest.startsWith('/files/contents')) {
+        const f = panel.files.get(`${id}:/config.json`);
+        return f ? [200, String(f)] : gone;
+      }
+      if (rest === '/files/decompress') {
+        if (panel.failDecompress-- > 0) return [500, { errors: [{ detail: 'uszkodzony plik' }] }];
+        return panel.decompressed.push([id, body.file]), [204, null];
+      }
+      if (rest === '/files/delete') return [204, null];
+      if (rest === '/files/upload') return [200, { attributes: { url: 'http://node.test/upload/file?token=x' } }];
+      if (rest === '/users') return [200, { data: panel.subusers }];
+      if (rest === '/users/sub1' && method === 'DELETE') return (panel.subusers = []), [204, null];
+    }
+    return [500, { errors: [{ detail: `nieznane ${method} ${path}` }] }];
+  };
+  httpFetch = async (url, init = {}) => {
+    let out;
+    if (url.startsWith('http://node.test/')) {
+      assert(init.body instanceof FormData && !init.headers.Authorization, 'przesyłanie przez węzeł bez klucza API');
+      panel.nodeUploads++;
+      out = [200, ''];
+    } else {
+      const path = url.slice('http://panel.test'.length);
+      const json = init.headers['Content-Type'] === 'application/json' && typeof init.body === 'string';
+      const key = path.startsWith('/api/client') ? 'ptlc_t' : 'ptla_t';
+      assert(init.headers.Authorization === `Bearer ${key}`, `właściwy klucz API: ${path}`);
+      out = panelRoute(init.method ?? 'GET', path, json ? JSON.parse(init.body) : null, init.body);
+    }
+    const [status, body] = out;
+    return { ok: status < 400, status, text: async () => (body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body)) };
+  };
+
+  // Symulowany Discord.
+  const dms = [];
+  const closedDm = new Set();
+  const J = (c) => JSON.stringify(c?.toJSON?.() ?? c ?? null);
+  const client = {
+    guilds: { cache: new Map() },
+    channels: { fetch: async () => null },
+    users: { fetch: async (id) => ({ id, username: `user${id}`, bot: id === '99', send: async (p) => (closedDm.has(id) ? Promise.reject(new Error('DM')) : (dms.push([id, J(p.components[0])]), {})) }) },
+  };
+  const run = async (customId, { user = ADMIN, admin = user === ADMIN, values, fields = {}, selects = {}, kind = values ? 'select' : 'button', dm = false } = {}) => {
+    const out = { shown: [], modal: null };
+    const show = async (p) => void out.shown.push(J(p.components[0]));
+    const i = {
+      customId, values, client, user: { id: user, username: `user${user}` },
+      guildId: dm ? null : GID, guild: dm ? null : { id: GID },
+      member: dm ? null : { permissions: { has: () => admin }, roles: { cache: new Set() } },
+      inGuild: () => !dm, inCachedGuild: () => !dm, isRepliable: () => true,
+      isButton: () => kind === 'button', isStringSelectMenu: () => kind === 'select', isUserSelectMenu: () => false, isAnySelectMenu: () => kind === 'select',
+      isModalSubmit: () => kind === 'modal', isChatInputCommand: () => false, isAutocomplete: () => false, isContextMenuCommand: () => false, isMessageContextMenuCommand: () => false,
+      isFromMessage: () => true,
+      fields: { getTextInputValue: (k) => fields[k] ?? '', getStringSelectValues: (k) => selects[k] },
+      deferReply: async () => {}, deferUpdate: async () => {}, reply: show, editReply: show, followUp: show, update: show,
+      showModal: async (m) => (out.modal = J(m)),
+    };
+    await route(i);
+    out.last = out.shown.at(-1) ?? '';
+    return out;
+  };
+  const errorLog = console.error;
+  const warnLog = console.warn;
+  console.error = () => {};
+  console.warn = () => {};
+  try {
+    const g = guild(GID);
+
+    // 1. Pilnowanie zawartości paczki.
+    assert(packageProblem('exchange') === null, 'dobra paczka');
+    put('zla', ['index.js', 'config.json']);
+    assert(packageProblem('zla').includes('config.json'), 'config.json w paczce blokuje sprzedaż');
+    put('zla', ['index.js', 'data/db.json']);
+    assert(packageProblem('zla').includes('data/db.json'), 'baza w paczce blokuje sprzedaż');
+    put('zla', ['bot/index.js']);
+    assert(packageProblem('zla').includes('index.js'), 'pliki w podfolderze');
+    writeFileSync(join(tmp, 'zla.zip'), 'to nie zip');
+    assert(packageProblem('zla').includes('ZIP'), 'uszkodzony plik');
+    rmSync(join(tmp, 'zla.zip'));
+    rmSync(join(tmp, 'zla.json'));
+    assert(packageProblem('mcshop').includes('brak pliku') && packageProblem('custom'), 'brak pliku i bot na zamówienie');
+
+    // 2. Panel admina tylko dla administratora.
+    assert((await run('am:gen', { user: JAN })).last.includes('tylko dla administratorów') && (await run('am:dsubmit', { user: JAN, kind: 'modal' })).last.includes('tylko dla administratorów'), 'klient nie wejdzie do panelu admina');
+
+    // 3. Generowanie: klient, paczka, okres → serwer z plikami, licencja, DM.
+    await run('am:gen');
+    await run('am:duser', { values: [JAN] });
+    await run('am:dtarget', { values: ['p:exchange'] });
+    const ready = await run('am:dplan', { values: ['1m'] });
+    assert(ready.last.includes('Bot exchange') && !ready.last.includes('"disabled":true'), 'komplet wyborów odblokowuje przycisk');
+    assert((await run('am:dnext')).modal.includes('am:dsubmit'), 'okienko z e-mailem');
+    hostingDelay = () => new Promise((r) => setTimeout(r, 5));
+    // Tło trafia na ten sam serwer w tej samej chwili - pliki i tak idą raz.
+    const gen = run('am:dsubmit', { kind: 'modal', fields: { email: 'jan@example.com', name: 'Exchange Janka' } });
+    const poll = setInterval(() => resumeDeploys(client, GID).catch(() => {}), 1);
+    const done = await gen;
+    clearInterval(poll);
+    hostingDelay = async () => {};
+    assert(done.last.includes('GOTOWE'), `wynik generowania: ${done.last.slice(0, 300)}`);
+    const rec = Object.values(g.hosting.servers)[0];
+    const license = Object.values(g.licenses)[0];
+    const srv = panel.servers.get(rec.id);
+    assert(rec.userId === JAN && rec.package === 'exchange' && rec.deploy.status === 'done' && rec.license === license.id && license.serverId === rec.id, 'zapis serwera i licencji');
+    assert(srv.name === 'Exchange Janka' && srv.limits.memory === PACKAGE_MEMORY && srv.description.includes(license.id), 'serwer w panelu');
+    assert(panel.decompressed.length === 1 && Buffer.isBuffer(panel.files.get(`${rec.identifier}:/paczka.zip`)), `pliki wgrane dokładnie raz (${panel.decompressed.length})`);
+    assert(JSON.parse(panel.files.get(`${rec.identifier}:/config.json`)).token === 'TUTAJ_WKLEJ_TOKEN', 'pusty config.json');
+    assert(dms.length === 2 && dms[0][1].includes('jan@example.com') && dms[1][1].includes(`/server/${rec.identifier}/files/edit#/config.json`), 'dwa DM: dane i instrukcja');
+    assert(!panel.power.length, 'bot bez tokena nie jest uruchamiany');
+
+    // 4. Awaria panelu: próba w tle, zapas przez węzeł, błąd widoczny u admina.
+    panel.failDecompress = 1;
+    await run('am:gen');
+    await run('am:duser', { values: [OLA] });
+    await run('am:dtarget', { values: ['p:exchange'] });
+    await run('am:dplan', { values: ['test'] });
+    await run('am:dsubmit', { kind: 'modal', fields: { email: 'ola@example.com' } });
+    const olaRec = Object.values(g.hosting.servers).find((r) => r.userId === OLA);
+    assert(panel.nodeUploads === 1 && olaRec.deploy.status === 'done', 'zapasowa droga przez węzeł');
+    assert(Math.round((olaRec.expiresAt - Date.now()) / DAY) === TRIAL_DAYS, 'okres testowy');
+    olaRec.deploy = { status: 'pending', attempts: 0 };
+    panel.failWrite = 1000;
+    const downBefore = panel.decompressed.length;
+    panel.failDecompress = 1000;
+    for (let n = 0; n < 5; n++) await resumeDeploys(client, GID);
+    assert(olaRec.deploy.status === 'error' && olaRec.deploy.attempts === 5 && panel.decompressed.length === downBefore, 'po 5 próbach błąd zamiast pętli');
+    panel.failWrite = panel.failDecompress = 0;
+    assert((await run('am:menu', { values: ['files'] })).last.includes('Wgraj pliki ponownie'), 'przycisk ponowienia');
+    assert((await run('am:retry', { values: [String(olaRec.id)] })).last.includes('Pliki wgrane') && olaRec.deploy.status === 'done', 'ponowne wgranie');
+
+    // 5. Sterowanie: tylko właściciel, także z DM, limit kliknięć, blokada.
+    assert((await run(`bt:start:${GID}:${rec.id}`, { user: OLA, dm: true })).last.includes('To nie jest Twój bot') && !panel.power.length, 'cudzy bot nietykalny');
+    assert((await run(`bt:start:${GID}:${rec.id}`, { user: JAN, dm: true })).last.includes('działa') && panel.power.length === 1, 'start z DM');
+    assert((await run(`bt:stop:${GID}:${rec.id}`, { user: JAN })).last.includes('Poczekaj') && panel.power.length === 1, 'limit kliknięć');
+    powerAt.clear();
+    rec.suspended = true;
+    assert((await run(`bt:start:${GID}:${rec.id}`, { user: JAN })).last.includes('Przedłuż') && panel.power.length === 1, 'zablokowany hosting nie wystartuje');
+    rec.suspended = false;
+
+    // 6. Voucher: raz na osobę, limit użyć, blokada zgadywania.
+    await run('am:vsubmit', { kind: 'modal', fields: { days: '7', max: '1', code: 'swieta7' } });
+    const until = rec.expiresAt;
+    const use = (user, code, server) => run('kl:vouchersubmit', { user, kind: 'modal', fields: { code }, selects: { server: [String(server)] } });
+    assert((await use(OLA, 'SWIETA7', rec.id)).last.includes('nie jest Twój serwer') && !g.vouchers.SWIETA7.usedBy.length, 'voucher na cudzy serwer');
+    await Promise.all([use(JAN, ' swieta7 ', rec.id), use(JAN, 'SWIETA7', rec.id)]);
+    assert(rec.expiresAt === until + 7 * DAY && g.vouchers.SWIETA7.usedBy.length === 1, 'dwa szybkie kliknięcia = dni dodane raz');
+    assert((await use(OLA, 'SWIETA7', olaRec.id)).last.includes('wykorzystany'), 'limit użyć');
+    for (let n = 0; n < 5; n++) await use(NOWY, `ZLY-${n}`, rec.id);
+    assert((await use(NOWY, 'SWIETA7', rec.id)).last.includes('Za dużo'), 'blokada zgadywania kodów');
+    assert((await run('am:vsubmit', { kind: 'modal', fields: { days: '-5', max: '1' } })).last.includes('same liczby') && (await run('am:vsubmit', { kind: 'modal', fields: { days: '5', max: '1', code: 'abc' } })).last.includes('co najmniej 5'), 'złe dane vouchera');
+
+    // 7. Licencja: propozycja, odmowa przy awarii, przyjęcie z wyczyszczeniem tokena.
+    panel.files.set(`${rec.identifier}:/config.json`, JSON.stringify({ token: 'STARY-TOKEN' }));
+    assert((await run('li:pick', { user: OLA, values: [license.id] })).last.includes('Nie znaleziono'), 'cudza licencja');
+    closedDm.add(NOWY);
+    assert((await run(`li:to:${license.id}`, { user: JAN, values: [NOWY] })).last.includes('zablokowane') && !license.pending, 'nowy właściciel bez DM');
+    closedDm.clear();
+    await run(`li:to:${license.id}`, { user: JAN, values: [NOWY] });
+    assert(license.userId === JAN && license.pending.to === NOWY && dms.at(-1)[0] === NOWY, 'do przyjęcia bot zostaje u właściciela');
+    assert((await run(`li:accept:${GID}:${license.id}`, { user: OLA, dm: true })).last.includes('nieaktualna'), 'obca osoba nie przyjmie licencji');
+    assert((await run(`li:accept:${GID}:${license.id}`, { user: NOWY, dm: true })).modal?.includes('email'), 'bez konta w panelu pyta o e-mail');
+    panel.failDetails = 1;
+    await run(`li:acceptsubmit:${GID}:${license.id}`, { user: NOWY, dm: true, kind: 'modal', fields: { email: 'nowy@example.com' } });
+    assert(license.userId === JAN && rec.userId === JAN && String(panel.files.get(`${rec.identifier}:/config.json`)).includes('STARY-TOKEN'), 'awaria w trakcie: nic nie ginie');
+    const moved = await run(`li:accept:${GID}:${license.id}`, { user: NOWY, dm: true });
+    const nowyUser = panel.users.find((u) => u.external_id === `discord-${NOWY}`);
+    assert(moved.last.includes('BOT JEST TWÓJ') && license.userId === NOWY && rec.userId === NOWY && !license.pending, 'licencja i hosting u nowej osoby');
+    assert(srv.user === nowyUser.id && srv.description.includes(`Discord ${NOWY}`) && srv.description.includes(license.id), 'właściciel w panelu');
+    assert(!String(panel.files.get(`${rec.identifier}:/config.json`)).includes('STARY-TOKEN') && !panel.subusers.length, 'stary token i współużytkownicy usunięci');
+    assert(license.history.length === 1 && dms.at(-1)[0] === JAN, 'historia i DM do poprzedniego właściciela');
+
+    // 8. Klucz przenoszenia: działa raz i tylko na innym koncie.
+    const keyView = (await run('kl:keynew', { user: NOWY })).last;
+    const key = /TBK(-[A-Z0-9]{4}){6}/.exec(keyView)[0];
+    assert(!JSON.stringify(g.moveKeys).includes(key), 'w bazie tylko skrót klucza');
+    codeAttempts.clear();
+    const useKey = (user, k) => run('kl:keysubmit', { user, kind: 'modal', fields: { key: k } });
+    assert((await useKey(NOWY, key)).last.includes('klucz tego konta'), 'nie na tym samym koncie');
+    await useKey('55', key.toLowerCase());
+    assert(rec.userId === '55' && license.userId === '55' && nowyUser.external_id === 'discord-55' && !g.moveKeys[NOWY], 'wszystko na nowym koncie');
+    assert((await useKey('66', key)).last.includes('nieprawidłowy') && rec.userId === '55', 'klucz działa raz');
+
+    // 9. Historia i topka: ticket, krypto i legit check tego samego zakupu liczone raz.
+    const now = Date.now();
+    g.tickets.a = { channelId: 'a', userId: JAN, type: 'bot', result: 'done', closedAt: now, deal: { product: 'Bot', price: '100 zł' }, lcUrl: 'https://discord.com/channels/1/2/777' };
+    g.tickets.b = { channelId: 'b', userId: JAN, type: 'bot', result: 'notdone', closedAt: now, deal: { product: 'Bot', price: '999' } };
+    g.hosting.orders.o = { userId: OLA, status: 'done', plan: '1m', pln: 5, doneAt: now };
+    g.sales = { 777: { userId: JAN, product: 'Bot', price: 100, at: now }, 778: { userId: OLA, product: 'Hosting', price: 5, at: now + 60_000 }, 779: { userId: OLA, product: 'Bot', price: 30, at: now } };
+    const top = clientRanking(g);
+    assert(top[0].userId === JAN && top[0].total === 100 && top[1].total === 35 && top[1].count === 2, `topka bez podwójnego liczenia (${JSON.stringify(top)})`);
+    const vouch = (content) => parseVouch({ content, author: { id: '5' }, createdTimestamp: 1 });
+    assert(vouch('+rep <@1> Bot pod exch 100.00 PLN BLIK').price === 100 && vouch('+rep <@1> Hosting [ 1 200,50 zł ] [ LTC ]').price === 1200.5 && vouch('+rep <@1> Hosting 5 zł BLIK').product === 'Hosting' && !vouch('siema 5 zł'), 'odczyt legit checków');
+
+    // 10. Cena z panelu admina trafia do oferty i sklepu; ukryty bot znika.
+    await run('am:pricesubmit:exchange', { kind: 'modal', fields: { price: '50' } });
+    assert(J(botsPanel(g, null)).includes('50 zł') && shopData(g).bots[0][1] === '50 zł', 'cena w ofercie i w sklepie');
+    await run('am:hide', { values: ['exchange'] });
+    assert(!J(botsPanel(g, null)).includes('Bot exchange') && (await run('pk:buy:exchange', { user: JAN })).last.includes('nie ma już w ofercie'), 'ukryty bot');
+
+    // 11. Nowa wersja paczki: token klienta zostaje, działający bot się restartuje.
+    put('exchange', ['index.js', 'package.json'], { wersja: '1.1.0' });
+    panel.files.set(`${rec.identifier}:/config.json`, 'TOKEN-KLIENTA');
+    panel.state.set(rec.identifier, 'running');
+    panel.state.set(olaRec.identifier, 'offline');
+    panel.power.length = 0;
+    assert(outdatedBots(g, 'exchange').length === 2 && (await run('am:update', { values: ['exchange'] })).last.includes('**2**'), 'aktualizacja dwóch botów');
+    assert(panel.files.get(`${rec.identifier}:/config.json`) === 'TOKEN-KLIENTA' && JSON.stringify(panel.power) === JSON.stringify([[rec.identifier, 'restart']]) && !outdatedBots(g, 'exchange').length, 'token zostaje, wyłączony bot dalej wyłączony');
+
+    // 12. Licencja dopisana ręcznie: tylko serwer tego klienta i tylko bez licencji.
+    g.hosting.servers[900] = { ...olaRec, id: 900, name: 'Stary bot', package: undefined, license: undefined, deploy: undefined };
+    assert((await run('am:luser', { values: [OLA] })).modal.includes('Stary bot'), 'okienko licencji');
+    const grant = (server) => run(`am:lsubmit:${OLA}`, { kind: 'modal', fields: { name: 'Bot Community' }, selects: { server: [server] } });
+    assert((await grant(String(rec.id))).last.includes('nie należy'), 'cudzy serwer');
+    await grant('900');
+    assert(licensesOf(g, OLA).some((l) => l.name === 'Bot Community' && l.serverId === 900) && (await grant('900')).last.includes('ma już licencję'), 'licencja dopisana raz');
+
+    // 13. /przywroc: paczka i licencja z opisu serwera.
+    const back = guild('900000000000000002');
+    assert(restoredPackage('900000000000000002', srv, '55').license === license.id && back.licenses[license.id].userId === '55', 'licencja odtworzona z panelu');
+
+    // 14. Rozmiar widoków i przyciski (limity Discorda).
+    for (const [name, v] of Object.entries(packageViewsForTest(guild('emoji-skan')))) {
+      let chars = 0;
+      const json = JSON.stringify(v.toJSON(), (k, x) => ((chars += k === 'content' ? x.length : 0), x));
+      assert(chars <= 4000 && !/[—–]/.test(json), `${name}: ${chars} znaków, bez długich myślników`);
+    }
+  } finally {
+    console.error = errorLog;
+    console.warn = warnLog;
+    hostingConfig = saved.config;
+    httpFetch = saved.fetch;
+    hostingDelay = saved.delay;
+    packagesDir = saved.dir;
+    rmSync(tmp, { recursive: true, force: true });
+    for (const m of [adminDrafts, powerAt, codeAttempts, deploying]) m.clear();
+    eggCache.clear();
+    for (const id of [GID, '900000000000000002', 'emoji-skan']) delete store.guilds[id];
+  }
+  console.log('✅ Test paczek: generowanie, pliki, sterowanie, vouchery, licencje, klucz, sprzedaż, aktualizacje OK');
+}
+
+/** Wszystkie widoki paczek, panelu klienta i panelu admina (rozmiar i emoji sprawdzają testy). */
+function packageViewsForTest(g) {
+  const now = Date.now();
+  const rec = { id: 7, identifier: 'abcd1234', name: 'Exchange Janka', userId: '2', lang: 'nodejs', package: 'exchange', license: 'TB-AAAA-BBBB', deploy: { status: 'done', version: '0' }, expiresAt: now + 5 * DAY, suspended: false };
+  const license = { id: 'TB-AAAA-BBBB', userId: '2', package: 'exchange', name: 'Bot Exchange', serverId: 7, createdAt: now, pending: { to: '3', until: now + DAY } };
+  g.hosting.servers[7] = rec;
+  g.hosting.servers[8] = { ...rec, id: 8, name: 'Zepsuty', deploy: { status: 'error', error: 'HTTP 500' } };
+  g.licenses[license.id] = license;
+  g.sales.s1 = { userId: '2', product: 'Bot pod exch', price: 50, at: now };
+  g.vouchers.KOD12 = { code: 'KOD12', days: 7, max: 1, usedBy: [], at: now, until: now + DAY };
+  const account = { user: { email: 'a@b.pl' }, password: 'x' };
+  const views = {
+    statystyki: clientStatsView(g, '2'), 'statystyki puste': clientStatsView(g, '9'), historia: clientHistoryView(g, '2'), topka: clientTopView(g, '2'),
+    'lista botów': botListView('emoji-skan', [rec, { ...rec, id: 8, suspended: true }]), 'brak botów': noBotsView(),
+    'licencje puste': licensesView('emoji-skan', '9'), licencje: licensesView('emoji-skan', '2'), 'przeniesienie licencji': licenseTransferView(license), 'oferta licencji': licenseOfferView('emoji-skan', license, '2'),
+    'powitanie paczki': packageWelcomeView(rec, account, 'emoji-skan'), 'paczka gotowa': packageReadyView(rec, 'emoji-skan'),
+    'klucz brak': moveKeyView(g, '2'), 'klucz jest': moveKeyView({ ...g, moveKeys: { 2: { hash: 'x', at: now } } }, '2'),
+    'generator pusty': draftView(g, { userId: null, target: null, plan: null }), generator: draftView(g, { userId: '2', target: 'l:nodejs', plan: '1m' }),
+    ceny: pricesView(g), vouchery: vouchersView(g), sprzedaż: salesView(g), pliki: filesView(g),
+    'form voucher': voucherModal([rec]), 'dopisanie licencji': licenseGrantView(), 'form dopisania': licenseGrantModal(g, '2'), 'form nowy voucher': voucherNewModal(), 'form generator': draftModal(), 'form licencja': acceptModal('1', 'TB-AAAA-BBBB'),
+  };
+  for (const p of packagesOf(g)) views[`paczka ${p.id}`] = packageView(p);
+  for (const state of [null, { state: 'running', memory: 90, uptime: 60_000 }, { state: 'offline', memory: 0, uptime: 0 }]) views[`sterowanie ${state?.state}`] = botControlView('emoji-skan', rec, state, 'Notatka');
+  views['sterowanie blokada'] = botControlView('emoji-skan', { ...rec, suspended: true }, null);
+  return views;
+}
+
 function emojiCoverageTest() {
+  const savedConfig = hostingConfig;
+  hostingConfig = { ...hostingConfig, panelUrl: 'https://panel.test' };
   const g = guild('emoji-skan');
   g.reviews.push({ number: 1, userId: '1', product: 'bot', content: 'ok', ratings: { quality: 5, time: 4, service: 5 }, at: Date.now() });
   const user = { id: '1', tag: 'u#1', username: 'u', displayAvatarURL: () => null, toString: () => '<@1>' };
@@ -10043,6 +11840,7 @@ function emojiCoverageTest() {
   views['karta opinii'] = reviewCard(g.reviews[0], user);
   for (const [n, v] of hostingViewsForTest().entries()) views[`hosting ${n}`] = v;
   views['powiadomienie DM'] = summonView('1', '2', 'klient', '🎫 Ticket', 'tekst');
+  Object.assign(views, packageViewsForTest(g));
   views['formularz opinii'] = reviewModal('1');
   for (const type of Object.keys(ticketTypes)) views[`formularz ${type}`] = ticketModal(type);
   views['formularz zrealizowane'] = doneModal();
@@ -10069,6 +11867,7 @@ function emojiCoverageTest() {
     walk(swapEmojiPayload(json.title !== undefined && json.custom_id ? { type: 9, data: json } : json), name);
   }
   delete store.guilds['emoji-skan'];
+  hostingConfig = savedConfig;
   if (left.length) throw new Error(`Zwykłe emoji zamiast własnych: ${[...new Set(left)].join(', ')}`);
   const rev = JSON.stringify(swapEmojiPayload({ type: 9, data: reviewModal('1').toJSON() }));
   if (!rev.includes('"name":"gwiazda"') || !rev.includes(`"id":"${customIdOf(emojiSwap['💻'] ?? '')}"`)) throw new Error('Formularz opinii bez własnych emoji');
@@ -10270,6 +12069,7 @@ if (process.argv.includes('--check')) {
   await nameStyleTest();
   await restoreTest();
   await summonTest();
+  await packagesTest();
   process.exit(0);
 }
 

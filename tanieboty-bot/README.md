@@ -27,6 +27,9 @@ Bot dla serwera sprzedającego boty Discord i hosting. Cały interfejs jest zbud
 | 😀 Własne emoji | `tbEmoji` i `emojiSwap` na początku `index.js` | Bot przed wysłaniem każdej wiadomości zamienia zwykłe emoji (✅ ❌ ⚠️ 🎫 🔒 👋 🎁 📜 …) na własne emoji serwera: w tekście, przyciskach i menu. Bloki kodu, nazwy kanałów, tytuły formularzy i reakcje zostają bez zmian. Emoji płatności są w `payEmoji`. |
 | 🛡️ Antyspam | automatycznie (karta na kanale z `/setup podstawowe logi:#kanał`) | Kto wyśle **7 wiadomości w 15 sekund** (liczone razem ze wszystkich kanałów), dostaje mute na **7 dni**, a te wiadomości są usuwane. Admini i kanały ticketów są pomijani. Na kanale logów pojawia się karta z osobą, kanałami i przyciskiem **Zdejmij mute (admin)**. Bot potrzebuje uprawnienia „Wycisz członków” i roli wyżej niż spamer. |
 | 🧹 Czyszczenie | `/clear ilosc:1-100` | Usuwa ostatnie wiadomości na kanale (dla osób z uprawnieniem „Zarządzanie wiadomościami”). Discord nie pozwala usuwać hurtem wiadomości starszych niż 14 dni - bot je pomija i o tym informuje. |
+| 🤖 Boty Discord | `/panel typ:boty` | Oferta gotowych botów z cenami. Menu pokazuje funkcje i przycisk „Zamów”, który otwiera formularz z wpisanym botem. „Wyceń swojego bota” to zamówienie od zera. |
+| 👤 Panel klienta | `/panel typ:klient` | Statystyki, historia zamówień, topka klientów, sterowanie botem (start, restart, stop, przedłużenie), licencje, vouchery i klucz przenoszenia na nowe konto. |
+| 🛡️ Panel admina | `/panel typ:admin` | Tylko prywatny kanał i tylko administratorzy. Generowanie bota klientowi, serwery, ceny, vouchery, sprzedaż, pliki paczek, dopisywanie licencji. Szczegóły w części „Paczki botów”. |
 | 🖥️ Hosting | `/panel typ:cennik` + `config.json → hosting` | Sprzedaż hostingu botów na Twoim panelu Pterodactyl: zakup automatyczny za krypto (serwer tworzy się sam), zakup ręczny w tickecie, przypomnienia, blokada po terminie i przedłużanie. Szczegóły niżej. |
 
 ## Powiadomienie klienta
@@ -135,6 +138,23 @@ Na początku `index.js`, w sekcji **KONFIGURACJA**:
 Własne emoji wgrywasz w Developer Portal → Emojis. Kod w formacie `<:nazwa:id>` wklejasz zamiast zwykłego emoji.
 
 `node index.js --check` sprawdza wszystkie widoki offline.
+
+## Paczki botów (folder `paczki/`)
+
+Paczka to gotowy bot, którego stawiasz klientowi jednym formularzem. Obok `index.js` ma być folder `paczki/` z dwoma plikami na bota:
+
+- `<id>.zip` - pliki bota od razu w środku (`index.js`, `package.json`), bez dodatkowego folderu, bez `config.json` i bez `data/`,
+- `<id>.json` - opis: `nazwa`, `emoji`, `opis`, `funkcje`, `wersja`, `jezyk` (`nodejs`, `python`, `java`), `ram` w MB.
+
+Nowa paczka pojawia się po wrzuceniu obu plików. Bot odmówi sprzedaży paczki, w której jest czyjś `config.json`, `.env` albo baza.
+
+**Generowanie:** panel admina → **Wygeneruj bota** → klient, bot, okres → e-mail. Bot zakłada konto i serwer w panelu, wgrywa pliki, tworzy licencję i wysyła klientowi DM z instrukcją. Klient sam wpisuje token w `config.json` na swoim serwerze, więc jego token nie przechodzi przez Twojego bota. Potrzebny jest `clientApiKey` w `config.json → hosting`.
+
+**Aktualizacja:** podmień ZIP, zwiększ `wersja` w pliku JSON i wybierz **Pliki paczek → Zaktualizuj boty klientów**. Token i baza klienta zostają, ręczne zmiany w `index.js` przepadają.
+
+**Licencja:** przenosi się w panelu klienta razem z hostingiem. Nowa osoba musi ją przyjąć w DM w ciągu 24 godzin, a stary token i dodani współużytkownicy są usuwani.
+
+Pliki ZIP nie są w repozytorium (jest publiczne). Budowanie: `python3 narzedzia/zbuduj-paczki.py <folder z exchange-bot i watershop-bot>`.
 
 ## 🖥️ Hosting (Pterodactyl)
 

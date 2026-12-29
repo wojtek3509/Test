@@ -1,0 +1,16 @@
+{
+  "nazwa": "Bot Exchange",
+  "emoji": "🔄",
+  "opis": "Gotowy bot pod wymianę walut i krypto.",
+  "wersja": "1.0.0",
+  "jezyk": "nodejs",
+  "ram": 384,
+  "funkcje": [
+    "Tickety wymiany z formularzem i statusami",
+    "Kalkulator i lista prowizji dla każdego kierunku",
+    "Prowizje ustawiane jedną komendą",
+    "Oceny po transakcji i zapis rozmowy",
+    "Powitania, pożegnania i liczenie zaproszeń",
+    "Statystyki i ogłoszenia"
+  ]
+}

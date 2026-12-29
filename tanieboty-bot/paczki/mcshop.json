@@ -1,0 +1,17 @@
+{
+  "nazwa": "Bot MC Shop",
+  "emoji": "🛒",
+  "opis": "Gotowy bot pod sklep Minecraft.",
+  "wersja": "1.0.0",
+  "jezyk": "nodejs",
+  "ram": 384,
+  "funkcje": [
+    "Cenniki trybów i kalkulator walut",
+    "Tickety zakupu i sprzedaży z limitami sprzedawców",
+    "Legit checki i dzienne podsumowania",
+    "Konkursy, koło fortuny i drop za status",
+    "Bonusy dla stałych klientów",
+    "Rozliczenia sprzedawców, warny i urlopy",
+    "Antylink, antyspam, powitania i zaproszenia"
+  ]
+}
