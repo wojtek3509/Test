@@ -7766,7 +7766,7 @@ const panelLinkButton = (rec) => new ButtonBuilder().setStyle(ButtonStyle.Link).
 const tokenButton = (guildId, rec) => controlButton(guildId, rec, 'token', 'Wpisz token', '🔑', ButtonStyle.Primary);
 
 // ─── Token bota klienta ────────────────────────────────────────────────
-// Token idzie z okienka prosto do config.json na serwerze bota. Nie trafia do bazy, logów ani na kanał.
+// Wpisuje go tylko administrator. Token idzie z okienka prosto do config.json na serwerze bota. Nie trafia do bazy, logów ani na kanał.
 
 const TOKEN_RE = /^[\w-]{20,}\.[\w-]{5,}\.[\w-]{20,}$/;
 const INTENTS = [
@@ -7791,7 +7791,7 @@ function tokenModal(guildId, rec) {
     );
 }
 
-async function onTokenSubmit(i, guildId, rec, admin) {
+async function onTokenSubmit(i, guildId, rec) {
   const value = (id) => i.fields.getTextInputValue(id)?.trim() || null;
   const [token, discordId, name] = [value('token')?.replace(/^Bot\s+/i, '') ?? null, value('guildId'), value('name')];
   if (!token && !discordId && !name) return replyV2(i, fail('Wypełnij przynajmniej jedno pole.'));
@@ -7835,7 +7835,7 @@ async function onTokenSubmit(i, guildId, rec, admin) {
     missing.length ? `**Zapisane, ale bot jeszcze nie ruszy.** W Developer Portal → **Bot** włącz: ${missing.map((m) => `**${m}**`).join(', ')}. Potem kliknij **Start**.` : '**Zapisane, bot się uruchamia.** Pierwszy start trwa minutę lub dwie.',
     app?.id ? `[Zaproś bota na serwer](${inviteUrl(app.id)})` : null,
   ];
-  return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), note.filter(Boolean).join('\n'), admin)], flags: V2 });
+  return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), note.filter(Boolean).join('\n'), true)], flags: V2, allowedMentions: { parse: [] } });
 }
 
 // ─── Historia zakupów klienta ──────────────────────────────────────────
@@ -7929,7 +7929,7 @@ function packageView(p) {
   const b = box();
   text(b, [title(p.name, p.emoji), p.about ? `>>> ${p.about}` : null].filter(Boolean).join('\n'));
   sep(b);
-  text(b, [`### 📋 ${x} Co potrafi`, ...p.features.map((f) => point(f)), '', row('💰 Cena', `\`${priceLabel(p)}\``), p.customOnly ? null : point('Bota stawiamy i trzymamy na naszym hostingu. Token wpisujesz w panelu klienta, **nie wysyłaj go na tickecie**.')].filter((l) => l !== null).join('\n'));
+  text(b, [`### 📋 ${x} Co potrafi`, ...p.features.map((f) => point(f)), '', row('💰 Cena', `\`${priceLabel(p)}\``), p.customOnly ? null : point('Bota stawiamy, uruchamiamy i trzymamy na naszym hostingu.')].filter((l) => l !== null).join('\n'));
   sep(b);
   b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId(`pk:buy:${p.id}`).setLabel('Zamów').setEmoji('🛒').setStyle(ButtonStyle.Success)));
   footer(b);
@@ -7954,7 +7954,7 @@ function clientPanel(g, logo) {
       title('Panel klienta', '👤'),
       '>>> ' +
         [
-          point('**Twoje boty w jednym miejscu:** sprawdzisz, czy działają, uruchomisz je, zrestartujesz i wpiszesz token.'),
+          point('**Twoje boty w jednym miejscu:** sprawdzisz, czy działają, uruchomisz je i zrestartujesz.'),
           point('**Przedłużysz hosting**, użyjesz vouchera i przeniesiesz licencję.'),
           point('Zobaczysz swoje **zamówienia** i topkę klientów.'),
         ].join('\n'),
@@ -8036,7 +8036,7 @@ function botControlView(guildId, rec, info, note = null, admin = false) {
   text(
     b,
     [
-      title('Mój bot', '🖥️'),
+      title(admin ? 'Bot klienta' : 'Mój bot', '🖥️'),
       note ? `${note}\n` : null,
       '>>> ' +
         [
@@ -8073,10 +8073,11 @@ function botControlView(guildId, rec, info, note = null, admin = false) {
     r.setComponents(
       ...(admin ? [] : [renewButton(guildId, rec)]), // administrator przedłuża komendą /hosting przedluz
       renameButton(guildId, rec),
-      ...(rec.package && canPower ? [tokenButton(guildId, rec)] : []),
+      ...(admin && rec.package && canPower ? [tokenButton(guildId, rec)] : []),
       ...(panelUrl() && (admin || !rec.package) ? [panelLinkButton(rec)] : []),
     ),
   );
+  if (admin) text(b, '-# 🛡️ Widok administratora. Klient nie widzi przycisków **Wpisz token** i **Panel**.');
   sep(b);
   footer(b);
   return b;
@@ -8147,7 +8148,7 @@ function licensesView(guildId, userId) {
 
 function licenseTransferView(license) {
   const b = box(colors.warning);
-  text(b, [title('Przenieś licencję', '🔑'), row('Licencja', `\`${license.id}\` • ${license.name}`), point('Wybierz nowego właściciela. Dostanie DM i musi przyjąć licencję w ciągu **24 godzin**.'), point('Po przyjęciu **stracisz dostęp** do bota.'), point('Zresetuj potem swój token w [Developer Portal](https://discord.com/developers/applications), żeby nowa osoba nie mogła go użyć.')].join('\n'));
+  text(b, [title('Przenieś licencję', '🔑'), row('Licencja', `\`${license.id}\` • ${license.name}`), point('Wybierz nowego właściciela. Dostanie DM i musi przyjąć licencję w ciągu **24 godzin**.'), point('Po przyjęciu **stracisz dostęp** do bota.'), license.package ? point('Bot działa dalej na obecnym tokenie.') : point('Zresetuj potem swój token w [Developer Portal](https://discord.com/developers/applications), żeby nowa osoba nie mogła go użyć.')].join('\n'));
   b.addActionRowComponents((r) => r.setComponents(new UserSelectMenuBuilder().setCustomId(`li:to:${license.id}`).setPlaceholder('Wybierz nowego właściciela')));
   if (license.pending) b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId(`li:cancel:${license.id}`).setLabel('Anuluj trwające przeniesienie').setEmoji('❌').setStyle(ButtonStyle.Danger)));
   return b;
@@ -8161,7 +8162,7 @@ function licenseOfferView(guildId, license, fromId) {
     [
       title('Ktoś przekazuje Ci bota', '🔑'),
       '>>> ' + [row('Od', `<@${fromId}>`), row('Bot', license.name), row('Licencja', `\`${license.id}\``), rec && !rec.deleted ? row('Hosting', `**${rec.name}** do ${ts(rec.expiresAt, 'f')}`) : point('Bez hostingu.')].join('\n'),
-      '-# Po przyjęciu bot jest Twój i możesz wpisać własny token. Masz 24 godziny.',
+      '-# Po przyjęciu bot jest Twój. Masz 24 godziny.',
     ].join('\n'),
   );
   b.addActionRowComponents((r) =>
@@ -8193,10 +8194,11 @@ async function routeBots(i, action, guildId, id) {
     return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), null, admin)], flags: V2, allowedMentions: { parse: [] } });
   }
   if (action === 'token' || action === 'tokensubmit') {
+    if (!admin) return replyV2(i, fail('Token wpisuje administracja. Napisz do nas w tickecie.'));
     if (!rec.package) return replyV2(i, fail('Token tego bota wpisujesz w jego plikach w panelu.'));
     if (rec.suspended) return replyV2(i, fail('Hosting tego bota się skończył. Najpierw go przedłuż.'));
     if (rec.deploy?.status !== 'done') return replyV2(i, fail('Pliki bota nie są jeszcze wgrane. Spróbuj za minutę.'));
-    return action === 'token' ? i.showModal(tokenModal(guildId, rec)) : onTokenSubmit(i, guildId, rec, admin);
+    return action === 'token' ? i.showModal(tokenModal(guildId, rec)) : onTokenSubmit(i, guildId, rec);
   }
   if (!['start', 'restart', 'stop'].includes(action)) return;
   if (rec.suspended) return replyV2(i, fail('Hosting tego bota się skończył. Przedłuż go, a bot uruchomi się sam.'));
@@ -8214,7 +8216,7 @@ async function routeBots(i, action, guildId, id) {
   }
   await hostingDelay(2500);
   const done = { start: '▶️ Bot się uruchamia.', restart: '🔄 Bot się restartuje.', stop: '⛔ Bot się zatrzymuje.' }[action];
-  return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), `**${done}** Stan sprawdzisz przyciskiem „Odśwież”.${rec.package && action !== 'stop' ? '\n-# Bot po chwili znów jest wyłączony? Kliknij **Wpisz token** i podaj go jeszcze raz.' : ''}`, admin)], flags: V2, allowedMentions: { parse: [] } });
+  return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), `**${done}** Stan sprawdzisz przyciskiem „Odśwież”.${rec.package && action !== 'stop' ? `\n-# Bot po chwili znów jest wyłączony? ${admin ? 'Kliknij **Wpisz token** i podaj go jeszcze raz.' : 'Napisz do nas w tickecie.'}` : ''}`, admin)], flags: V2, allowedMentions: { parse: [] } });
 }
 
 // ─── Obsługa: licencje ─────────────────────────────────────────────────
@@ -8299,9 +8301,8 @@ async function routeLicenses(i, action, a, b) {
       const { account, rec } = await acceptLicense(i, a, license, action === 'acceptsubmit' ? i.fields.getTextInputValue('email').trim() : null);
       const lines = [title('Bot jest Twój', '✅'), row('Licencja', `\`${license.id}\` • ${license.name}`)];
       if (rec && account) lines.push(...credentialLines(rec, account));
-      else if (rec) lines.push(row('📅 Hosting do', ts(rec.expiresAt, 'f')), point('Bot działa dalej na obecnym tokenie. Swój wpiszesz przyciskiem poniżej, a resztę znajdziesz w panelu klienta.'));
+      else if (rec) lines.push(row('📅 Hosting do', ts(rec.expiresAt, 'f')), point('Bot działa dalej na obecnym tokenie. Chcesz go zmienić? Napisz do nas w tickecie. Resztę znajdziesz w panelu klienta.'));
       const view = notice(lines.join('\n'), colors.success);
-      if (rec?.package) view.addActionRowComponents((r) => r.setComponents(tokenButton(a, rec)));
       return i.editReply({ components: [view], flags: V2 });
     } catch (err) {
       if (!err.userFacing) console.error('Licencja (przeniesienie):', err);
@@ -8649,7 +8650,7 @@ async function onGenerateSubmit(i) {
       files === false ? row('Pliki', res.rec.deploy.status === 'pending' ? `bot spróbuje ponownie sam (\`${res.rec.deploy.error}\`)` : `błąd: \`${res.rec.deploy.error}\``) : null,
       res.pkg ? row('Konto w panelu', `\`${res.account.user.email}\``) : row('DM', res.dmOk ? 'klient dostał dane do panelu' : '**zablokowane** - przekaż dane sam:'),
       ...(res.pkg || res.dmOk ? [] : credentialLines(res.rec, res.account)),
-      files ? point('Zostało wpisać token bota. Klient może też zrobić to sam w **panelu klienta**, bez wglądu w pliki.') : null,
+      files ? point('Zostało wpisać token bota. Zrobisz to przyciskiem poniżej.') : null,
     ];
     const view = notice(lines.filter(Boolean).join('\n'), files === false || res.dmOk === false ? colors.warning : colors.success);
     if (res.pkg) view.addActionRowComponents((r) => r.setComponents(...(files ? [tokenButton(i.guildId, res.rec)] : []), panelLinkButton(res.rec)));
@@ -11757,12 +11758,13 @@ async function packagesTest() {
     assert(!dms.length, 'klient nie dostaje żadnej wiadomości');
     assert(!panel.power.length, 'bot bez tokena nie jest uruchamiany');
     const janView = (await run('kl:bots', { user: JAN })).last;
-    assert(janView.includes('Wpisz token') && !janView.includes('panel.test'), 'klient steruje botem, ale nie widzi linku do panelu');
+    assert(janView.includes('Restart') && !janView.includes('Wpisz token') && !janView.includes('panel.test'), 'klient steruje botem, ale nie widzi linku do panelu');
     const adminView = (await run(`bt:pick:${GID}`, { values: [String(rec.id)] })).last;
-    assert(adminView.includes(`panel.test/server/${rec.identifier}`) && adminView.includes(`<@${JAN}>`), 'admin zarządza botem klienta i ma link do panelu');
+    assert(adminView.includes('Wpisz token') && adminView.includes(`panel.test/server/${rec.identifier}`) && adminView.includes(`<@${JAN}>`), 'admin zarządza botem klienta i ma link do panelu');
 
     // Token: prosto do config.json, bez śladu w bazie i logach.
-    const setToken = (fields, opts = {}) => run(`bt:tokensubmit:${GID}:${rec.id}`, { user: JAN, kind: 'modal', fields, ...opts });
+    const setToken = (fields, opts = {}) => run(`bt:tokensubmit:${GID}:${rec.id}`, { kind: 'modal', fields, ...opts });
+    assert((await setToken({ token: tokenA }, { user: JAN })).last.includes('wpisuje administracja') && (await run(`bt:token:${GID}:${rec.id}`, { user: JAN })).modal === null && cfg().token === 'TUTAJ_WKLEJ_TOKEN', 'klient nie wpisze tokena, nawet starym przyciskiem');
     assert((await setToken({ token: tokenA }, { user: OLA })).last.includes('To nie jest Twój bot') && (await setToken({ token: tokenA }, { user: '77', admin: true, dm: true })).last.includes('To nie jest Twój bot'), 'obca osoba nie zmieni tokena');
     assert((await setToken({ token: 'haslo123' })).last.includes('nie wygląda na token') && (await setToken({ token: client.token })).last.includes('token bota TanieBoty') && (await setToken({ guildId: 'abc' })).last.includes('same cyfry') && (await setToken({})).last.includes('przynajmniej jedno') && (await setToken({ name: 'X' })).last.includes('Najpierw wpisz token'), 'złe dane');
     assert((await setToken({ token: `${'C'.repeat(24)}.abcdef.${'c'.repeat(27)}` })).last.includes('nie przyjmuje') && cfg().token === 'TUTAJ_WKLEJ_TOKEN' && !panel.power.length, 'token odrzucony przez Discord');
@@ -11908,7 +11910,7 @@ async function packagesTest() {
     const plainSrv = panel.servers.get(plain.id);
     const janUser = panel.users.find((u) => u.external_id === `discord-${JAN}`);
     assert(plainSrv.user === janUser.id && plain.userId === JAN && dms.length === 1 && dms[0][0] === JAN && dms[0][1].includes('jan@example.com'), 'hosting na koncie klienta z danymi na DM');
-    assert((await run(`bt:token:${GID}:${plain.id}`, { user: JAN })).last.includes('w jego plikach'), 'token zwykłego hostingu klient wpisuje w plikach');
+    assert((await run(`bt:token:${GID}:${plain.id}`)).last.includes('w jego plikach'), 'zwykły hosting: token jest w plikach klienta');
     await run(`am:lsubmit:${JAN}`, { kind: 'modal', fields: { name: 'Bot Jana' }, selects: { server: [String(plain.id)] } });
     const own = licensesOf(g, JAN).find((l) => l.serverId === plain.id);
     assert(dms.length === 1, 'dopisanie licencji bez wiadomości');

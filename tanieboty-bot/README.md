@@ -152,7 +152,7 @@ Nowa paczka pojawia się po wrzuceniu obu plików. Bot odmówi sprzedaży paczki
 
 **Pusty serwer** w tym samym menu to zwykły hosting: staje na koncie klienta (e-mail) i dane do panelu idą do niego na DM. Tak samo działa zakup hostingu w tickecie i za krypto.
 
-**Token:** przycisk **Wpisz token** (panel admina → Serwery klientów albo panel klienta). Bot sprawdza token w Discordzie, mówi, których intentów brakuje, zapisuje go prosto do `config.json` na serwerze bota i uruchamia bota. Token nie trafia do bazy ani do logów.
+**Token:** przycisk **Wpisz token** w panelu admina → Serwery klientów. Klient nie może wpisać tokena ani wejść do panelu, może tylko uruchomić, zrestartować i zatrzymać bota. Bot sprawdza token w Discordzie, mówi, których intentów brakuje, zapisuje go prosto do `config.json` na serwerze bota i uruchamia bota. Token nie trafia do bazy ani do logów.
 
 **Wiadomości do klienta gotowego bota:** tylko przypomnienia przed końcem hostingu i informacja o blokadzie. Wyjątki, które klient uruchamia sam: płatność krypto za przedłużenie, przeniesienie licencji i klucz przenoszenia.
 
