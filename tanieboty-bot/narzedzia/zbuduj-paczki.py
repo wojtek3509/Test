@@ -339,7 +339,7 @@ const DEFAULT_AMOUNT_RANKS = idPairs(clientConfig.rangiKwoty);
 
 
 def exchange_extras(s):
-    """Funkcje ponad oryginał: ochrona, QR, nasłuch wypłat, lista oszustów, wezwania, /nuke, captcha (narzedzia/exchange-dodatki.js)."""
+    """Funkcje ponad oryginał: ochrona, QR, nasłuch wypłat, lista oszustów, wezwania, captcha (narzedzia/exchange-dodatki.js)."""
     s = rep(s, "import { createHash } from 'node:crypto';\n", "import { createHash } from 'node:crypto';\nimport { deflateSync } from 'node:zlib';\nimport qrcode from 'qrcode-generator';\n")
     s = rep(s, '// ═══ INTERAKCJE (przyciski, menu, modale) ═', snippet('exchange-dodatki.js') + snippet('exchange-funkcje.js') + '// ═══ INTERAKCJE (przyciski, menu, modale) ═')
     head = "  const [ns, action, ...rest] = i.customId.split(':');\n  const g = guild(i.guildId);\n"
@@ -682,7 +682,6 @@ Dodatkowo:
 - `/oszusci dodaj`, `/oszusci sprawdz`, `/dodaj-dowod` i panel „Sprawdź oszusta” - lista oszustów. Karty trafiają na kanał z `/setup kanaly oszusci`. Zgłoszenia przez ticket włącza `/setup kategorie oszusci`.
 - `/wezwij` - woła klienta na ticket. `/wezwij-moderatora` - każdy może wezwać moderatora, raz na 5 minut. Kanał ustawia `/setup kanaly wezwania`.
 - `/qr` (dla wszystkich) i przycisk „Kod QR” przy danych do płatności.
-- `/nuke` - czyści cały kanał, ustawienia i panele bota zostają.
 - `/setup backup` - link do Vaultcorda klienta. Bez niego panel Backup się nie wyśle.
 - `/setup ping` - krótki ping nowej osoby po weryfikacji na wybranych kanałach.
 - `/norma bypass` i `/ticket bypass` - bot sam tworzy rangi przy pierwszym użyciu.

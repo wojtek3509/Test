@@ -2,7 +2,7 @@
   "nazwa": "Bot Exchange",
   "emoji": "🔄",
   "opis": "Pełny bot pod wymianę walut i krypto.",
-  "wersja": "2.2.0",
+  "wersja": "2.2.1",
   "jezyk": "nodejs",
   "ram": 384,
   "funkcje": [
@@ -154,7 +154,7 @@
       "nazwa": "Moderacja",
       "emoji": "🔨",
       "lista": [
-        "`/ban`, `/unban`, `/kick`, `/mute`, `/unmute`, `/clear`, `/nuke`",
+        "`/ban`, `/unban`, `/kick`, `/mute`, `/unmute`, `/clear`",
         "`/termchat` wysyła wiadomość jako serwer",
         "Logi każdego działania na osobnych kanałach"
       ]

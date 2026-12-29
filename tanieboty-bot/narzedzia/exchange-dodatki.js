@@ -172,7 +172,7 @@ async function raidGuard(member) {
   return false;
 }
 
-/** Ban, wyrzucenie i /nuke wykonane komendą bota liczą się tej osobie tak samo jak zrobione ręcznie. */
+/** Ban i wyrzucenie komendą bota liczą się tej osobie tak samo jak zrobione ręcznie. */
 const countAction = (i, action, targetId = null) => { onAuditEntry({ action, executorId: i.user.id, targetId }, i.guild).catch((e) => console.error('Anty-nuke:', e.message)); };
 
 function ochronaView(dg, g) {
@@ -239,43 +239,6 @@ command(
     return replyV2(i, ochronaView(i.guild, g));
   },
 );
-
-// ─── /nuke: kanał od nowa, bez wiadomości ──────────────────────────────
-
-command(
-  new SlashCommandBuilder().setName('nuke').setDescription('Wyczyść cały kanał - bot tworzy go od nowa z tymi samymi ustawieniami').setDMPermission(false)
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addChannelOption((o) => o.setName('channel').setDescription('Kanał (domyślnie ten)').addChannelTypes(ChannelType.GuildText)),
-  async (i) => {
-    if (!isAdmin(i.member)) return replyFail(i, 'Tylko administrator serwera.');
-    const ch = i.options.getChannel('channel') ?? i.channel;
-    const g = guild(i.guildId);
-    if (ch.type !== ChannelType.GuildText) return replyFail(i, 'To działa tylko na zwykłym kanale tekstowym.');
-    if (g.tickets[ch.id] && !g.tickets[ch.id].closedAt) return replyFail(i, 'To kanał otwartego ticketu - zamknij go przez `/zamknij`.');
-    return replyV2(i, plnPanel({ title: 'Nuke kanału', emoji: '💣', g, blocks: [[
-      line(emojis.alert, `Usunę **wszystkie wiadomości** z <#${ch.id}>. Tego nie da się cofnąć.`),
-      line(emojis.info, 'Nazwa, uprawnienia, ustawienia bota i jego panele zostają.')]],
-    buttons: [new ButtonBuilder().setCustomId(`nuke:go:${ch.id}`).setLabel('WYCZYŚĆ KANAŁ').setEmoji(emojis.trash).setStyle(ButtonStyle.Danger)] }));
-  },
-);
-
-async function nukeChannel(i, channelId) {
-  if (!isAdmin(i.member)) return replyFail(i, 'Tylko administrator serwera.');
-  const ch = await i.guild.channels.fetch(channelId).catch(() => null);
-  if (!ch) return replyFail(i, 'Tego kanału już nie ma.');
-  await i.deferUpdate();
-  const fresh = await ch.clone({ reason: `/nuke: ${i.user.tag}` }).catch((e) => { console.error('/nuke:', e.message); return null; });
-  if (!fresh) return i.editReply(v2(fail('Nie mogę utworzyć kanału - bot potrzebuje uprawnienia „Zarządzanie kanałami”.')));
-  replaceIds(i.guildId, new Map([[ch.id, fresh.id]]));
-  const removed = await ch.delete(`/nuke: ${i.user.tag}`).then(() => true).catch(() => false);
-  await fresh.setPosition(ch.rawPosition).catch(() => {});
-  await resendPanels(i.guild, new Set([fresh.id]));
-  await fresh.send(v2(notice(`${emojis.like} Kanał wyczyszczony przez <@${i.user.id}>.`), { allowedMentions: { parse: [] } })).catch(() => {});
-  if (removed) countAction(i, AuditLogEvent.ChannelDelete);
-  await logTo(i.guild, 'ochrona', actionPanel('Nuke kanału', '💣', [['Kanał', `<#${fresh.id}> ${code(fresh.name)}`], ['Moderator', `${i.user}`]], colors.warning, guild(i.guildId)));
-  // Gdy komendę wpisano na czyszczonym kanale, jej odpowiedź znika razem z nim.
-  return i.editReply(v2(removed ? ok(`Gotowe: <#${fresh.id}>`) : fail(`Nowy kanał to <#${fresh.id}>, ale starego nie mogę usunąć.`))).catch(() => {});
-}
 
 // ─── Captcha przejęcia ─────────────────────────────────────────────────
 // Przejmij → „kliknij jabłko” i 5 emoji. Odsiewa programy, które same klikają „Przejmij”.
@@ -634,13 +597,12 @@ command(
 
 // ─── Przyciski i okienka tej części ────────────────────────────────────
 
-const EXTRA_NS = new Set(['nuke', 'osz', 'wezw']);
+const EXTRA_NS = new Set(['osz', 'wezw']);
 async function extraComponent(i, g, ns, action, rest) {
   if (ns === 'dane') { // dane:qr
     const e = dataFor(g, rest[0], rest[1]);
     return e?.copy ? replyQr(i, g, e.copy, `**${methods[rest[1]]?.label ?? rest[1]}** osoby <@${rest[0]}>`) : replyFail(i, 'Te dane zostały usunięte.');
   }
-  if (ns === 'nuke') return nukeChannel(i, action === 'go' ? rest[0] : '');
   if (ns === 'osz') {
     if (action === 'sprawdz') return i.showModal(scamCheckModal());
     if (action === 'strona') return i.update(v2(scamListView(g, Number(rest[0]) || 1)));

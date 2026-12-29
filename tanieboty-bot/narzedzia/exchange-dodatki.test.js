@@ -1,4 +1,4 @@
-/** Sprawdzenie offline: ochrona, QR, nasłuch, lista oszustów, wezwania, captcha, /nuke. */
+/** Sprawdzenie offline: ochrona, QR, nasłuch, lista oszustów, wezwania, captcha. */
 async function extraTest() {
   const assert = (cond, msg) => { if (!cond) throw new Error(`Test nie przeszedł: ${msg}`); };
   const text = (v) => { const out = []; const walk = (l) => (l ?? []).forEach((x) => { if (x.content) out.push(x.content); if (x.label) out.push(x.label); if (x.custom_id) out.push(x.custom_id); if (x.url) out.push(x.url); walk(x.components); }); walk([].concat(v.components ?? v).map((x) => x.toJSON?.() ?? x)); return out.join('\n'); };
@@ -137,20 +137,6 @@ async function extraTest() {
   assert(text(scamListView(g2, 99)).includes('strona **3/3**') && text(scamCheckView(g2, CLIENT)).includes('nie zapłacił') && text(scamCheckView(g2, OK1)).includes('nie ma na liście'), 'lista oszustów');
   assert(text(exchangeCardView(g2.tickets[TK], g2)).includes('jest na liście oszustów') && text(paymentCardView(g2, CLIENT, 'ltc', 'klient')).includes(`dane:qr:${CLIENT}:ltc`), 'ostrzeżenie w tickecie i przycisk QR');
 
-  // /nuke: nowy kanał, stary usunięty, ustawienia przepisane, tylko dla administratora.
-  reset();
-  const old = mkChannel('1000000000000000720', 'czat', { rawPosition: 4 });
-  let deleted = false; let position = null;
-  old.clone = async () => { const c = mkChannel('1000000000000000721', 'czat', { setPosition: async (p) => { position = p; } }); channels.set(c.id, c); return c; };
-  old.delete = async () => { deleted = true; };
-  channels.set(old.id, old);
-  updateGuild(G, (x) => { x.settings.opinieChannelId = old.id; x.panels = { regulamin: { channelId: old.id, messageId: 'stara' } }; });
-  const ni = (admin) => { const i = { guildId: G, guild: dg, user: { id: OWNER, tag: 'szef', toString: () => '<@1>' }, member: { permissions: { has: () => admin }, roles: { cache: new Map() } }, out: [], reply: async (p) => i.out.push(text(p)), deferUpdate: async () => {}, editReply: async (p) => i.out.push(text(p)) }; return i; };
-  const no = ni(false); await nukeChannel(no, old.id);
-  assert(!deleted && no.out[0].includes('Tylko administrator'), '/nuke: tylko administrator');
-  await nukeChannel(ni(true), old.id);
-  assert(deleted && position === 4 && guild(G).settings.opinieChannelId === '1000000000000000721' && guild(G).panels.regulamin.messageId !== 'stara' && sent.some((x) => x.to === LOG && x.body.includes('NUKE KANAŁU')), '/nuke: kanał od nowa, ustawienia i panel zostają');
-
   // Folder tylko z dziennikiem: bot startuje z domyślnymi ustawieniami.
   store.guilds[G] = {};
   assert(guild(G).settings.minFee === defaultMinFee && guild(G).tickets, 'serwer bez zapisanych ustawień');
@@ -159,5 +145,5 @@ async function extraTest() {
   clearTimeout(saveTimer);
   rmSync(join(guildsDir, G), { recursive: true, force: true });
   chainFetch = (...a) => fetch(...a);
-  console.log('✅ Ochrona, kody QR, nasłuch LTC / SOL, lista oszustów, wezwania, captcha i /nuke przeszły sprawdzenie.');
+  console.log('✅ Ochrona, kody QR, nasłuch LTC / SOL, lista oszustów, wezwania i captcha przeszły sprawdzenie.');
 }
