@@ -29,6 +29,7 @@ Bot dla serwera sprzedającego boty Discord i hosting. Cały interfejs jest zbud
 | 🧹 Czyszczenie | `/clear ilosc:1-100` | Usuwa ostatnie wiadomości na kanale (dla osób z uprawnieniem „Zarządzanie wiadomościami”). Discord nie pozwala usuwać hurtem wiadomości starszych niż 14 dni - bot je pomija i o tym informuje. |
 | 🤖 Boty Discord | `/panel typ:boty` | Oferta gotowych botów z cenami. Bot w kilku rodzajach (np. Bot Shop: Mc / Nitro) to jeden wpis, a rodzaj wybiera się po kliknięciu. Menu pokazuje cenę, hosting, skrót funkcji i trzy przyciski: „Kliknij, aby zakupić tego bota!” (formularz z wpisanym botem), „Wszystkie funkcje” (strony i skok do modułu) i „Co przygotować” (lista dla klienta z formularzem .txt). W tickecie z zamówieniem bota jest też przycisk „Co przygotować”: kliknięty przez administrację wysyła listę na kanał i woła klienta. „Wyceń swojego bota” to zamówienie od zera. |
 | 👤 Panel klienta | `/panel typ:klient` | Statystyki, historia zamówień, topka klientów, sterowanie botem (start, restart, stop, przedłużenie), licencje, vouchery i klucz przenoszenia na nowe konto. |
+| 🔐 Boty weryfikacji | `/panel typ:weryfikacje` | Każdy właściciel serwera zakłada tu za darmo własną weryfikację przez Discorda na Twojej domenie: strona, rola, lista osób, Pull na nowy serwer, blacklista, logi. Instalacja w części „Boty weryfikacji”. |
 | 🛡️ Panel admina | `/panel typ:admin` | Tylko prywatny kanał i tylko administratorzy. Generowanie bota klientowi, serwery, ceny, vouchery, sprzedaż, pliki paczek, dopisywanie licencji. Szczegóły w części „Paczki botów”. |
 | 🖥️ Hosting | `/panel typ:cennik` + `config.json → hosting` | Sprzedaż hostingu botów na Twoim panelu Pterodactyl: zakup automatyczny za krypto (serwer tworzy się sam), zakup ręczny w tickecie, przypomnienia, blokada po terminie i przedłużanie. Szczegóły niżej. |
 
@@ -78,6 +79,39 @@ Boosty: bot wykrywa boost na dwa sposoby: gdy członek zaczyna boostować (wymag
 - Inny link: `/setup weryfikacja link:https://…`
 - Rola tylko po weryfikacji (bez przycisku pod regulaminem): `/setup weryfikacja tylko-link:True`. Najpierw sprawdź na drugim koncie, że strona naprawdę nadaje rolę.
 - Ukrycie kanałów przed niezweryfikowanymi: `/weryfikacja tryb:Włącz` (uruchom ponownie po dodaniu kanału z panelem weryfikacji).
+
+## Boty weryfikacji (/panel typ:weryfikacje)
+
+To osobna funkcja od `/panel typ:weryfikacja` (tam jest tylko przycisk z linkiem do Twojej obecnej strony i nic się w nim nie zmienia).
+
+### Instalacja
+
+1. **DNS:** dodaj rekord `A` dla `weryfikacja.tanieboty.xyz` na adres VPS-a. W Cloudflare ustaw szarą chmurkę (DNS only), inaczej wszyscy będą mieć adres Cloudflare i blokady adresów nie zadziałają.
+2. **Wspólny bot („nasz bot”):** załóż w Developer Portal **nową** aplikację (nie TanieBoty). Bot → Reset Token, OAuth2 → Reset Secret, a w OAuth2 → Redirects dodaj `https://weryfikacja.tanieboty.xyz/oauth/callback`. Włącz **Public Bot**. Bez tego kroku działa tylko opcja „Własny bot”.
+3. **Skrypt:** wgraj `narzedzia/weryfikacja-https.sh` na VPS z nginx i uruchom `sudo bash weryfikacja-https.sh weryfikacja.tanieboty.xyz PORT`, gdzie `PORT` to port serwera TanieBoty z zakładki Network. Skrypt wypisze gotową część `weryfikacja` do `config.json`, poczeka na restart bota, założy certyfikat i sprawdzi stronę.
+4. **config.json → `weryfikacja`:** wklej to, co wypisał skrypt, i dopisz `token` oraz `clientSecret` wspólnego bota.
+5. W konsoli bota powinna być linia `🔐 Weryfikacja: https://…`. Wyślij panel: `/panel typ:weryfikacje`.
+
+| Pole | Co wpisać |
+| --- | --- |
+| `adres` | Adres strony, tylko `https://` i sama domena |
+| `port` | Port serwera TanieBoty z panelu (puste = `SERVER_PORT`) |
+| `kluczProxy` | Klucz ze skryptu. Strona odpowiada tylko nginxowi, który go zna |
+| `token`, `clientSecret` | Wspólny bot. Puste = tylko opcja „Własny bot” |
+| `proxycheckKey` | Klucz z proxycheck.io (kraj i VPN). Bez klucza limit sprawdzeń na dobę jest mniejszy |
+| `tylkoKlienci` | `true` = bota założy tylko ktoś, kto coś u Ciebie kupił |
+
+### Zabezpieczenia
+
+- Tokeny, Client Secret i webhooki są zaszyfrowane (AES-256-GCM). Klucz leży w `klucz-weryfikacji.json` obok `index.js`, poza bazą i kopiami. **Zrób jego kopię i nikomu go nie wysyłaj.** Bez niego osoby muszą zweryfikować się od nowa.
+- Adresów IP nie zapisujemy, zostaje tylko skrót osobny dla każdego bota.
+- Link logowania jest podpisany, jednorazowy, ważny 10 minut i działa tylko w tej samej przeglądarce. Strona ma limity zapytań.
+- Bota założy i Pull zrobi tylko administrator danego serwera. Najwyżej 3 nowe serwery w tygodniu na bota.
+- Rola po weryfikacji nie może mieć uprawnień administracji.
+- Każda osoba widzi na stronie, na co się zgadza, i sama usunie swoje dane („Usuń moje dane”).
+- Panel admina → **Boty weryfikacji**: lista botów z Twojego serwera i wyłącznik. Danych osób tam nie widać.
+
+Dane botów są w `data/weryfikacja/` (jeden plik na bota) i w kopiach zapasowych.
 
 ## Banery (grafiki/)
 

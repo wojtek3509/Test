@@ -2,8 +2,10 @@
 // Uruchomienie: npm install && node index.js   (sprawdzenie offline: node index.js --check)
 import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -785,6 +787,12 @@ function backupStore(now = Date.now()) {
       if (file.endsWith('.json')) copyFileSync(join(dataDir, guildId, file), join(tmp, guildId, file));
     }
   }
+  // Boty weryfikacji: same zaszyfrowane dane. Klucz (klucz-weryfikacji.json) celowo nie trafia do kopii.
+  flushVerify();
+  if (existsSync(verifyDir())) {
+    mkdirSync(join(tmp, VERIFY_FOLDER), { recursive: true });
+    for (const file of readdirSync(verifyDir())) if (file.endsWith('.json')) copyFileSync(join(verifyDir(), file), join(tmp, VERIFY_FOLDER, file));
+  }
   renameSync(tmp, join(backupRoot(), name));
   for (const old of listBackups().slice(backupRules.keep)) rmSync(join(backupRoot(), old), { recursive: true, force: true });
   return name;
@@ -979,6 +987,7 @@ const bannerFiles = {
   tickety: 'baner-tickety.jpg',
   regulamin: 'baner-regulamin.jpg',
   weryfikacja: 'baner-weryfikacja.jpg',
+  weryfikacje: 'baner-weryfikacja.jpg',
   boty: 'baner-boty.jpg',
   klient: 'baner-panel-klienta.jpg',
   admin: 'baner-panel-admina.jpg',
@@ -4303,6 +4312,7 @@ const panelBuilders = {
   sklep: (g, logo) => shopPanel(g, logo),
   weryfikacja: (g, logo) => verifyPanel(g, logo),
   boty: (g, logo) => botsPanel(g, logo),
+  weryfikacje: (g, logo) => verifyOwnersPanel(g, logo),
   klient: (g, logo) => clientPanel(g, logo),
   admin: (g, logo) => adminPanel(g, logo),
 };
@@ -6528,6 +6538,7 @@ command(
           { name: '🛒 Sklep (ekran laptopa)', value: 'sklep' },
           { name: '🔐 Weryfikacja (przycisk z linkiem)', value: 'weryfikacja' },
           { name: '🤖 Boty Discord (oferta i ceny)', value: 'boty' },
+          { name: '🔐 Boty weryfikacji (każdy zakłada swojego)', value: 'weryfikacje' },
           { name: '👤 Panel klienta (boty, hosting, licencje, vouchery)', value: 'klient' },
           { name: '🛡️ Panel admina (generowanie botów, tylko na prywatny kanał)', value: 'admin' },
         ),
@@ -9058,6 +9069,7 @@ const adminOptions = [
   ['sales', 'Sprzedaż', '📈', 'Ten miesiąc, poprzedni i razem'],
   ['files', 'Pliki paczek', '📦', 'Sprawdź, wgraj ponownie, zaktualizuj'],
   ['license', 'Dopisz licencję', '🔑', 'Dla klienta, który kupił bota wcześniej'],
+  ['verify', 'Boty weryfikacji', '🔐', 'Lista botów i wyłącznik'],
 ];
 
 function adminPanel(g, logo) {
@@ -9386,6 +9398,7 @@ async function routeAdmin(i, action, id) {
     if (pick === 'sales') await replyV2(i, salesView(g));
     if (pick === 'files') await replyV2(i, filesView(g));
     if (pick === 'license') await replyV2(i, licenseGrantView());
+    if (pick === 'verify') await replyV2(i, verifyAdminView(i.guildId));
     return resetPanel(i, 'admin');
   }
   if (['duser', 'dtarget', 'dplan'].includes(action)) {
@@ -9433,6 +9446,14 @@ async function routeAdmin(i, action, id) {
     updateGuild(i.guildId, (gg) => delete gg.vouchers[i.values[0]]);
     return i.update({ components: [vouchersView(g)] });
   }
+  if (action === 'vfstop') {
+    const bot = verifyHere(i.guildId).find((o) => o.id === i.values[0]);
+    if (!bot) return replyV2(i, fail('Tego bota już nie ma.'));
+    bot.suspended = !bot.suspended;
+    if (bot.suspended && verifyPulls.has(bot.id)) verifyPulls.get(bot.id).stop = true;
+    saveVerify(bot);
+    return i.update({ components: [verifyAdminView(i.guildId)], allowedMentions: { parse: [] } });
+  }
   if (action === 'retry') {
     const rec = g.hosting.servers[i.values[0]];
     if (!rec || rec.deploy?.status !== 'error') return replyV2(i, fail('Ten serwer nie wymaga już wgrywania.'));
@@ -9450,6 +9471,1609 @@ async function routeAdmin(i, action, id) {
       return i.editReply({ components: [fail(err.userFacing ? err.message : describeError(err))], flags: V2 });
     }
   }
+}
+
+// ═══ BOTY WERYFIKACJI (/panel typ:weryfikacje) ════════════════════════
+// Każdy właściciel serwera zakłada tu własną weryfikację przez Discorda. Osoby logują się na stronie, dostają rolę,
+// a po utracie serwera właściciel dodaje je do nowego (Pull) - tylko te, które się na to zgodziły.
+// Strona działa w tym samym procesie co bot, za nginx z https (instalacja: narzedzia/weryfikacja-https.sh, opis w README).
+//
+// Zabezpieczenia:
+// - tokeny i klucze są szyfrowane (AES-256-GCM), a klucz leży poza folderem data/ (klucz-weryfikacji.json),
+// - adresy IP nie są zapisywane, tylko ich skrót (HMAC) osobny dla każdego bota,
+// - logowanie chronione podpisanym i jednorazowym `state` oraz ciasteczkiem (__Host-, HttpOnly, SameSite),
+// - strona odpowiada tylko nginxowi, który zna klucz z config.json, i ma limity zapytań,
+// - Pull idzie tylko na serwer, na którym właściciel jest administratorem, najwyżej na 3 różne serwery w tygodniu,
+// - bot nigdy nie pokazuje tokenów i nie da się ich pobrać z panelu.
+
+const verifyRules = { botsPerUser: 3, targetsPerWeek: 3, events: 500, stateMinutes: 10, pullsAtOnce: 3, perPage: 10, bots: 500 };
+let verifyConfig = {};
+/** Wspólny bot („nasz bot”): { appId, userId } po sprawdzeniu tokena z config.json albo null. */
+let verifyShared = null;
+let verifyKeys = null;
+let verifyKeyFile = join(dirname(fileURLToPath(import.meta.url)), 'klucz-weryfikacji.json');
+const VERIFY_FOLDER = 'weryfikacja';
+const verifyBots = new Map();
+const verifyDirty = new Set();
+let verifyTimer = null;
+
+const verifySite = () => String(verifyConfig.adres ?? '').trim().replace(/\/+$/, '');
+const verifyRedirect = () => `${verifySite()}/oauth/callback`;
+const verifyLink = (bot) => `${verifySite()}/w/${bot.id}`;
+/** Czego brakuje w config.json → weryfikacja (null = strona może działać). */
+function verifyProblem() {
+  if (!verifySite()) return 'brak `adres` w config.json → weryfikacja';
+  if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(verifySite())) return '`adres` musi zaczynać się od https:// i być samą domeną, np. https://weryfikacja.tanieboty.xyz';
+  if (String(verifyConfig.kluczProxy ?? '').length < 24) return 'brak `kluczProxy` w config.json → weryfikacja (podaje go skrypt weryfikacja-https.sh)';
+  return null;
+}
+
+// ─── Szyfrowanie ───────────────────────────────────────────────────────
+
+/** Klucze: tokeny, skróty IP, podpis logowania. Pierwszy start tworzy plik z losowym sekretem. */
+function verifySecrets() {
+  if (verifyKeys) return verifyKeys;
+  let secret;
+  if (existsSync(verifyKeyFile)) {
+    secret = Buffer.from(String(readJsonObject(verifyKeyFile).klucz ?? ''), 'base64');
+    if (secret.length !== 32) throw new Error('klucz-weryfikacji.json ma złą zawartość. Przywróć go z kopii, inaczej zapisane tokeny będą nieczytelne');
+  } else {
+    secret = randomBytes(32);
+    writeFileSync(verifyKeyFile, `${JSON.stringify({ uwaga: 'Nie wysyłaj nikomu i zrób kopię. Bez tego pliku zapisane weryfikacje są nieczytelne.', klucz: secret.toString('base64') }, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    if (verifyBots.size) console.warn('⚠️ Weryfikacja: nie było pliku klucz-weryfikacji.json, więc powstał nowy klucz. Wcześniejsze tokeny są nieczytelne, a osoby muszą zweryfikować się ponownie.');
+  }
+  const derive = (use) => Buffer.from(hkdfSync('sha256', secret, 'tanieboty-weryfikacja', use, 32));
+  return (verifyKeys = { tokens: derive('tokeny'), ip: derive('adresy'), state: derive('logowanie') });
+}
+/** Szyfruje tekst. place wiąże go z miejscem w bazie: przeklejony do innego rekordu się nie odszyfruje. */
+function seal(plain, place) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', verifySecrets().tokens, iv).setAAD(Buffer.from(place));
+  const body = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url');
+}
+function unseal(sealed, place) {
+  try {
+    const raw = Buffer.from(String(sealed ?? ''), 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', verifySecrets().tokens, raw.subarray(0, 12), { authTagLength: 16 }).setAAD(Buffer.from(place));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+const safeEqual = (a, b) => {
+  const [p, q] = [a, b].map((v) => createHash('sha256').update(String(v ?? '')).digest());
+  return timingSafeEqual(p, q);
+};
+/** IPv4 w całości, IPv6 do /64 (jedna sieć domowa). */
+function ipScope(ip) {
+  const v = String(ip).replace(/^::ffff:(?=\d+\.)/i, '').split('%')[0];
+  if (isIP(v) !== 6) return v;
+  const [a, b] = v.toLowerCase().split('::');
+  const head = a ? a.split(':') : [];
+  const tail = b ? b.split(':') : [];
+  const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  return full.slice(0, 4).map((h) => parseInt(h || '0', 16).toString(16)).join(':');
+}
+const ipMark = (bot, ip) => createHmac('sha256', verifySecrets().ip).update(`${bot.id}|${ipScope(ip)}`).digest('base64url').slice(0, 22);
+
+// ─── Zapis ─────────────────────────────────────────────────────────────
+
+const verifyDir = () => join(dataDir, VERIFY_FOLDER);
+function loadVerifyBots() {
+  verifyBots.clear();
+  if (!existsSync(verifyDir())) return;
+  for (const file of readdirSync(verifyDir())) {
+    if (!/^[a-z0-9]+\.json$/.test(file)) continue;
+    let bot;
+    try {
+      bot = readJsonObject(join(verifyDir(), file));
+    } catch (err) {
+      if (err.code) throw err;
+      bot = recoverFile(VERIFY_FOLDER, file, err);
+    }
+    if (bot.id === file.slice(0, -5)) verifyBots.set(bot.id, bot);
+  }
+}
+function saveVerify(bot) {
+  verifyDirty.add(bot.id);
+  verifyTimer ??= setTimeout(flushVerify, 1000);
+}
+function flushVerify() {
+  clearTimeout(verifyTimer);
+  verifyTimer = null;
+  if (!verifyDirty.size) return;
+  mkdirSync(verifyDir(), { recursive: true });
+  for (const id of verifyDirty) {
+    const bot = verifyBots.get(id);
+    if (bot) writeText(join(verifyDir(), `${id}.json`), JSON.stringify(bot));
+    else rmSync(join(verifyDir(), `${id}.json`), { force: true });
+  }
+  verifyDirty.clear();
+}
+
+// Obrazki strony leżą u nas. Link do cudzego serwera zdradzałby właścicielowi adresy IP osób, które wchodzą na stronę.
+const verifyImages = { logo: 'logo', banner: 'baner' };
+const verifyImageFile = (bot, what) => join(verifyDir(), 'obrazki', `${bot.id}-${what}.${bot.design[what]}`);
+/** Adres obrazka na stronie: ikona serwera z CDN Discorda, nasz plik albo null. */
+function verifyImageUrl(bot, what) {
+  const v = bot?.design[what];
+  if (!v) return null;
+  if (v.startsWith('https://cdn.discordapp.com/')) return v;
+  return existsSync(verifyImageFile(bot, what)) ? `/w/${bot.id}/${verifyImages[what]}?${bot.design.version ?? 0}` : null;
+}
+function setVerifyImage(bot, what, image) {
+  if (bot.design[what] && !bot.design[what].startsWith('https://')) rmSync(verifyImageFile(bot, what), { force: true });
+  bot.design[what] = image?.type ?? null;
+  bot.design.version = Date.now();
+  if (image) {
+    mkdirSync(join(verifyDir(), 'obrazki'), { recursive: true });
+    writeFileSync(verifyImageFile(bot, what), image.data);
+  }
+}
+
+const dayKey = (at = Date.now()) => new Date(at).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
+/** Zdarzenie do historii bota i statystyk dnia. */
+function verifyEvent(bot, type, data = {}) {
+  bot.events = [{ type, at: Date.now(), ...data }, ...bot.events].slice(0, verifyRules.events);
+  if (['ok', 'no'].includes(type)) {
+    const day = (bot.daily[dayKey()] ??= { ok: 0, no: 0, vpn: 0 });
+    day[type]++;
+    if (data.vpn) day.vpn++;
+    const days = Object.keys(bot.daily).sort();
+    for (const old of days.slice(0, Math.max(0, days.length - 400))) delete bot.daily[old];
+  }
+  saveVerify(bot);
+}
+
+// ─── Discord (REST w imieniu bota weryfikacji) ─────────────────────────
+
+async function verifyRest(method, path, { auth = null, json = null, form = null, reason = null } = {}) {
+  for (let n = 1; ; n++) {
+    let res;
+    let raw;
+    try {
+      res = await httpFetch(`https://discord.com/api/v10${path}`, {
+        method,
+        headers: {
+          ...(auth ? { Authorization: auth } : {}),
+          ...(json ? { 'Content-Type': 'application/json' } : form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+          ...(reason ? { 'X-Audit-Log-Reason': encodeURIComponent(reason) } : {}),
+        },
+        body: json ? JSON.stringify(json) : form ? new URLSearchParams(form).toString() : undefined,
+        signal: AbortSignal.timeout(15_000),
+      });
+      raw = await res.text();
+    } catch {
+      // Ponawiamy tylko zapytania, które można bezpiecznie powtórzyć (odświeżenie tokena jest jednorazowe).
+      if (method !== 'POST' && n < 3) {
+        await hostingDelay(700);
+        continue;
+      }
+      throw Object.assign(new Error('Discord nie odpowiada'), { status: 0 });
+    }
+    let data = null;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch {}
+    if (res.ok) return data;
+    if (res.status === 429 && n < 5) {
+      await hostingDelay(Math.min(60, Number(data?.retry_after) || 5) * 1000 + 250);
+      continue;
+    }
+    // Treść odpowiedzi nie trafia do błędu w całości, bo mogłaby zawierać dane osoby.
+    throw Object.assign(new Error(`Discord: HTTP ${res.status}${data?.code ? ` (${data.code})` : ''}`), { status: res.status, code: data?.code ?? null, oauth: data?.error ?? null });
+  }
+}
+const verifyToken = (bot) => (bot.kind === 'own' ? unseal(bot.token, `${bot.id}:token`) : verifyConfig.token);
+const verifyClientSecret = (bot) => (bot.kind === 'own' ? unseal(bot.secret, `${bot.id}:secret`) : verifyConfig.clientSecret);
+const verifyApp = (bot) => (bot.kind === 'own' ? bot : (verifyShared ?? {}));
+function verifyBotRest(bot, method, path, options = {}) {
+  const token = verifyToken(bot);
+  if (!token) throw userError('Token tego bota jest nieczytelny. Wpisz go jeszcze raz: Ustawienia bota → **Zmień token**.');
+  return verifyRest(method, path, { ...options, auth: `Bot ${token}` });
+}
+const verifyBasic = (appId, secret) => `Basic ${Buffer.from(`${appId}:${secret}`).toString('base64')}`;
+const VERIFY_PERMS = 1n + 1024n + 2048n + 16384n + 268435456n; // zaproszenia, widok kanałów, wiadomości, osadzanie linków, role
+const verifyInvite = (appId, guildId = null) => `https://discord.com/oauth2/authorize?client_id=${appId}&permissions=${VERIFY_PERMS}&scope=bot${guildId ? `&guild_id=${guildId}` : ''}`;
+
+/** Token i Client Secret własnego bota sprawdzone w Discordzie. Zwraca { appId, userId, name, redirects }. */
+async function checkVerifyApp(token, secret) {
+  let app;
+  let me;
+  try {
+    app = await verifyRest('GET', '/applications/@me', { auth: `Bot ${token}` });
+    me = await verifyRest('GET', '/users/@me', { auth: `Bot ${token}` });
+  } catch (err) {
+    if (err.status === 401) throw userError('Discord nie przyjmuje tego tokena. Zrób **Reset Token** w Developer Portal i wklej nowy.');
+    throw err;
+  }
+  try {
+    await verifyRest('POST', '/oauth2/token', { auth: verifyBasic(app.id, secret), form: { grant_type: 'client_credentials', scope: 'identify' } });
+  } catch (err) {
+    if (err.oauth === 'invalid_client' || err.status === 401) throw userError('Client Secret nie pasuje do tego bota. Skopiuj go z Developer Portal → OAuth2 → **Reset Secret**.');
+    if (!err.status || err.status >= 500) throw err;
+  }
+  return { appId: app.id, userId: me.id, name: String(me.username ?? app.name ?? 'Bot').slice(0, 32), redirects: app.redirect_uris ?? [] };
+}
+
+const permsOf = (g, member) => {
+  if (!member) return 0n;
+  if (member.user?.id === g.owner_id) return ~0n;
+  const all = g.roles.filter((r) => r.id === g.id || member.roles.includes(r.id)).reduce((p, r) => p | BigInt(r.permissions), 0n);
+  return all & 8n ? ~0n : all;
+};
+/**
+ * Sprawdza serwer: czy bot na nim jest i czy osoba jest tam administratorem.
+ * Bez tego ktoś mógłby podpiąć wspólnego bota pod cudzy serwer.
+ */
+async function verifyGuildAccess(bot, guildId, userId) {
+  const { appId, userId: botUserId } = verifyApp(bot);
+  let g;
+  let me;
+  try {
+    g = await verifyBotRest(bot, 'GET', `/guilds/${guildId}`);
+    me = await verifyBotRest(bot, 'GET', `/guilds/${guildId}/members/${botUserId}`);
+  } catch (err) {
+    if (err.status === 401) throw userError('Token bota weryfikacji jest nieważny. Wpisz nowy w ustawieniach bota.');
+    if (err.status === 403 || err.status === 404) throw userError(`Bota weryfikacji nie ma na serwerze \`${guildId}\`. [Dodaj go tym linkiem](${verifyInvite(appId, guildId)}) i spróbuj jeszcze raz.`);
+    throw err;
+  }
+  const member = await verifyBotRest(bot, 'GET', `/guilds/${guildId}/members/${userId}`).catch((err) => (err.status === 404 ? null : Promise.reject(err)));
+  if (g.owner_id !== userId && !(permsOf(g, member) & 8n)) throw userError(`Nie jesteś administratorem serwera **${cleanName(g.name)}**, więc nie możesz go tu użyć.`);
+  const mine = permsOf(g, me);
+  return { guild: g, name: cleanName(g.name), canInvite: Boolean(mine & 1n), canRoles: Boolean(mine & 268435456n), top: Math.max(0, ...g.roles.filter((r) => me.roles.includes(r.id)).map((r) => r.position)) };
+}
+// Rola po weryfikacji nie może dawać władzy nad serwerem: administrator, wyrzucanie, bany, kanały, serwer, wiadomości, @everyone, role, webhooki, przerwy.
+const RISKY_PERMS = 8n | 2n | 4n | 16n | 32n | 8192n | 131072n | 268435456n | 536870912n | (1n << 40n);
+function checkVerifyRole(access, roleId) {
+  if (!roleId) return null;
+  const role = access.guild.roles.find((r) => r.id === roleId);
+  if (!role || roleId === access.guild.id) return 'Nie ma takiej roli na tym serwerze.';
+  if (role.managed) return 'To rola bota albo integracji. Wybierz zwykłą rolę.';
+  if (BigInt(role.permissions) & RISKY_PERMS) return `Rola **${cleanName(role.name)}** ma uprawnienia administracji. Dla bezpieczeństwa wybierz rolę bez nich.`;
+  if (!access.canRoles) return 'Bot weryfikacji nie ma uprawnienia **Zarządzanie rolami**.';
+  if (role.position >= access.top) return `Przesuń rolę bota weryfikacji wyżej niż **${cleanName(role.name)}** (Ustawienia serwera → Role).`;
+  return null;
+}
+
+/** Nazwa bez znaków, które psują wygląd wiadomości. */
+const cleanName = (v) => String(v ?? '').replace(/[`*_~|<>@#[\]()\\\n\r]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'bez nazwy';
+const accountAge = (userId) => Date.now() - (Number(BigInt(userId) >> 22n) + 1420070400000);
+const regionNames = new Intl.DisplayNames(['pl'], { type: 'region' });
+const countryName = (iso) => {
+  if (!/^[A-Z]{2}$/.test(iso ?? '')) return 'nieznany';
+  try {
+    return regionNames.of(iso) ?? iso;
+  } catch {
+    return iso;
+  }
+};
+const flagOf = (iso) => (/^[A-Z]{2}$/.test(iso ?? '') ? String.fromCodePoint(...[...iso].map((l) => 0x1f1a5 + l.charCodeAt(0))) : '🏳️');
+/** Kod kraju z kodu albo polskiej nazwy, np. „Niemcy” → DE. Stare kody (DD, UK) zamieniamy na obecne. */
+function countryCode(value) {
+  const v = String(value).trim().toLowerCase();
+  const known = (iso) => iso !== 'ZZ' && regionNames.of(iso) !== iso && new Intl.Locale(`und-${iso}`).region;
+  if (/^[a-z]{2}$/.test(v)) return known(v.toUpperCase()) || null;
+  for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {
+    const iso = String.fromCharCode(a, b);
+    if (countryName(iso).toLowerCase() === v && known(iso)) return known(iso);
+  }
+  return null;
+}
+
+// ─── Kraj, dostawca i VPN ──────────────────────────────────────────────
+
+const ipInfoCache = new Map();
+/** Dane o adresie z proxycheck.io (darmowy klucz: config.json → weryfikacja.proxycheckKey). Brak odpowiedzi = nie sprawdzono. */
+async function ipInfo(ip) {
+  const known = ipInfoCache.get(ip);
+  if (known && known.until > Date.now()) return known.info;
+  const info = { country: null, net: null, vpn: null };
+  try {
+    const key = verifyConfig.proxycheckKey ? `&key=${encodeURIComponent(verifyConfig.proxycheckKey)}` : '';
+    const data = await getJson(`https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1${key}`, { timeout: 5000 });
+    const entry = data?.[ip] ?? Object.values(data ?? {}).find((v) => v && typeof v === 'object');
+    if (!entry) throw new Error(`status ${data?.status ?? '-'}`);
+    info.country = /^[A-Z]{2}$/.test(entry.isocode ?? '') ? entry.isocode : null;
+    info.net = [entry.provider, entry.asn].filter(Boolean).join(' ').slice(0, 80) || null;
+    info.vpn = entry.proxy === undefined ? null : entry.proxy === 'yes';
+    if (ipInfoCache.size > 5000) ipInfoCache.clear();
+    ipInfoCache.set(ip, { info, until: Date.now() + 3600_000 });
+  } catch (err) {
+    warnOnce('proxycheck', `⚠️ Weryfikacja: nie sprawdzono kraju i VPN (${String(err.message).replace(ip, 'adres')}).`);
+  }
+  return info;
+}
+
+// ─── Decyzja, zapis osoby, usuwanie ────────────────────────────────────
+
+const twinsOf = (bot, userId, mark) => Object.entries(bot.members).filter(([id, m]) => id !== userId && m.ip === mark).map(([id]) => id);
+/** null = wpuszczamy, inaczej [powód do logów, tekst dla osoby]. */
+function verifyRefusal(bot, userId, mark, info) {
+  const bl = bot.blacklist;
+  const blocked = 'Właściciel serwera nie wpuszcza tego konta albo sieci. Jeśli to pomyłka, napisz do administracji serwera.';
+  if (bl.users[userId]) return ['osoba na blackliście', blocked];
+  if (bl.ips[mark]) return ['adres IP na blackliście', blocked];
+  if (info.country && bl.countries.includes(info.country)) return [`kraj na blackliście (${info.country})`, blocked];
+  if (info.net && bl.networks.some((n) => info.net.toLowerCase().includes(n.toLowerCase()))) return ['dostawca na blackliście', blocked];
+  if (bot.rules.vpn && info.vpn) return ['VPN lub proxy', 'Wyłącz VPN albo proxy i spróbuj jeszcze raz.'];
+  if (bot.rules.alts && twinsOf(bot, userId, mark).length) return ['drugie konto z tego samego adresu', 'Z tego połączenia ktoś już się zweryfikował. Jeśli to pomyłka, napisz do administracji serwera.'];
+  if (bot.rules.minAge && accountAge(userId) < bot.rules.minAge * DAY) return [`konto młodsze niż ${bot.rules.minAge} dni`, `Twoje konto na Discordzie musi mieć co najmniej ${bot.rules.minAge} dni.`];
+  return null;
+}
+const memberPlace = (bot, userId, what) => `${bot.id}:${userId}:${what}`;
+function storeTokens(bot, userId, member, data) {
+  Object.assign(member, {
+    access: seal(data.access_token, memberPlace(bot, userId, 'access')),
+    refresh: seal(data.refresh_token, memberPlace(bot, userId, 'refresh')),
+    until: Date.now() + (Number(data.expires_in) || 604800) * 1000,
+    dead: false,
+  });
+  saveVerify(bot);
+}
+/** Cofnięcie zgody w Discordzie. Unieważnia wszystkie tokeny osoby w tej aplikacji, więc nie robimy tego, gdy korzysta z niej jeszcze inny bot. */
+async function revokeVerify(bot, userId, token) {
+  const { appId } = verifyApp(bot);
+  const shared = [...verifyBots.values()].some((o) => o.id !== bot.id && verifyApp(o).appId === appId && o.members[userId]);
+  if (!token || shared) return false;
+  return verifyRest('POST', '/oauth2/token/revoke', { auth: verifyBasic(appId, verifyClientSecret(bot)), form: { token } }).then(() => true, () => false);
+}
+async function forgetMember(bot, userId) {
+  const m = bot.members[userId];
+  if (!m) return false;
+  delete bot.members[userId];
+  saveVerify(bot);
+  return { revoked: await revokeVerify(bot, userId, unseal(m.refresh, memberPlace(bot, userId, 'refresh'))) };
+}
+
+/** Ważny token osoby. Wygasły jest odświeżany, a cofnięta zgoda oznacza wpis jako nieaktywny (null). */
+async function memberAccess(bot, userId, force = false) {
+  const m = bot.members[userId];
+  if (!m || m.dead) return null;
+  if (!force && m.until > Date.now() + 60_000) {
+    const token = unseal(m.access, memberPlace(bot, userId, 'access'));
+    if (token) return token;
+  }
+  const refresh = unseal(m.refresh, memberPlace(bot, userId, 'refresh'));
+  try {
+    if (!refresh) throw Object.assign(new Error('nieczytelny token'), { oauth: 'invalid_grant' });
+    const data = await verifyRest('POST', '/oauth2/token', { auth: verifyBasic(verifyApp(bot).appId, verifyClientSecret(bot)), form: { grant_type: 'refresh_token', refresh_token: refresh } });
+    storeTokens(bot, userId, m, data);
+    return data.access_token;
+  } catch (err) {
+    if (err.oauth !== 'invalid_grant') throw err;
+    m.dead = true;
+    saveVerify(bot);
+    return null;
+  }
+}
+
+/** Dodaje jedną osobę na serwer: added | already | dead | full (limit 100 serwerów) | banned | error. Brak uprawnień bota = wyjątek. */
+async function pullMember(bot, guildId, userId, roles = []) {
+  for (const retry of [false, true]) {
+    const token = await memberAccess(bot, userId, retry);
+    if (!token) return 'dead';
+    try {
+      const added = await verifyBotRest(bot, 'PUT', `/guilds/${guildId}/members/${userId}`, { json: { access_token: token, ...(roles.length ? { roles } : {}) } });
+      return added ? 'added' : 'already';
+    } catch (err) {
+      if (err.code === 30001) return 'full';
+      if (err.code === 40007) return 'banned';
+      if (err.code === 50025 && !retry) continue;
+      if (err.code === 50025) return 'dead';
+      if (err.code === 50013 || err.code === 50001 || err.status === 401 || err.code === 10004) throw userError('Bot weryfikacji stracił dostęp do tego serwera albo nie ma prawa **Tworzenie zaproszeń**.');
+      return 'error';
+    }
+  }
+  return 'error';
+}
+
+async function verifyRole(bot, userId) {
+  if (!bot.roleId) return true;
+  try {
+    await verifyBotRest(bot, 'PUT', `/guilds/${bot.guildId}/members/${userId}/roles/${bot.roleId}`, { reason: 'Weryfikacja' });
+    return true;
+  } catch (err) {
+    if (err.code !== 10007) return false; // 10007 = osoby nie ma na serwerze
+    return ['added', 'already'].includes(await pullMember(bot, bot.guildId, userId, [bot.roleId]).catch(() => 'error'));
+  }
+}
+
+/** Wpis na kanał logów albo webhook właściciela. */
+async function sendVerifyLog(bot, heading, lines, color = colors.brand) {
+  const embed = { title: heading.slice(0, 200), description: lines.filter(Boolean).join('\n').slice(0, 3500), color, timestamp: new Date().toISOString(), footer: { text: bot.name } };
+  const body = { embeds: [embed], allowed_mentions: { parse: [] } };
+  try {
+    const hook = bot.logs.webhook ? unseal(bot.logs.webhook, `${bot.id}:webhook`) : null;
+    if (hook) await verifyRest('POST', `/webhooks/${hook}`, { json: body });
+    else if (bot.logs.channelId) await verifyBotRest(bot, 'POST', `/channels/${bot.logs.channelId}/messages`, { json: body });
+  } catch (err) {
+    bot.logs.problem = `${err.message}, ${dayKey()}`;
+    if (err.status === 404) bot.logs.webhook = null;
+    saveVerify(bot);
+  }
+}
+
+// ─── Strona (za nginx) ─────────────────────────────────────────────────
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+const hexOf = (v, fallback = '#00b0f4') => (/^#[0-9a-f]{6}$/i.test(v ?? '') ? v : fallback);
+/** Czarny albo biały napis na danym kolorze, zależnie od tego, który jest czytelniejszy. */
+function inkOn(hex) {
+  const [r, g, b] = [1, 3, 5].map((n) => parseInt(hex.slice(n, n + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.3 ? '#08111a' : '#ffffff';
+}
+/** Strona weryfikacji. main i foot to gotowy HTML, reszta jest zabezpieczana tutaj. */
+function verifyPage({ bot = null, heading, main, button = null, foot = '', nonce, status = null }) {
+  const color = hexOf(bot?.design.color);
+  const image = (url, cls) => (url ? `<img class="${cls}" src="${esc(url)}" alt="" referrerpolicy="no-referrer">` : '');
+  return `<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="color-scheme" content="dark"><title>${esc(heading)}</title><style nonce="${nonce}">
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:#0c1118;color:#dbe4ee;font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{width:100%;max-width:460px;background:#141b25;border:1px solid #243040;border-top:3px solid ${color};border-radius:14px;overflow:hidden}
+.top{display:block;width:100%;max-height:170px;object-fit:cover}.in{padding:26px 24px 22px}.logo{width:64px;height:64px;border-radius:16px;object-fit:cover;margin-bottom:14px;display:block}
+h1{font-size:23px;line-height:1.25;margin:0 0 10px;color:#fff;text-wrap:balance;overflow-wrap:anywhere}p{margin:0 0 12px;overflow-wrap:anywhere}ul{margin:0 0 18px;padding:0;list-style:none;border-top:1px solid #243040}li{padding:11px 0;border-bottom:1px solid #243040;font-size:15px;color:#b6c3d1}li b{color:#eef4fa;font-weight:600}
+.go{display:block;text-align:center;text-decoration:none;font-weight:650;padding:13px 16px;border-radius:10px;background:${color};color:${inkOn(color)}}.go:hover{filter:brightness(1.08)}.go:focus-visible,a:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.bad h1{color:#ff8b8d}.good h1{color:#7fe0a4}footer{margin-top:18px;font-size:13px;color:#8595a6;display:flex;gap:14px;flex-wrap:wrap}footer a{color:#a9b8c8}
+</style></head><body><main class="${status === 'ok' ? 'good' : status === 'no' ? 'bad' : ''}">${image(verifyImageUrl(bot, 'banner'), 'top')}<div class="in">${image(verifyImageUrl(bot, 'logo'), 'logo')}<h1>${esc(heading)}</h1>${main}${button ? `<a class="go" href="${esc(button[1])}">${esc(button[0])}</a>` : ''}<footer>${foot}<span>${esc(brand.name)}</span></footer></div></main></body></html>`;
+}
+
+const verifyHits = new Map();
+/** Prosty limit: max zapytań w oknie ms dla danego klucza. */
+function tooMany(key, max, ms) {
+  const now = Date.now();
+  if (verifyHits.size > 20_000) for (const [k, v] of verifyHits) if (v.until < now) verifyHits.delete(k);
+  let hit = verifyHits.get(key);
+  if (!hit || hit.until < now) verifyHits.set(key, (hit = { n: 0, until: now + ms }));
+  return ++hit.n > max;
+}
+
+const usedStates = new Map();
+const signState = (body) => createHmac('sha256', verifySecrets().state).update(body).digest('base64url');
+/** Podpisany `state` ważny 10 minut i związany z ciasteczkiem tej przeglądarki. */
+function newState(botId, mode, cookie) {
+  const body = Buffer.from(JSON.stringify([botId, mode, Date.now() + verifyRules.stateMinutes * 60_000, signState(`c|${cookie}`).slice(0, 22), randomBytes(9).toString('base64url')])).toString('base64url');
+  return `${body}.${signState(body)}`;
+}
+function readState(state, cookie) {
+  const [body, sign, extra] = String(state ?? '').split('.');
+  if (!body || !sign || extra !== undefined || !safeEqual(sign, signState(body))) return null;
+  const [botId, mode, until, mark] = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  if (until < Date.now() || !cookie || !safeEqual(mark, signState(`c|${cookie}`).slice(0, 22)) || usedStates.has(sign)) return null;
+  for (const [k, v] of usedStates) if (v < Date.now()) usedStates.delete(k);
+  usedStates.set(sign, until);
+  return { botId, mode };
+}
+
+const VERIFY_COOKIE = '__Host-tbw';
+const cookieOf = (req) => new RegExp(`(?:^|;\\s*)${VERIFY_COOKIE}=([\\w-]{20,64})(?:;|$)`).exec(req.headers.cookie ?? '')?.[1] ?? null;
+
+async function verifyHttp(req, res) {
+  const nonce = randomBytes(12).toString('base64url');
+  const send = (status, html, headers = {}) => {
+    res.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; img-src 'self' https://cdn.discordapp.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      'Strict-Transport-Security': 'max-age=31536000',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'no-referrer',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Cache-Control': 'no-store',
+      ...headers,
+    });
+    res.end(req.method === 'HEAD' ? undefined : html);
+  };
+  const page = (status, heading, message, { bot = null, tone = 'no', button = null, foot = '', headers } = {}) =>
+    send(status, verifyPage({ bot, heading, main: `<p>${esc(message)}</p>`, button, foot, nonce, status: tone }), headers);
+
+  if (!['GET', 'HEAD'].includes(req.method)) return page(405, 'Tego tu nie ma', 'Ta strona służy tylko do weryfikacji.');
+  // Sprawdzenie dla skryptu instalacyjnego: bez żadnych danych.
+  if (req.url === '/zdrowie') return send(200, 'ok', { 'Content-Type': 'text/plain; charset=utf-8' });
+  // Bez klucza od nginx nie wierzymy nagłówkom z adresem IP i nie odpowiadamy na nieszyfrowanym porcie.
+  if (!safeEqual(req.headers['x-tb-klucz'], verifyConfig.kluczProxy)) return page(403, 'Wejdź przez https', 'Ten adres działa tylko przez bezpieczne połączenie.');
+  const ip = String(req.headers['x-real-ip'] ?? '').replace(/^::ffff:(?=\d+\.)/i, '');
+  if (!isIP(ip)) return page(400, 'Coś poszło nie tak', 'Odśwież stronę i spróbuj jeszcze raz.');
+  const wait = { headers: { 'Retry-After': '120' } };
+  // Limity z zapasem: w sieci komórkowej wiele osób ma jeden wspólny adres.
+  if (tooMany(`w|${ipScope(ip)}`, 240, 60_000)) return page(429, 'Za dużo prób', 'Poczekaj dwie minuty i odśwież stronę.', wait);
+
+  let url;
+  try {
+    url = new URL(req.url, 'https://strona.test');
+  } catch {
+    return page(400, 'Zły adres', 'Skopiuj link jeszcze raz.');
+  }
+  if (url.pathname === '/prywatnosc') {
+    const main = `<ul><li><b>Co zapisujemy:</b> ID i nazwę konta Discord, datę weryfikacji, kraj, nazwę dostawcy internetu, informację o VPN i zaszyfrowany token Discorda.</li><li><b>Adres IP:</b> nie zapisujemy go. Trzymamy tylko skrót, z którego nie da się go odczytać. Kraj i VPN sprawdza usługa proxycheck.io.</li><li><b>Czego nie widzimy:</b> hasła, e-maila ani wiadomości.</li><li><b>Po co:</b> żeby nadać rolę, chronić serwer i dodać Cię do zapasowego albo nowego serwera tych samych właścicieli. Danych nie sprzedajemy.</li><li><b>Kto to widzi:</b> właściciel serwera, na którym się weryfikujesz. Tokena nie widzi nikt.</li><li><b>Jak usunąć:</b> link „Usuń moje dane” na stronie weryfikacji albo Discord → Ustawienia → Autoryzowane aplikacje. Kopie zapasowe kasują się same po 7 dniach.</li></ul>`;
+    return send(200, verifyPage({ heading: 'Prywatność', main, nonce }));
+  }
+
+  const route = /^\/w\/([a-z0-9]{6,20})(?:\/(start|usun|logo|baner))?$/.exec(url.pathname);
+  if (route) {
+    const bot = verifyBots.get(route[1]);
+    if (!bot || bot.suspended || !verifyApp(bot).appId) return page(404, 'Ta weryfikacja nie działa', 'Link jest nieaktualny albo właściciel wyłączył weryfikację.');
+    if (['logo', 'baner'].includes(route[2])) {
+      const what = route[2] === 'logo' ? 'logo' : 'banner';
+      if (!verifyImageUrl(bot, what)?.startsWith('/')) return page(404, 'Tego tu nie ma', 'Nie ma takiego obrazka.');
+      return send(200, readFileSync(verifyImageFile(bot, what)), { 'Content-Type': `image/${bot.design[what].replace('jpg', 'jpeg')}`, 'Cache-Control': 'public, max-age=3600' });
+    }
+    if (route[2]) {
+      if (tooMany(`s|${ipScope(ip)}`, 60, 600_000)) return page(429, 'Za dużo prób', 'Poczekaj kilka minut i spróbuj jeszcze raz.', { bot, ...wait });
+      const cookie = randomBytes(24).toString('base64url');
+      const remove = route[2] === 'usun';
+      const target = `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: verifyApp(bot).appId, response_type: 'code', redirect_uri: verifyRedirect(), scope: remove ? 'identify' : 'identify guilds.join', state: newState(bot.id, remove ? 'usun' : 'wejdz', cookie), prompt: remove ? 'none' : 'consent' })}`;
+      return send(302, '', { Location: target, 'Set-Cookie': `${VERIFY_COOKIE}=${cookie}; Path=/; Max-Age=${verifyRules.stateMinutes * 60}; Secure; HttpOnly; SameSite=Lax` });
+    }
+    const main = `<p>${esc(bot.design.text)}</p><ul><li><b>Zobaczymy:</b> nazwę i ID Twojego konta. Nie widzimy hasła, e-maila ani wiadomości.</li><li><b>Zgadzasz się</b>, że bot może dodać Cię do serwera ${esc(bot.guildName)} oraz do zapasowego albo nowego serwera tych samych właścicieli.</li><li><b>Zgodę cofniesz</b> w każdej chwili: linkiem na dole albo w ustawieniach Discorda.</li></ul>`;
+    return send(200, verifyPage({ bot, heading: bot.design.title, main, button: ['Zweryfikuj się przez Discord', `/w/${bot.id}/start`], foot: `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>`, nonce }));
+  }
+  if (url.pathname === '/oauth/callback') {
+    if (tooMany(`c|${ipScope(ip)}`, 60, 600_000)) return page(429, 'Za dużo prób', 'Poczekaj kilka minut i spróbuj jeszcze raz.', wait);
+    const clear = { 'Set-Cookie': `${VERIFY_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax` };
+    const state = readState(url.searchParams.get('state'), cookieOf(req));
+    const bot = state && verifyBots.get(state.botId);
+    if (!bot || bot.suspended) return page(400, 'Link stracił ważność', 'Wróć na Discorda i kliknij przycisk weryfikacji jeszcze raz.', { headers: clear });
+    const again = ['Spróbuj jeszcze raz', `/w/${bot.id}`];
+    const code = url.searchParams.get('code');
+    if (!code || url.searchParams.get('error')) return page(400, 'Weryfikacja przerwana', 'Bez zgody w Discordzie nie możemy Cię zweryfikować.', { bot, button: again, headers: clear });
+    const r = await finishVerify(bot, state.mode, code, ip);
+    return page(r.ok ? 200 : 403, r.heading, r.message, { bot, tone: r.ok ? 'ok' : 'no', button: r.ok ? r.button : r.retry ? again : null, foot: r.ok && state.mode === 'wejdz' ? `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>` : '', headers: clear });
+  }
+  return page(404, 'Tego tu nie ma', 'Sprawdź, czy link jest cały.');
+}
+
+/** Osoba wróciła z Discorda: sprawdzenie, zapis, rola, serwer zapasowy i log. */
+async function finishVerify(bot, mode, code, ip) {
+  const { appId } = verifyApp(bot);
+  let tokens;
+  let user;
+  try {
+    tokens = await verifyRest('POST', '/oauth2/token', { auth: verifyBasic(appId, verifyClientSecret(bot)), form: { grant_type: 'authorization_code', code, redirect_uri: verifyRedirect() } });
+    user = await verifyRest('GET', '/users/@me', { auth: `Bearer ${tokens.access_token}` });
+  } catch (err) {
+    console.warn(`Weryfikacja ${bot.id}: logowanie nie wyszło (${err.message}${err.oauth ? `, ${err.oauth}` : ''}).`);
+    return { ok: false, retry: true, heading: 'Nie udało się', message: 'Discord nie potwierdził logowania. Spróbuj jeszcze raz.' };
+  }
+  if (!/^\d{17,20}$/.test(user?.id ?? '')) return { ok: false, retry: true, heading: 'Nie udało się', message: 'Discord nie podał danych konta. Spróbuj jeszcze raz.' };
+  const name = cleanName(user.global_name || user.username);
+  if (mode === 'usun') {
+    const had = await forgetMember(bot, user.id);
+    if (!had) {
+      await revokeVerify(bot, user.id, tokens.access_token);
+      return { ok: true, heading: 'Nie mamy Twoich danych', message: 'Na tej weryfikacji nie ma Twojego wpisu.' };
+    }
+    // Osoba prosi o usunięcie danych, więc znika też z historii (zostają same liczby).
+    for (const e of bot.events) if (e.userId === user.id) Object.assign(e, { userId: undefined, name: 'usunięta osoba', country: undefined });
+    verifyEvent(bot, 'del', { name: 'na prośbę osoby' });
+    return { ok: true, heading: 'Dane usunięte', message: `Twój wpis jest skasowany i ta weryfikacja nie doda Cię już do żadnego serwera.${had.revoked ? ' Zgoda w Discordzie jest cofnięta.' : ' Zgodę w Discordzie możesz jeszcze cofnąć w Ustawieniach → Autoryzowane aplikacje.'}` };
+  }
+  const scopes = String(tokens.scope ?? '').split(' ');
+  if (!scopes.includes('guilds.join') || !tokens.refresh_token) return { ok: false, retry: true, heading: 'Brakuje zgody', message: 'Do weryfikacji potrzebna jest zgoda na dodanie do serwera. Spróbuj jeszcze raz.' };
+  const info = await ipInfo(ip);
+  const mark = ipMark(bot, ip);
+  const place = `${flagOf(info.country)} ${countryName(info.country)}${info.net ? ` • ${cleanName(info.net)}` : ''} • VPN: ${info.vpn === null ? 'nie sprawdzono' : info.vpn ? 'tak' : 'nie'}`;
+  const person = `<@${user.id}> (${name}, \`${user.id}\`)`;
+  const refusal = verifyRefusal(bot, user.id, mark, info);
+  if (refusal) {
+    // Osoba zweryfikowana wcześniej zachowuje wpis (np. dziś wchodzi z VPN), nowa nie zostawia żadnego tokena.
+    if (!bot.members[user.id]) await revokeVerify(bot, user.id, tokens.access_token);
+    verifyEvent(bot, 'no', { userId: user.id, name, reason: refusal[0], country: info.country, vpn: Boolean(info.vpn) });
+    sendVerifyLog(bot, '❌ Odmowa', [person, `Powód: **${refusal[0]}**`, place], colors.danger).catch(() => {});
+    return { ok: false, heading: 'Nie możemy Cię wpuścić', message: refusal[1], retry: refusal[0] === 'VPN lub proxy' };
+  }
+  const old = bot.members[user.id];
+  const member = (bot.members[user.id] = { name, at: Date.now(), first: old?.first ?? Date.now(), ip: mark, country: info.country, net: info.net, vpn: info.vpn, note: old?.note ?? null });
+  storeTokens(bot, user.id, member, tokens);
+  verifyEvent(bot, 'ok', { userId: user.id, name, country: info.country, vpn: Boolean(info.vpn) });
+  const role = await verifyRole(bot, user.id);
+  let extra = null;
+  if (bot.autoAdd && bot.backupGuildId) extra = await pullMember(bot, bot.backupGuildId, user.id).catch(() => 'error');
+  const twins = twinsOf(bot, user.id, mark);
+  sendVerifyLog(bot, '✅ Zweryfikowano', [person, `Konto założone: <t:${Math.floor((Date.now() - accountAge(user.id)) / 1000)}:R>`, place, twins.length ? `⚠️ Ten sam adres: ${twins.slice(0, 5).map((id) => `<@${id}>`).join(', ')}` : null, bot.roleId && !role ? '⚠️ Nie nadałem roli. Sprawdź, czy rola bota jest wyżej i czy ma prawo **Zarządzanie rolami**.' : null, extra ? `Serwer zapasowy: ${pullWords[extra]}` : null], role ? colors.success : colors.warning).catch(() => {});
+  return {
+    ok: true,
+    heading: 'Gotowe, witaj!',
+    message: role ? `Konto ${name} jest zweryfikowane. Możesz wrócić na serwer.` : `Konto ${name} jest zweryfikowane, ale nie udało się nadać roli. Napisz do administracji serwera.`,
+    button: bot.rules.redirect ? ['Wróć na serwer', bot.rules.redirect] : ['Otwórz Discorda', `https://discord.com/channels/${bot.guildId}`],
+  };
+}
+const pullWords = { added: 'dodano', already: 'już tam jest', dead: 'zgoda cofnięta', full: 'ma limit serwerów', banned: 'ma bana', error: 'błąd Discorda' };
+
+let verifyServer = null;
+function startVerifyServer(port, host = '0.0.0.0') {
+  verifyServer = createServer({ maxHeaderSize: 8192, headersTimeout: 10_000, requestTimeout: 15_000, keepAliveTimeout: 5_000 }, (req, res) => {
+    req.resume();
+    verifyHttp(req, res).catch((err) => {
+      console.error('Weryfikacja (strona):', err.message);
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Chwilowy błąd. Spróbuj jeszcze raz.');
+    });
+  });
+  verifyServer.maxConnections = 400;
+  return new Promise((resolve, reject) => {
+    verifyServer.on('error', (err) => (console.error('Weryfikacja (serwer):', err.message), reject(err)));
+    verifyServer.listen(port, host, () => resolve(verifyServer.address().port));
+  });
+}
+
+/** Sprawdza wspólnego bota. Gdy Discord akurat nie odpowiada, ponawia co 5 minut. */
+async function connectSharedVerify() {
+  if (!verifyConfig.token || !verifyConfig.clientSecret) return;
+  try {
+    const app = await checkVerifyApp(verifyConfig.token, verifyConfig.clientSecret);
+    verifyShared = { appId: app.appId, userId: app.userId };
+    if (!app.redirects.includes(verifyRedirect())) console.warn(`⚠️ Weryfikacja: dodaj w Developer Portal → OAuth2 → Redirects adres ${verifyRedirect()} (bot ${app.name}).`);
+  } catch (err) {
+    console.warn(`⚠️ Weryfikacja: wspólny bot nie działa (${err.message}).`);
+    if (!err.userFacing) setTimeout(connectSharedVerify, 5 * 60_000).unref();
+  }
+}
+
+/** Start modułu po zalogowaniu TanieBoty. Brak konfiguracji = panel mówi, że jest w przygotowaniu, reszta bota działa normalnie. */
+async function startVerify() {
+  loadVerifyBots();
+  if (!verifySite() && !verifyBots.size) return;
+  const problem = verifyProblem();
+  if (problem) return console.warn(`⚠️ Weryfikacja wyłączona: ${problem}.`);
+  verifySecrets();
+  const port = Number(verifyConfig.port || process.env.SERVER_PORT);
+  if (!port) return console.warn('⚠️ Weryfikacja wyłączona: brak `port` w config.json → weryfikacja.');
+  await startVerifyServer(port);
+  await connectSharedVerify();
+  const people = [...verifyBots.values()].reduce((n, bot) => n + Object.keys(bot.members).length, 0);
+  console.log(`🔐 Weryfikacja: ${verifySite()} (port ${port}) • botów: ${verifyBots.size} • osób: ${people} • wspólny bot: ${verifyShared ? 'tak' : 'nie'}`);
+}
+
+// ─── Pull ──────────────────────────────────────────────────────────────
+
+const verifyPulls = new Map();
+/** Osoby do dodania: aktywne, bez blokady, według filtrów, najnowsze najpierw. */
+const pullList = (bot, { country = null, days = null, limit = null } = {}) =>
+  Object.entries(bot.members)
+    .filter(([id, m]) => !m.dead && !bot.blacklist.users[id] && (!country || m.country === country) && (!days || m.at > Date.now() - days * DAY))
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, limit ?? Infinity)
+    .map(([id]) => id);
+/** Najwyżej kilka różnych serwerów docelowych w tygodniu: Pull ma odzyskiwać społeczność, a nie zapełniać cudze serwery. */
+function pullTargetAllowed(bot, guildId) {
+  const recent = (bot.targets ??= []).filter((t) => t.at > Date.now() - 7 * DAY);
+  bot.targets = recent;
+  if (guildId === bot.guildId || guildId === bot.backupGuildId || recent.some((t) => t.guildId === guildId)) return true;
+  if (recent.length >= verifyRules.targetsPerWeek) return false;
+  recent.push({ guildId, at: Date.now() });
+  saveVerify(bot);
+  return true;
+}
+const pullSummary = (job) =>
+  [
+    row('Serwer', `**${job.guildName}**`),
+    row('Postęp', `**${job.done}/${job.list.length}**`),
+    row('✅ Dodane', `\`${job.added}\``),
+    row('👥 Już na serwerze', `\`${job.already}\``),
+    row('💤 Cofnięta zgoda', `\`${job.dead}\``),
+    job.full ? row('📦 Limit serwerów u osoby', `\`${job.full}\``) : null,
+    job.banned ? row('🚫 Mają bana', `\`${job.banned}\``) : null,
+    job.error ? row('⚠️ Błędy Discorda', `\`${job.error}\``) : null,
+  ].filter(Boolean);
+async function runPull(bot, job, onProgress) {
+  let shown = Date.now();
+  try {
+    for (const userId of job.list) {
+      if (job.stop) break;
+      const result = await pullMember(bot, job.guildId, userId);
+      job[result]++;
+      job.done++;
+      if (Date.now() - shown > 8000) {
+        shown = Date.now();
+        await onProgress(job).catch(() => {});
+      }
+      await hostingDelay(600);
+    }
+  } catch (err) {
+    job.failed = err.userFacing ? err.message : 'Discord przerwał dodawanie. Spróbuj za kilka minut, osoby już dodane zostaną pominięte.';
+    if (!err.userFacing) console.warn(`Pull ${bot.id}: ${err.message}`);
+  } finally {
+    verifyPulls.delete(bot.id);
+  }
+  job.finished = true;
+  verifyEvent(bot, 'pull', { name: job.guildName, count: job.added });
+  sendVerifyLog(bot, '🚀 Pull zakończony', [...pullSummary(job), job.failed ? `⚠️ ${job.failed}` : null], job.failed ? colors.warning : colors.success).catch(() => {});
+}
+
+// ─── Panel na Discordzie ───────────────────────────────────────────────
+
+const verifySections = {
+  dash: ['Dashboard', '📊', 'Zweryfikowani, wykres, kraje, VPN i odmowy'],
+  people: ['Ludzie', '👥', 'Lista osób, blokada, notatka, usunięcie'],
+  pull: ['Pull', '🚀', 'Dodaj zweryfikowane osoby na nowy serwer'],
+  black: ['Blacklista', '🚫', 'Osoby, adresy, kraje i dostawcy'],
+  logs: ['Logi', '📜', 'Historia, kanał logów albo webhook'],
+  page: ['Wygląd strony', '🎨', 'Tytuł, opis, kolor, logo i baner'],
+  msg: ['Wiadomość na serwerze', '📨', 'Panel z przyciskiem „Zweryfikuj się”'],
+  rules: ['Zabezpieczenia', '🛡️', 'VPN, drugie konta, wiek konta'],
+  bot: ['Ustawienia bota', '⚙️', 'Serwer, rola, token, usunięcie'],
+  links: ['Linki', '🔗', 'Link weryfikacji i dodania bota'],
+  mine: ['Moje boty', '🤖', 'Przełącz się na innego bota'],
+  new: ['Utwórz bota weryfikacji', '➕', 'Nasz bot albo Twój własny'],
+  help: ['Jak to działa?', '💡', 'Cztery kroki od zera do Pulla'],
+};
+const verifySectionOptions = () => Object.entries(verifySections).map(([value, [label, emoji, description]]) => ({ label, value, description, emoji: selectEmoji(emoji) }));
+
+function verifyOwnersPanel(g, logo) {
+  const b = box();
+  header(
+    b,
+    [
+      title('Boty weryfikacji', '🔐'),
+      '>>> ' +
+        [
+          point('**Twoja weryfikacja przez Discorda** za darmo: strona z Twoim wyglądem, rola po zalogowaniu i lista osób.'),
+          point('**Stracisz serwer?** Dodasz na nowy wszystkich, którzy się na to zgodzili.'),
+          point('Wybierz część panelu z menu. Widzisz ją tylko Ty.'),
+        ].join('\n'),
+    ].join('\n'),
+    logo,
+  );
+  sep(b);
+  text(
+    b,
+    [
+      `### 📋 ${x} Co masz w panelu`,
+      point('**Dashboard:** zweryfikowani, wykres, kraje, VPN i odmowy z 7, 30 albo 90 dni.'),
+      point('**Ludzie:** blokada, notatka, usunięcie i dodanie jednej osoby.'),
+      point('**Pull:** wszyscy, wybrany kraj albo tylko najnowsi. Do tego auto-dodawanie na serwer zapasowy.'),
+      point('**Blacklista:** osoby, adresy, kraje i dostawcy internetu.'),
+      point('**Zabezpieczenia:** blokada VPN, drugich kont i zbyt młodych kont.'),
+      point('**Wygląd i logi:** strona, wiadomość na serwerze, kanał logów albo webhook.'),
+    ].join('\n'),
+  );
+  text(b, `-# 🔒 ${x} Tokeny są zaszyfrowane, a adresów IP nie zapisujemy. Do ${verifyRules.botsPerUser} botów na osobę.`);
+  banner(b, bannerUrl(g, 'weryfikacje'));
+  sep(b);
+  b.addActionRowComponents((r) => r.setComponents(new StringSelectMenuBuilder().setCustomId('wf:menu').setPlaceholder('Otwórz panel swojego bota').addOptions(verifySectionOptions())));
+  sep(b);
+  footer(b);
+  return b;
+}
+
+const verifyButton = (id, label, emoji, look = ButtonStyle.Secondary, disabled = false) => {
+  const button = new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(look).setDisabled(disabled);
+  return emoji ? button.setEmoji(emoji) : button;
+};
+const linkButton = (label, emoji, url) => new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel(label).setEmoji(emoji).setURL(url);
+const addRow = (b, ...items) => b.addActionRowComponents((r) => r.setComponents(...items));
+const verifyBoxOf = (section, bot) => {
+  const b = box(bot.suspended ? colors.danger : colors.brand);
+  text(b, [title(verifySections[section][0], verifySections[section][1]), `-# 🔐 ${x} ${bot.name} • ${bot.guildName}${bot.suspended ? ' • wyłączony przez administrację' : ''}`].join('\n'));
+  sep(b);
+  return b;
+};
+/** Menu części panelu pod każdym widokiem i stopka. */
+function verifyNav(b, bot) {
+  sep(b);
+  addRow(b, new StringSelectMenuBuilder().setCustomId(`wf:nav:${bot.id}`).setPlaceholder('Przejdź do innej części').addOptions(verifySectionOptions()));
+  footer(b);
+  return b;
+}
+
+const verifyHelpView = () => {
+  const b = box();
+  text(
+    b,
+    [
+      title('Jak to działa', '💡'),
+      '>>> ' +
+        [
+          '**1.** Utwórz bota: nasz (dodajesz go przyciskiem na serwer) albo własny, z Twoją nazwą i awatarem.',
+          '**2.** Podaj ID serwera i rolę dla zweryfikowanych. Rola bota musi być wyżej niż ta rola.',
+          '**3.** Wyślij panel weryfikacji na kanał. Osoby klikają **Zweryfikuj się**, logują się przez Discorda i dostają rolę.',
+          '**4.** Gdy stracisz serwer, zrób nowy, dodaj na niego bota i użyj **Pull**.',
+        ].join('\n'),
+    ].join('\n'),
+  );
+  sep(b);
+  text(b, ['-# ⚠️ Pull działa tylko dla osób, które same się zweryfikowały. Każda może cofnąć zgodę, wtedy jej wpis jest nieaktywny.', `-# 🛡️ Dodasz osoby tylko na serwer, na którym jesteś administratorem, najwyżej na ${verifyRules.targetsPerWeek} nowe serwery w tygodniu.`].join('\n'));
+  addRow(b, verifyButton('wf:new', 'Utwórz bota', '➕', ButtonStyle.Primary));
+  footer(b);
+  return b;
+};
+
+function verifyNewView(section = null) {
+  const b = box();
+  text(b, [title('Nowy bot weryfikacji', '➕'), section ? `>>> Najpierw utwórz bota, potem otworzysz część **${verifySections[section][0]}**.` : null].filter(Boolean).join('\n'));
+  sep(b);
+  text(
+    b,
+    [
+      `### 🤖 ${x} Nasz czy własny?`,
+      verifyShared ? point('**Nasz bot:** nic nie ustawiasz. Dodajesz go na serwer przyciskiem i podajesz ID serwera.') : point('**Nasz bot:** jeszcze niedostępny, użyj własnego.'),
+      point('**Własny bot:** Twoja nazwa i awatar. Potrzebujesz tokena i Client Secret z Developer Portal.'),
+      `### ⚙️ ${x} Własny bot krok po kroku`,
+      `${c} **1.** Developer Portal → OAuth2 → Redirects → dodaj:\n\`${verifyRedirect()}\``,
+      `${c} **2.** OAuth2 → **Reset Secret** (Client Secret) i Bot → **Reset Token** (token).`,
+      `${c} **3.** Dodaj bota na serwer z prawami: **Tworzenie zaproszeń**, **Zarządzanie rolami**, **Wyświetlanie kanałów**, **Wysyłanie wiadomości**, **Osadzanie linków**. Bez administratora.`,
+    ].join('\n'),
+  );
+  text(b, `-# 🔒 ${x} Token i Client Secret zapisujemy zaszyfrowane i nigdzie ich nie pokazujemy. Wpisuj je tylko w okienku, nigdy na czacie.`);
+  sep(b);
+  addRow(b, verifyButton('wf:newshared', 'Nasz bot', '🤖', ButtonStyle.Primary, !verifyShared), verifyButton('wf:newown', 'Własny bot', '🔑', ButtonStyle.Secondary));
+  if (verifyShared) addRow(b, linkButton('Dodaj naszego bota na serwer', '➕', verifyInvite(verifyShared.appId)));
+  footer(b);
+  return b;
+}
+
+const verifyField = (id, label, placeholder, { description = null, max = 100, required = true, value = null, long = false } = {}) => {
+  const input = new TextInputBuilder().setCustomId(id).setStyle(long ? TextInputStyle.Paragraph : TextInputStyle.Short).setPlaceholder(placeholder).setMaxLength(max).setRequired(required);
+  if (value) input.setValue(String(value).slice(0, max));
+  const l = new LabelBuilder().setLabel(label).setTextInputComponent(input);
+  return description ? l.setDescription(description) : l;
+};
+const verifyModal = (id, name, ...fields) => new ModalBuilder().setCustomId(id).setTitle(name).addLabelComponents(...fields);
+const guildField = (value = null) => verifyField('guild', 'ID serwera', 'np. 123456789012345678', { description: 'Tryb dewelopera → przytrzymaj serwer → Kopiuj ID serwera.', max: 20, value });
+const roleField = (value = null) => verifyField('role', 'ID roli dla zweryfikowanych', 'puste = bez roli', { description: 'Ustawienia serwera → Role → Kopiuj ID roli.', max: 20, required: false, value });
+const verifyNewModal = (kind) =>
+  kind === 'own'
+    ? verifyModal('wf:newsubmit:own', '🔐 Własny bot weryfikacji', verifyField('token', 'Token bota', 'Developer Portal → Bot → Reset Token', { max: 120 }), verifyField('secret', 'Client Secret', 'Developer Portal → OAuth2 → Reset Secret', { max: 80 }), guildField(), roleField())
+    : verifyModal('wf:newsubmit:shared', '🔐 Nasz bot weryfikacji', verifyField('name', 'Nazwa (widzisz ją tylko Ty)', 'np. Weryfikacja mój serwer', { max: 32 }), guildField(), roleField());
+
+function verifyMineView(list, note = null) {
+  const b = box();
+  text(b, [title('Moje boty weryfikacji', '🤖'), note, ...list.map((bot) => row(`${bot.suspended ? '⛔' : '🟢'} ${bot.name}`, `${bot.guildName} • osób: **${Object.keys(bot.members).length}**`))].filter(Boolean).join('\n'));
+  sep(b);
+  addRow(b, new StringSelectMenuBuilder().setCustomId('wf:pick').setPlaceholder('Wybierz bota').addOptions(list.slice(0, 25).map((bot) => ({ label: bot.name, value: bot.id, description: bot.guildName.slice(0, 100), emoji: selectEmoji('🔐') }))));
+  if (list.length < verifyRules.botsPerUser) addRow(b, verifyButton('wf:new', 'Utwórz kolejnego', '➕'));
+  footer(b);
+  return b;
+}
+
+/** Dane dashboardu z ostatnich dni. */
+function verifyStats(bot, days) {
+  const keys = Array.from({ length: days }, (_, n) => dayKey(Date.now() - (days - 1 - n) * DAY));
+  const series = keys.map((key) => ({ key, ...(bot.daily[key] ?? { ok: 0, no: 0, vpn: 0 }) }));
+  const members = Object.values(bot.members);
+  const countries = new Map();
+  for (const m of members) countries.set(m.country, (countries.get(m.country) ?? 0) + 1);
+  const sum = (k) => series.reduce((n, d) => n + d[k], 0);
+  return { series, total: members.length, active: members.filter((m) => !m.dead).length, ok: sum('ok'), no: sum('no'), vpn: sum('vpn'), countries: [...countries].sort((a, b) => b[1] - a[1]) };
+}
+/** Wykres weryfikacji dzień po dniu (PNG). Bez biblioteki do rysowania zostają same liczby. */
+async function verifyChart(series) {
+  const lib = await loadCanvas();
+  if (!lib) return null;
+  const [W, H, L, R, T, B] = [1200, 440, 64, 24, 64, 52];
+  const canvas = lib.createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  const font = (size, weight = 'regular') => (ctx.font = `${size}px "${shopFont[weight]}"`);
+  ctx.fillStyle = '#111821';
+  ctx.fillRect(0, 0, W, H);
+  const top = Math.max(...series.map((d) => d.ok));
+  const step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].find((s) => s * 5 >= top) ?? Math.ceil(top / 5);
+  const lines = Math.max(1, Math.ceil(top / step));
+  const max = step * lines;
+  const y = (v) => T + (H - T - B) * (1 - v / max);
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#e8eff6';
+  font(24, 'semibold');
+  ctx.fillText('Weryfikacje dziennie', L, 32);
+  font(18);
+  for (let n = 0; n <= lines; n++) {
+    ctx.fillStyle = n ? '#22303f' : '#3b4b5c';
+    ctx.fillRect(L, Math.round(y(step * n)), W - L - R, 1);
+    ctx.fillStyle = '#93a4b5';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(step * n), L - 12, y(step * n));
+  }
+  const slot = (W - L - R) / series.length;
+  const width = Math.min(28, Math.max(3, slot - (series.length > 40 ? 2 : 6)));
+  const peak = series.reduce((a, d, n) => (d.ok > series[a].ok ? n : a), 0);
+  ctx.textAlign = 'center';
+  series.forEach((d, n) => {
+    const cx = L + slot * n + slot / 2;
+    if (d.ok) {
+      const h = H - B - y(d.ok);
+      const r = Math.min(4, width / 2, h);
+      ctx.fillStyle = '#00b0f4';
+      ctx.beginPath();
+      ctx.roundRect(cx - width / 2, y(d.ok), width, h, [r, r, 0, 0]);
+      ctx.fill();
+    }
+    const every = Math.ceil(series.length / 8);
+    if ((series.length - 1 - n) % every === 0) {
+      ctx.fillStyle = '#93a4b5';
+      ctx.fillText(`${d.key.slice(8)}.${d.key.slice(5, 7)}`, Math.min(cx, W - R - 24), H - 26);
+    }
+    if (top && n === peak) {
+      ctx.fillStyle = '#e8eff6';
+      ctx.fillText(String(d.ok), cx, y(d.ok) - 14);
+    }
+  });
+  return canvas.encode('png');
+}
+async function verifyDashView(bot, days = 30) {
+  const s = verifyStats(bot, days);
+  const b = verifyBoxOf('dash', bot);
+  text(
+    b,
+    '>>> ' +
+      [
+        row('👥 Zweryfikowani', `**${s.total}** • aktywni: **${s.active}** • cofnięta zgoda: **${s.total - s.active}**`),
+        row(`✅ Ostatnie ${days} dni`, `**${s.ok}** weryfikacji`),
+        row('❌ Odmowy', `**${s.no}** • w tym VPN: **${s.vpn}**`),
+        row('🌍 Kraje', s.countries.slice(0, 6).map(([iso, n]) => `${flagOf(iso)} ${countryName(iso)} **${n}**`).join(', ') || 'brak danych'),
+        row('🚀 Serwer zapasowy', bot.backupGuildId ? `**${bot.backupName}** • auto-dodawanie: ${bot.autoAdd ? 'włączone' : 'wyłączone'}` : 'nie ustawiony'),
+      ].join('\n'),
+  );
+  const image = s.ok ? await verifyChart(s.series) : null;
+  if (image) banner(b, 'attachment://wykres.png');
+  else if (!s.ok) text(b, `-# 📊 ${x} W tym okresie nikt się jeszcze nie zweryfikował.`);
+  addRow(b, ...[7, 30, 90].map((d) => verifyButton(`wf:dash:${bot.id}:${d}`, `${d} dni`, null, d === days ? ButtonStyle.Primary : ButtonStyle.Secondary, d === days)), verifyButton(`wf:dash:${bot.id}:${days}:o`, 'Odśwież', '🔄'));
+  return { view: verifyNav(b, bot), files: image ? [new AttachmentBuilder(Buffer.from(image), { name: 'wykres.png' })] : [] };
+}
+
+function verifyPeopleView(bot, page = 1, query = '') {
+  const q = query.toLowerCase();
+  const all = Object.entries(bot.members)
+    .filter(([id, m]) => !q || id === q || m.name.toLowerCase().includes(q) || (m.note ?? '').toLowerCase().includes(q))
+    .sort((a, b) => b[1].at - a[1].at);
+  const pages = Math.max(1, Math.ceil(all.length / verifyRules.perPage));
+  const n = Math.min(Math.max(Math.trunc(page) || 1, 1), pages);
+  const list = all.slice((n - 1) * verifyRules.perPage, n * verifyRules.perPage);
+  const b = verifyBoxOf('people', bot);
+  text(
+    b,
+    [
+      `-# ${q ? `Szukasz: ${cleanName(query)} • znaleziono: ${all.length}` : `Osób: ${all.length}`} • strona ${n} z ${pages}`,
+      list.map(([id, m]) => `${bot.blacklist.users[id] ? '🚫' : m.dead ? '💤' : '🟢'} <@${id}> **${m.name}** • ${flagOf(m.country)} • ${ts(m.at, 'd')}${m.vpn ? ' • VPN' : ''}${m.note ? ' • 📝' : ''}`).join('\n') || (q ? 'Nikogo nie znaleziono.' : 'Nikt się jeszcze nie zweryfikował.'),
+      list.length ? '-# 🟢 aktywny • 💤 cofnięta zgoda • 🚫 zablokowany' : null,
+    ].filter(Boolean).join('\n'),
+  );
+  if (list.length) addRow(b, new StringSelectMenuBuilder().setCustomId(`wf:person:${bot.id}`).setPlaceholder('Zarządzaj osobą').addOptions(list.map(([id, m]) => ({ label: m.name.slice(0, 100), value: id, description: id }))));
+  addRow(b, verifyButton(`wf:people:${bot.id}:${n - 1}`, 'Poprzednia', '⬅️', ButtonStyle.Primary, n <= 1 || Boolean(q)), verifyButton(`wf:people:${bot.id}:${n + 1}`, 'Następna', '➡️', ButtonStyle.Primary, n >= pages || Boolean(q)), verifyButton(`wf:find:${bot.id}`, 'Szukaj', '🔍'));
+  return verifyNav(b, bot);
+}
+
+function verifyPersonView(bot, userId) {
+  const m = bot.members[userId];
+  const blocked = bot.blacklist.users[userId];
+  const twins = m ? twinsOf(bot, userId, m.ip) : [];
+  const b = verifyBoxOf('people', bot);
+  text(
+    b,
+    m || blocked
+      ? '>>> ' +
+          [
+            row('Osoba', `<@${userId}> • \`${userId}\``),
+            m ? row('Nazwa', `**${m.name}**`) : null,
+            row('Konto założone', ts(Date.now() - accountAge(userId))),
+            m ? row('Zweryfikowany', `${ts(m.at, 'f')}${m.first !== m.at ? ` • pierwszy raz ${ts(m.first, 'd')}` : ''}`) : point('Bez weryfikacji (wpis usunięty).'),
+            m ? row('Skąd', `${flagOf(m.country)} ${countryName(m.country)}${m.net ? ` • ${cleanName(m.net)}` : ''} • VPN: ${m.vpn === null ? 'nie sprawdzono' : m.vpn ? 'tak' : 'nie'}`) : null,
+            m ? row('Zgoda', m.dead ? '💤 cofnięta, nie da się dodać na serwer' : '🟢 aktywna') : null,
+            twins.length ? row('Ten sam adres', twins.slice(0, 10).map((id) => `<@${id}>`).join(', ')) : null,
+            blocked ? row('🚫 Zablokowany', ts(blocked.at, 'd')) : null,
+            m?.note ? row('📝 Notatka', cleanName(m.note)) : null,
+          ].filter(Boolean).join('\n')
+      : 'Nie ma takiej osoby na liście.',
+  );
+  const id = `${bot.id}:${userId}`;
+  if (m || blocked) {
+    addRow(
+      b,
+      verifyButton(`wf:pullone:${id}`, 'Dodaj na serwer', '🚀', ButtonStyle.Primary, !m || m.dead || Boolean(blocked)),
+      blocked ? verifyButton(`wf:unblock:${id}`, 'Odblokuj', '✅', ButtonStyle.Success) : verifyButton(`wf:block:${id}`, 'Zablokuj', '🚫', ButtonStyle.Danger),
+      ...(m && !bot.blacklist.ips[m.ip] ? [verifyButton(`wf:blockip:${id}`, 'Zablokuj z adresem', '🌐', ButtonStyle.Danger)] : []),
+    );
+    if (m) addRow(b, verifyButton(`wf:note:${id}`, 'Notatka', '📝'), verifyButton(`wf:forget:${id}`, 'Usuń wpis', '🗑️', ButtonStyle.Danger));
+  }
+  addRow(b, verifyButton(`wf:people:${bot.id}:1`, 'Wróć do listy', '↩️'));
+  return verifyNav(b, bot);
+}
+
+function verifyPullView(bot) {
+  const b = verifyBoxOf('pull', bot);
+  const job = verifyPulls.get(bot.id);
+  if (job) {
+    text(b, `>>> ${pullSummary(job).join('\n')}`);
+    addRow(b, verifyButton(`wf:pull:${bot.id}`, 'Odśwież', '🔄'), verifyButton(`wf:pullstop:${bot.id}`, 'Zatrzymaj', '⛔', ButtonStyle.Danger));
+    return verifyNav(b, bot);
+  }
+  text(
+    b,
+    [
+      '>>> ' + [row('Do dodania', `**${pullList(bot).length}** osób`), row('Serwer zapasowy', bot.backupGuildId ? `**${bot.backupName}**` : 'nie ustawiony'), row('Auto-dodawanie', bot.autoAdd ? '✅ każda nowa osoba trafia od razu na serwer zapasowy' : 'wyłączone')].join('\n'),
+      '',
+      point('Najpierw dodaj bota weryfikacji na nowy serwer (przycisk niżej).'),
+      point('Dodawanie trwa około sekundy na osobę. Osoby, które już tam są, bot pomija.'),
+      point(`Musisz być administratorem nowego serwera. Najwyżej ${verifyRules.targetsPerWeek} nowe serwery w tygodniu.`),
+    ].join('\n'),
+  );
+  addRow(b, verifyButton(`wf:pullm:${bot.id}`, 'Rozpocznij Pull', '🚀', ButtonStyle.Success, !pullList(bot).length), verifyButton(`wf:auto:${bot.id}`, 'Serwer zapasowy', '🏠', ButtonStyle.Primary), linkButton('Dodaj bota na serwer', '➕', verifyInvite(verifyApp(bot).appId ?? '0')));
+  return verifyNav(b, bot);
+}
+const verifyPullModal = (bot, userId = null) =>
+  verifyModal(
+    `wf:pullsubmit:${bot.id}${userId ? `:${userId}` : ''}`,
+    userId ? '🚀 Dodaj osobę na serwer' : '🚀 Pull na serwer',
+    guildField(bot.backupGuildId),
+    ...(userId ? [] : [verifyField('country', 'Tylko z kraju', 'np. Polska albo PL, puste = wszyscy', { max: 40, required: false }), verifyField('days', 'Zweryfikowani w ostatnich dniach', 'np. 30, puste = wszyscy', { max: 4, required: false }), verifyField('limit', 'Ile osób najwyżej', 'np. 100, puste = wszyscy', { max: 6, required: false })]),
+  );
+
+function verifyBlackView(bot) {
+  const bl = bot.blacklist;
+  const b = verifyBoxOf('black', bot);
+  const some = (list, n = 12) => (list.length ? `${list.slice(0, n).join(', ')}${list.length > n ? ` i ${list.length - n} więcej` : ''}` : 'brak');
+  text(
+    b,
+    '>>> ' +
+      [
+        row(`👤 Osoby (${Object.keys(bl.users).length})`, some(Object.keys(bl.users).map((id) => `<@${id}>`))),
+        row(`🌐 Adresy (${Object.keys(bl.ips).length})`, some(Object.entries(bl.ips).map(([mark, e]) => `\`${mark.slice(0, 6)}\`${e.userId ? ` od <@${e.userId}>` : ''}`))),
+        row(`🌍 Kraje (${bl.countries.length})`, some(bl.countries.map((iso) => `${flagOf(iso)} ${countryName(iso)}`))),
+        row(`📡 Dostawcy (${bl.networks.length})`, some(bl.networks.map((v) => `\`${v}\``))),
+      ].join('\n'),
+  );
+  text(b, `-# 🔒 ${x} Adresów IP nie zapisujemy, więc na liście jest tylko ich skrót.`);
+  const entries = [
+    ...Object.keys(bl.users).map((id) => ['u', id, `Osoba ${bot.members[id]?.name ?? id}`]),
+    ...Object.keys(bl.ips).map((mark) => ['i', mark, `Adres ${mark.slice(0, 6)}`]),
+    ...bl.countries.map((iso) => ['c', iso, `Kraj ${countryName(iso)}`]),
+    ...bl.networks.map((v) => ['n', v, `Dostawca ${v}`]),
+  ];
+  addRow(b, verifyButton(`wf:bladd:${bot.id}`, 'Dodaj do blacklisty', '➕', ButtonStyle.Primary), ...(entries.length > 25 ? [verifyButton(`wf:blrem:${bot.id}`, 'Zdejmij inny wpis', '✅')] : []));
+  if (entries.length) addRow(b, new StringSelectMenuBuilder().setCustomId(`wf:bldel:${bot.id}`).setPlaceholder('Zdejmij z blacklisty').addOptions(entries.slice(-25).reverse().map(([k, v, label]) => ({ label: label.slice(0, 100), value: `${k}|${v}`.slice(0, 100) }))));
+  return verifyNav(b, bot);
+}
+const blackKinds = { user: 'Osoba (ID)', ip: 'Adres IP', country: 'Kraj', net: 'Dostawca internetu' };
+const verifyBlackModal = (bot, remove = false) =>
+  verifyModal(
+    `wf:${remove ? 'blremove' : 'blsubmit'}:${bot.id}`,
+    remove ? '✅ Zdejmij z blacklisty' : '🚫 Dodaj do blacklisty',
+    new LabelBuilder().setLabel(remove ? 'Co odblokowujesz' : 'Co blokujesz').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('kind').addOptions(Object.entries(blackKinds).map(([value, label]) => ({ label, value })))),
+    verifyField('value', 'Wartość', 'np. 123456789012345678, Niemcy, NordVPN', { description: 'Kraj: nazwa albo kod. Dostawca: część nazwy albo numer AS.', max: 60 }),
+  );
+
+const eventWords = {
+  ok: ['✅', 'zweryfikowano'], no: ['❌', 'odmowa'], del: ['🗑️', 'usunięto wpis'], pull: ['🚀', 'Pull na'], block: ['🚫', 'blokada'], unblock: ['✅', 'zdjęta blokada'], set: ['⚙️', 'zmiana'],
+};
+function verifyLogsView(bot) {
+  const b = verifyBoxOf('logs', bot);
+  const lines = bot.events.slice(0, 15).map((e) => {
+    const [emoji, word] = eventWords[e.type] ?? ['•', e.type];
+    return `${ts(e.at, 'd')} ${ts(e.at, 't')} ${emoji} ${word} ${e.userId ? `<@${e.userId}>` : `**${cleanName(e.name)}**`}${e.reason ? ` • ${e.reason}` : ''}${e.count !== undefined ? ` • dodano: ${e.count}` : ''}`;
+  });
+  text(b, [row('Gdzie idą logi', bot.logs.webhook ? 'webhook' : bot.logs.channelId ? `<#${bot.logs.channelId}>` : 'tylko tutaj'), bot.logs.problem ? `⚠️ Ostatni błąd wysyłki: \`${cleanName(bot.logs.problem)}\`` : null, '', lines.join('\n') || 'Nic się jeszcze nie wydarzyło.'].filter((l) => l !== null).join('\n'));
+  addRow(b, verifyButton(`wf:logm:${bot.id}`, 'Ustaw kanał albo webhook', '📜', ButtonStyle.Primary), verifyButton(`wf:logs:${bot.id}`, 'Odśwież', '🔄'));
+  return verifyNav(b, bot);
+}
+function verifyLookView(bot) {
+  const d = bot.design;
+  const b = verifyBoxOf('page', bot);
+  text(b, ['>>> ' + [row('Tytuł', `**${cleanName(d.title)}**`), row('Opis', String(d.text).replace(/[`*]/g, '')), row('Kolor', `\`${d.color}\``), row('Logo', d.logo ? 'ustawione' : 'brak'), row('Baner', d.banner ? 'ustawiony' : 'brak')].join('\n'), `-# 🎨 ${x} Zmiany widać od razu po odświeżeniu strony. Logo i baner wysyłasz prosto z telefonu.`].join('\n'));
+  addRow(b, verifyButton(`wf:lookm:${bot.id}`, 'Zmień wygląd', '🎨', ButtonStyle.Primary), linkButton('Zobacz stronę', '🔗', verifyLink(bot)), ...(d.logo || d.banner ? [verifyButton(`wf:lookclear:${bot.id}`, 'Usuń obrazki', '🗑️')] : []));
+  return verifyNav(b, bot);
+}
+const verifyLookModal = (bot) =>
+  verifyModal(
+    `wf:looksubmit:${bot.id}`,
+    '🎨 Wygląd strony',
+    verifyField('title', 'Tytuł', 'np. Weryfikacja na serwerze', { max: 60, value: bot.design.title }),
+    verifyField('text', 'Opis', 'Napisz, po co jest weryfikacja', { max: 400, value: bot.design.text, long: true }),
+    verifyField('color', 'Kolor (hex)', 'np. #00B0F4', { max: 7, value: bot.design.color }),
+    ...[['logo', 'Logo', 'Kwadratowe. Puste = zostaje obecne.'], ['banner', 'Baner', 'Szeroki obrazek na górze strony. Puste = zostaje obecny.']].map(([id, label, hint]) =>
+      new LabelBuilder().setLabel(label).setDescription(hint).setFileUploadComponent(new FileUploadBuilder().setCustomId(id).setMinValues(0).setMaxValues(1).setRequired(false)),
+    ),
+  );
+
+/** Wiadomość z przyciskiem, którą bot weryfikacji wysyła na serwer właściciela. */
+function verifyMessage(bot) {
+  const m = bot.message;
+  const b = new ContainerBuilder().setAccentColor(parseInt(hexOf(m.color).slice(1), 16));
+  text(b, `## ${m.title}\n${m.text}`);
+  banner(b, m.image);
+  sep(b);
+  addRow(b, linkButton(m.button, '✅', verifyLink(bot)));
+  text(b, '-# Logujesz się przez Discorda. Nie widzimy hasła, e-maila ani wiadomości.');
+  return b;
+}
+function verifyMsgView(bot) {
+  const b = verifyBoxOf('msg', bot);
+  text(b, [`### 👀 ${x} Podgląd`, `**${bot.message.title}**`, bot.message.text, row('Przycisk', `\`${bot.message.button}\``), row('Obrazek', bot.message.image ? `[otwórz](${bot.message.image})` : 'brak'), row('Wysłana', bot.panel ? `<#${bot.panel.channelId}>` : 'jeszcze nie')].join('\n'));
+  addRow(b, verifyButton(`wf:msgm:${bot.id}`, 'Zmień treść', '✏️', ButtonStyle.Primary), verifyButton(`wf:sendm:${bot.id}`, 'Wyślij na kanał', '📨', ButtonStyle.Success));
+  return verifyNav(b, bot);
+}
+const verifyMsgModal = (bot) =>
+  verifyModal(
+    `wf:msgsubmit:${bot.id}`,
+    '✏️ Wiadomość na serwerze',
+    verifyField('title', 'Tytuł', 'np. Weryfikacja', { max: 100, value: bot.message.title }),
+    verifyField('text', 'Treść', 'Co ma zrobić osoba na serwerze', { max: 1000, value: bot.message.text, long: true }),
+    verifyField('button', 'Napis na przycisku', 'np. Zweryfikuj się', { max: 40, value: bot.message.button }),
+    verifyField('color', 'Kolor (hex)', 'np. #00B0F4', { max: 7, value: bot.message.color }),
+    verifyField('image', 'Link do obrazka', 'https://…', { max: 500, required: false, value: bot.message.image }),
+  );
+
+function verifyRulesView(bot) {
+  const r = bot.rules;
+  const b = verifyBoxOf('rules', bot);
+  const on = (v) => (v ? '✅ włączone' : 'wyłączone');
+  text(
+    b,
+    '>>> ' +
+      [
+        row('Blokada VPN i proxy', on(r.vpn)),
+        row('Blokada drugich kont', on(r.alts)),
+        row('Najmłodsze konto', r.minAge ? `**${r.minAge} dni**` : 'bez limitu'),
+        row('Przycisk po weryfikacji', r.redirect ? r.redirect : 'otwiera serwer w Discordzie'),
+      ].join('\n'),
+  );
+  text(b, ['-# ⚠️ Blokada drugich kont odrzuca też rodzinę i sieć komórkową, bo wiele osób ma tam ten sam adres.', '-# 💡 Gdy usługa od VPN nie odpowie, osoba przechodzi, a w logach jest dopisek „nie sprawdzono”.'].join('\n'));
+  addRow(
+    b,
+    verifyButton(`wf:flip:${bot.id}:vpn`, `VPN: ${r.vpn ? 'wyłącz' : 'włącz'}`, '🌐', r.vpn ? ButtonStyle.Secondary : ButtonStyle.Success),
+    verifyButton(`wf:flip:${bot.id}:alts`, `Drugie konta: ${r.alts ? 'wyłącz' : 'włącz'}`, '👥', r.alts ? ButtonStyle.Secondary : ButtonStyle.Success),
+    verifyButton(`wf:rulesm:${bot.id}`, 'Wiek konta i link', '✏️', ButtonStyle.Primary),
+  );
+  return verifyNav(b, bot);
+}
+function verifyBotView(bot) {
+  const b = verifyBoxOf('bot', bot);
+  text(b, '>>> ' + [row('Rodzaj', bot.kind === 'own' ? 'własny bot' : 'nasz bot'), row('Serwer', `**${bot.guildName}** • \`${bot.guildId}\``), row('Rola', bot.roleId ? `**${bot.roleName}** • \`${bot.roleId}\`` : 'bez roli'), row('Utworzony', ts(bot.createdAt, 'd'))].join('\n'));
+  addRow(b, verifyButton(`wf:botm:${bot.id}`, 'Zmień serwer i rolę', '✏️', ButtonStyle.Primary), ...(bot.kind === 'own' ? [verifyButton(`wf:tokenm:${bot.id}`, 'Zmień token', '🔑')] : []), verifyButton(`wf:del:${bot.id}`, 'Usuń bota', '🗑️', ButtonStyle.Danger));
+  return verifyNav(b, bot);
+}
+function verifyLinksView(bot) {
+  const b = verifyBoxOf('links', bot);
+  text(b, [row('Link do weryfikacji', ''), codeBlock(verifyLink(bot)), row('Link do dodania bota', ''), codeBlock(verifyInvite(verifyApp(bot).appId ?? '0')), ...(bot.kind === 'own' ? [row('Redirect w Developer Portal', ''), codeBlock(verifyRedirect())] : [])].join('\n'));
+  return verifyNav(b, bot);
+}
+function verifyDeleteView(bot) {
+  const b = verifyBoxOf('bot', bot);
+  text(b, `⚠️ **Usunąć bota ${bot.name}?**\n>>> Skasujemy **${Object.keys(bot.members).length}** zweryfikowanych osób, ustawienia i historię, a zgody w Discordzie zostaną cofnięte. Tego nie da się odwrócić.`);
+  addRow(b, verifyButton(`wf:delyes:${bot.id}`, 'Tak, usuń wszystko', '🗑️', ButtonStyle.Danger), verifyButton(`wf:bot:${bot.id}`, 'Zostaw', '↩️'));
+  return verifyNav(b, bot);
+}
+
+const verifyViews = {
+  dash: (bot) => verifyDashView(bot), people: (bot) => verifyPeopleView(bot), pull: verifyPullView, black: verifyBlackView, logs: verifyLogsView, page: verifyLookView,
+  msg: verifyMsgView, rules: verifyRulesView, bot: verifyBotView, links: verifyLinksView,
+};
+/** Który bot jest teraz otwarty u danej osoby. */
+const verifyChoice = new Map();
+const verifyOwned = (userId) => [...verifyBots.values()].filter((bot) => bot.ownerId === userId).sort((a, b) => a.createdAt - b.createdAt);
+/** Otwiera część panelu: bez bota pokazuje tworzenie, przy kilku botach bierze ostatnio wybranego. */
+async function verifySection(userId, section, bot = null) {
+  if (section === 'help') return verifyHelpView();
+  if (section === 'new') return verifyNewView();
+  const mine = verifyOwned(userId);
+  if (!mine.length) return verifyNewView(section === 'mine' ? null : section);
+  if (section === 'mine') return verifyMineView(mine);
+  const chosen = bot ?? mine.find((o) => o.id === verifyChoice.get(userId)) ?? (mine.length === 1 ? mine[0] : null);
+  return chosen ? verifyViews[section](chosen) : verifyMineView(mine, point('Masz kilku botów, wybierz jednego.'));
+}
+
+const httpsLink = (value, hosts = null) => {
+  const v = String(value ?? '').trim();
+  if (!v) return null;
+  let u;
+  try {
+    u = new URL(v);
+  } catch {
+    u = null;
+  }
+  if (!u || u.protocol !== 'https:' || u.username || u.password || !u.hostname.includes('.') || /[\s"'<>()]/.test(v)) throw userError('Link musi zaczynać się od `https://` i prowadzić prosto do pliku albo strony.');
+  if (hosts && !hosts.test(u.hostname)) throw userError('Ten link może prowadzić tylko do Discorda, np. `https://discord.gg/…`.');
+  return u.href.slice(0, 500);
+};
+const idValue = (value, what, optional = false) => {
+  const v = String(value ?? '').trim();
+  if (!v && optional) return null;
+  if (!/^\d{17,20}$/.test(v)) throw userError(`${what} to same cyfry (17-20). Włącz tryb dewelopera w Discordzie i skopiuj ID.`);
+  return v;
+};
+const hexValue = (value) => {
+  const v = `#${String(value ?? '').trim().replace(/^#/, '')}`;
+  if (!/^#[0-9a-f]{6}$/i.test(v)) throw userError('Kolor wpisz jako 6 znaków hex, np. `#00B0F4`.');
+  return v;
+};
+const wholeNumber = (value, what, max) => {
+  const v = String(value ?? '').trim();
+  if (!v) return null;
+  if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > max) throw userError(`${what}: wpisz liczbę od 1 do ${max} albo zostaw puste.`);
+  return Number(v);
+};
+
+async function createVerifyBot(i, kind) {
+  const value = (id) => i.fields.getTextInputValue(id)?.trim() || '';
+  const g = guild(i.guildId);
+  if (verifyOwned(i.user.id).length >= verifyRules.botsPerUser) throw userError(`Masz już ${verifyRules.botsPerUser} boty weryfikacji. Usuń jednego, żeby dodać nowego.`);
+  if (verifyBots.size >= verifyRules.bots) throw userError('Osiągnęliśmy limit botów. Napisz do nas w tickecie.');
+  if (verifyConfig.tylkoKlienci && !isAdmin(i.member) && !ownServers(g, i.user.id).length && !salesOf(g).some((s) => s.userId === i.user.id)) throw userError('Boty weryfikacji są dla naszych klientów. Kup dowolnego bota albo hosting i wróć tutaj.');
+  if (tooMany(`n|${i.user.id}`, 10, 3600_000)) throw userError('Za dużo prób. Spróbuj za godzinę.');
+  const guildId = idValue(value('guild'), 'ID serwera');
+  const roleId = idValue(value('role'), 'ID roli', true);
+  let id;
+  do id = randomBytes(6).toString('hex').slice(0, 10);
+  while (verifyBots.has(id));
+  const bot = { id, ownerId: i.user.id, home: i.guildId, kind, name: cleanName(value('name') || 'Weryfikacja').slice(0, 32) };
+  if (kind === 'own') {
+    const token = value('token').replace(/^Bot\s+/i, '');
+    const secret = value('secret');
+    if (!TOKEN_RE.test(token)) throw userError('To nie wygląda na token bota. Skopiuj go z Developer Portal → Bot → **Reset Token**.');
+    if (!/^[\w-]{20,80}$/.test(secret)) throw userError('To nie wygląda na Client Secret. Skopiuj go z Developer Portal → OAuth2 → **Reset Secret**.');
+    if (token === i.client.token || token === verifyConfig.token) throw userError('To token naszego bota. Wpisz token swojego bota.');
+    const app = await checkVerifyApp(token, secret);
+    Object.assign(bot, { name: cleanName(app.name).slice(0, 32), appId: app.appId, userId: app.userId, token: seal(token, `${id}:token`), secret: seal(secret, `${id}:secret`), redirectOk: app.redirects.includes(verifyRedirect()) });
+  } else if (!verifyShared) throw userError('Nasz bot jest chwilowo niedostępny. Użyj własnego.');
+  const access = await verifyGuildAccess(bot, guildId, i.user.id);
+  const wrong = checkVerifyRole(access, roleId);
+  if (wrong) throw userError(wrong);
+  Object.assign(bot, {
+    guildId, guildName: access.name, roleId, roleName: roleId ? cleanName(access.guild.roles.find((r) => r.id === roleId).name) : null,
+    backupGuildId: null, backupName: null, autoAdd: false, createdAt: Date.now(), suspended: false,
+    design: { title: `Weryfikacja: ${access.name}`.slice(0, 60), text: 'Zaloguj się przez Discorda, żeby wejść na serwer. Trwa to kilka sekund.', color: '#00b0f4', logo: access.guild.icon ? `https://cdn.discordapp.com/icons/${guildId}/${access.guild.icon}.png?size=256` : null, banner: null },
+    message: { title: 'Weryfikacja', text: 'Kliknij przycisk i zaloguj się przez Discorda. Po chwili dostaniesz dostęp do serwera.', button: 'Zweryfikuj się', color: '#00b0f4', image: null },
+    rules: { vpn: false, alts: false, minAge: 0, redirect: null },
+    blacklist: { users: {}, ips: {}, countries: [], networks: [] },
+    logs: { channelId: null, webhook: null }, targets: [], members: {}, events: [], daily: {},
+  });
+  verifyBots.set(id, bot);
+  saveVerify(bot);
+  verifyChoice.set(i.user.id, id);
+  await hostingLog(i.client, i.guildId, [`### 🔐 ${x} Nowy bot weryfikacji`, row('Właściciel', `<@${i.user.id}>`), row('Serwer', bot.guildName), row('Rodzaj', kind === 'own' ? 'własny bot' : 'nasz bot')].join('\n'));
+  const b = verifyBoxOf('links', bot);
+  text(
+    b,
+    [
+      '✅ **Bot weryfikacji gotowy.**',
+      kind === 'own' && !bot.redirectOk ? `⚠️ Dodaj jeszcze w Developer Portal → OAuth2 → Redirects ten adres, bez niego logowanie nie zadziała:\n\`${verifyRedirect()}\`` : null,
+      access.canInvite ? null : '⚠️ Bot nie ma prawa **Tworzenie zaproszeń**, więc Pull na ten serwer nie zadziała.',
+      point('Wyślij wiadomość z przyciskiem na kanał weryfikacji.'),
+      point('Potem ustaw kanał logów i zabezpieczenia.'),
+    ].filter(Boolean).join('\n'),
+  );
+  addRow(b, verifyButton(`wf:sendm:${bot.id}`, 'Wyślij na kanał', '📨', ButtonStyle.Success), linkButton('Zobacz stronę', '🔗', verifyLink(bot)));
+  return verifyNav(b, bot);
+}
+
+/** Ostatnio otwarta część panelu. Postęp Pulla odświeżamy tylko komuś, kto na niego patrzy. */
+const verifyScreen = new Map();
+const watchingPull = (userId) => ['pull', 'pullsubmit', 'pullstop'].includes(verifyScreen.get(userId));
+
+/** Pokazuje widok w tej samej wiadomości (albo odpowiedź odłożoną wcześniej). */
+async function verifyShow(i, shown) {
+  const { view, files = [] } = shown.view ? shown : { view: shown };
+  return i.editReply({ components: [view], files, attachments: [], flags: V2, allowedMentions: { parse: [] } });
+}
+/** Kanał musi być na serwerze tego bota, inaczej wspólny bot mógłby pisać na cudzym serwerze. */
+async function verifyChannel(bot, channelId) {
+  const ch = await verifyBotRest(bot, 'GET', `/channels/${channelId}`).catch((err) => ([403, 404].includes(err.status) ? null : Promise.reject(err)));
+  if (!ch || ![bot.guildId, bot.backupGuildId].filter(Boolean).includes(ch.guild_id)) throw userError('Bot weryfikacji nie widzi takiego kanału na Twoim serwerze. Sprawdź ID kanału i uprawnienia bota.');
+  return ch;
+}
+
+const verifyModals = {
+  pullm: (bot) => verifyPullModal(bot),
+  pullone: (bot, userId) => verifyPullModal(bot, userId),
+  auto: (bot) => verifyModal(`wf:autosubmit:${bot.id}`, '🏠 Serwer zapasowy', verifyField('guild', 'ID serwera zapasowego', 'puste = wyłącz', { max: 20, required: false, value: bot.backupGuildId, description: 'Musisz być tam administratorem, a bot weryfikacji musi tam być.' }), new LabelBuilder().setLabel('Auto-dodawanie').setDescription('Czy każda nowa osoba ma od razu trafiać na ten serwer.').setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('auto').addOptions({ label: 'Tak, dodawaj od razu', value: 'tak', default: bot.autoAdd }, { label: 'Nie, dodam sam przez Pull', value: 'nie', default: !bot.autoAdd }))),
+  find: (bot) => verifyModal(`wf:findsubmit:${bot.id}`, '🔍 Szukaj osoby', verifyField('query', 'Nazwa, ID albo notatka', 'np. janek', { max: 60 })),
+  note: (bot, userId) => verifyModal(`wf:notesubmit:${bot.id}:${userId}`, '📝 Notatka', verifyField('note', 'Notatka (widzisz ją tylko Ty)', 'puste = usuń', { max: 200, required: false, value: bot.members[userId]?.note })),
+  bladd: (bot) => verifyBlackModal(bot),
+  blrem: (bot) => verifyBlackModal(bot, true),
+  logm: (bot) => verifyModal(`wf:logsubmit:${bot.id}`, '📜 Gdzie wysyłać logi', verifyField('channel', 'ID kanału', 'puste = bez kanału', { max: 20, required: false, value: bot.logs.channelId }), verifyField('webhook', 'Albo link webhooka', 'https://discord.com/api/webhooks/…', { max: 300, required: false, description: 'Webhook ma pierwszeństwo przed kanałem. Zapisujemy go zaszyfrowany.' })),
+  lookm: verifyLookModal,
+  msgm: verifyMsgModal,
+  sendm: (bot) => verifyModal(`wf:sendsubmit:${bot.id}`, '📨 Wyślij na kanał', verifyField('channel', 'ID kanału', 'np. 123456789012345678', { max: 20, value: bot.panel?.channelId, description: 'Przytrzymaj kanał → Kopiuj ID kanału.' })),
+  rulesm: (bot) => verifyModal(`wf:rulessubmit:${bot.id}`, '🛡️ Wiek konta i link', verifyField('age', 'Najmłodsze konto (dni)', 'np. 14, puste = bez limitu', { max: 4, required: false, value: bot.rules.minAge || null }), verifyField('redirect', 'Link po weryfikacji', 'https://discord.gg/…', { max: 200, required: false, value: bot.rules.redirect })),
+  botm: (bot) => verifyModal(`wf:botsubmit:${bot.id}`, '⚙️ Serwer i rola', guildField(bot.guildId), roleField(bot.roleId), verifyField('name', 'Nazwa (widzisz ją tylko Ty)', 'np. Weryfikacja mój serwer', { max: 32, value: bot.name })),
+  tokenm: (bot) => verifyModal(`wf:tokensubmit:${bot.id}`, '🔑 Nowy token', verifyField('token', 'Token bota', 'Developer Portal → Bot → Reset Token', { max: 120 }), verifyField('secret', 'Client Secret', 'Developer Portal → OAuth2 → Reset Secret', { max: 80 })),
+};
+
+/** Dane zdarzenia blacklisty. Osoba idzie jako userId, dzięki temu na jej prośbę znika też z historii. */
+const blackEvent = (list, value, label) => (list === 'users' ? { userId: value } : { name: label });
+/** Wpis z formularza blacklisty: [lista, wartość, opis do historii]. */
+function blackEntry(bot, kind, value) {
+  if (kind === 'user') return ['users', idValue(value, 'ID osoby'), null];
+  if (kind === 'ip') {
+    if (!isIP(value)) throw userError('To nie jest adres IP. Przykład: `203.0.113.7`.');
+    return ['ips', ipMark(bot, value), 'adres IP'];
+  }
+  if (kind === 'country') {
+    const iso = countryCode(value);
+    if (!iso) throw userError('Nie znam takiego kraju. Wpisz nazwę albo kod, np. `Niemcy` albo `DE`.');
+    return ['countries', iso, countryName(iso)];
+  }
+  const net = value.length < 3 ? '' : cleanName(value);
+  if (net.length < 3 || net === 'bez nazwy') throw userError('Wpisz co najmniej 3 znaki nazwy dostawcy albo numer AS.');
+  return ['networks', net, net];
+}
+function dropBlack(bot, list, value) {
+  const bl = bot.blacklist;
+  if (Array.isArray(bl[list])) {
+    const had = bl[list].includes(value);
+    bl[list] = bl[list].filter((v) => v !== value);
+    return had;
+  }
+  return Object.hasOwn(bl[list], value) && delete bl[list][value];
+}
+
+/** Zapis formularzy i kliknięcia. Zwraca widok do pokazania. */
+const verifyActions = {
+  async pullsubmit(i, bot, userId) {
+    const v = (id) => i.fields.getTextInputValue(id)?.trim() || '';
+    if (verifyPulls.has(bot.id)) throw userError('Jeden Pull już trwa. Poczekaj, aż się skończy.');
+    if (verifyPulls.size >= verifyRules.pullsAtOnce) throw userError('Inni właściciele właśnie dodają osoby. Spróbuj za kilka minut.');
+    const guildId = idValue(v('guild'), 'ID serwera');
+    const filters = {};
+    if (!userId) {
+      if (v('country') && !(filters.country = countryCode(v('country')))) throw userError('Nie znam takiego kraju. Wpisz nazwę albo kod, np. `Polska` albo `PL`.');
+      filters.days = wholeNumber(v('days'), 'Dni', 3650);
+      filters.limit = wholeNumber(v('limit'), 'Ile osób', 100_000);
+    }
+    const list = userId ? pullList(bot).filter((id) => id === userId) : pullList(bot, filters);
+    if (!list.length) throw userError('Nie ma osób, które pasują do tych ustawień i mają aktywną zgodę.');
+    const access = await verifyGuildAccess(bot, guildId, i.user.id);
+    if (!access.canInvite) throw userError(`Bot weryfikacji nie ma na serwerze **${access.name}** prawa **Tworzenie zaproszeń**.`);
+    if (verifyPulls.has(bot.id)) throw userError('Jeden Pull już trwa. Poczekaj, aż się skończy.');
+    if (!pullTargetAllowed(bot, guildId)) throw userError(`W tym tygodniu masz już ${verifyRules.targetsPerWeek} różne serwery. Następny dodasz za kilka dni.`);
+    const job = { guildId, guildName: access.name, list, done: 0, added: 0, already: 0, dead: 0, full: 0, banned: 0, error: 0, stop: false };
+    verifyPulls.set(bot.id, job);
+    const started = Date.now();
+    runPull(bot, job, () => (Date.now() - started < 13 * 60_000 && watchingPull(i.user.id) ? verifyShow(i, verifyPullView(bot)) : Promise.resolve()))
+      .then(async () => {
+        const done = box(job.failed ? colors.warning : colors.success);
+        text(done, [title(job.stop ? 'Pull zatrzymany' : 'Pull zakończony', '🚀'), `>>> ${pullSummary(job).join('\n')}`, job.failed ? `⚠️ ${job.failed}` : null].filter(Boolean).join('\n'));
+        // Interakcja żyje 15 minut. Po dłuższym Pullu wynik idzie w wiadomości prywatnej.
+        if (Date.now() - started < 13 * 60_000) {
+          if (watchingPull(i.user.id)) await verifyShow(i, verifyNav(done, bot));
+          else await i.followUp({ components: [done], flags: V2_EPHEMERAL, allowedMentions: { parse: [] } });
+        } else await sendHostingDm(i.client, i.user.id, done);
+      })
+      .catch((err) => console.warn('Pull (wynik):', err.message));
+    return verifyPullView(bot);
+  },
+  pullstop(i, bot) {
+    const job = verifyPulls.get(bot.id);
+    if (job) job.stop = true;
+    return verifyPullView(bot);
+  },
+  async autosubmit(i, bot) {
+    const guildId = idValue(i.fields.getTextInputValue('guild'), 'ID serwera', true);
+    if (guildId && guildId === bot.guildId) throw userError('Serwer zapasowy musi być inny niż główny.');
+    const access = guildId ? await verifyGuildAccess(bot, guildId, i.user.id) : null;
+    if (access && !access.canInvite) throw userError(`Bot weryfikacji nie ma na serwerze **${access.name}** prawa **Tworzenie zaproszeń**.`);
+    if (guildId && !pullTargetAllowed(bot, guildId)) throw userError(`W tym tygodniu masz już ${verifyRules.targetsPerWeek} różne serwery. Następny dodasz za kilka dni.`);
+    Object.assign(bot, { backupGuildId: guildId, backupName: access?.name ?? null, autoAdd: Boolean(guildId) && i.fields.getStringSelectValues('auto')?.[0] === 'tak' });
+    verifyEvent(bot, 'set', { name: 'serwer zapasowy' });
+    return verifyPullView(bot);
+  },
+  findsubmit: (i, bot) => verifyPeopleView(bot, 1, i.fields.getTextInputValue('query')?.trim() ?? ''),
+  person: (i, bot) => verifyPersonView(bot, i.values[0]),
+  async block(i, bot, userId, { address = false } = {}) {
+    const m = bot.members[userId];
+    bot.blacklist.users[userId] ??= { at: Date.now() };
+    if (address && m) bot.blacklist.ips[m.ip] ??= { at: Date.now(), userId };
+    verifyEvent(bot, 'block', { userId, name: m?.name, reason: address ? 'razem z adresem' : undefined });
+    if (bot.roleId) await verifyBotRest(bot, 'DELETE', `/guilds/${bot.guildId}/members/${userId}/roles/${bot.roleId}`, { reason: 'Blokada w weryfikacji' }).catch(() => {});
+    return verifyPersonView(bot, userId);
+  },
+  blockip: (i, bot, userId) => verifyActions.block(i, bot, userId, { address: true }),
+  unblock(i, bot, userId) {
+    delete bot.blacklist.users[userId];
+    for (const [mark, e] of Object.entries(bot.blacklist.ips)) if (e.userId === userId) delete bot.blacklist.ips[mark];
+    verifyEvent(bot, 'unblock', { userId, name: bot.members[userId]?.name });
+    return verifyPersonView(bot, userId);
+  },
+  notesubmit(i, bot, userId) {
+    if (bot.members[userId]) bot.members[userId].note = i.fields.getTextInputValue('note')?.trim().slice(0, 200) || null;
+    saveVerify(bot);
+    return verifyPersonView(bot, userId);
+  },
+  async forget(i, bot, userId) {
+    const name = bot.members[userId]?.name;
+    if (await forgetMember(bot, userId)) verifyEvent(bot, 'del', { userId, name });
+    return verifyPeopleView(bot);
+  },
+  blsubmit(i, bot) {
+    const bl = bot.blacklist;
+    if (Object.keys(bl.users).length + Object.keys(bl.ips).length + bl.countries.length + bl.networks.length >= 2000) throw userError('Blacklista jest pełna (2000 wpisów).');
+    const [list, value, label] = blackEntry(bot, i.fields.getStringSelectValues('kind')?.[0], i.fields.getTextInputValue('value')?.trim() ?? '');
+    if (value === bot.ownerId) throw userError('Nie możesz zablokować siebie.');
+    if (!Array.isArray(bl[list])) bl[list][value] ??= { at: Date.now() };
+    else if (!bl[list].includes(value)) bl[list].push(value);
+    verifyEvent(bot, 'block', blackEvent(list, value, label));
+    return verifyBlackView(bot);
+  },
+  blremove(i, bot) {
+    const [list, value, label] = blackEntry(bot, i.fields.getStringSelectValues('kind')?.[0], i.fields.getTextInputValue('value')?.trim() ?? '');
+    if (!dropBlack(bot, list, value)) throw userError('Nie ma takiego wpisu na blackliście.');
+    verifyEvent(bot, 'unblock', blackEvent(list, value, label));
+    return verifyBlackView(bot);
+  },
+  bldel(i, bot) {
+    const [kind, ...rest] = String(i.values[0]).split('|');
+    const value = rest.join('|');
+    const list = { u: 'users', i: 'ips', c: 'countries', n: 'networks' }[kind];
+    if (list && dropBlack(bot, list, value)) verifyEvent(bot, 'unblock', blackEvent(list, value, kind === 'i' ? 'adres IP' : value));
+    return verifyBlackView(bot);
+  },
+  async logsubmit(i, bot) {
+    const channelId = idValue(i.fields.getTextInputValue('channel'), 'ID kanału', true);
+    const hook = i.fields.getTextInputValue('webhook')?.trim() || null;
+    const parts = hook ? /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/(\d{17,20}\/[\w-]{40,100})\/?$/.exec(hook) : null;
+    if (hook && !parts) throw userError('To nie jest link webhooka Discorda. Skopiuj go z: Ustawienia kanału → Integracje → Webhooki.');
+    if (channelId) await verifyChannel(bot, channelId);
+    bot.logs = { channelId, webhook: parts ? seal(parts[1], `${bot.id}:webhook`) : null };
+    verifyEvent(bot, 'set', { name: 'logi' });
+    if (channelId || hook) await sendVerifyLog(bot, '📜 Logi włączone', ['Tu będą weryfikacje, odmowy i Pull.']);
+    return verifyLogsView(bot);
+  },
+  async looksubmit(i, bot) {
+    const v = (id) => i.fields.getTextInputValue(id)?.trim() || '';
+    const next = { title: v('title').slice(0, 60) || bot.design.title, text: v('text').slice(0, 400) || bot.design.text, color: hexValue(v('color')) };
+    // Najpierw sprawdzamy oba pliki, dopiero potem coś zapisujemy.
+    const images = {};
+    for (const what of Object.keys(verifyImages)) {
+      const file = i.fields.getUploadedFiles?.(what)?.first?.();
+      if (!file) continue;
+      if (file.size > 8 * 1024 * 1024) throw userError('Obrazek może mieć najwyżej 8 MB.');
+      const data = await fetchAttachment(file);
+      const type = imageType(data);
+      if (!type) throw userError('To nie jest obrazek PNG, JPG, WEBP ani GIF.');
+      images[what] = await fitImage(data, type, what === 'logo' ? 'emote' : 'banner');
+      if (!images[what]) throw userError(what === 'logo' ? 'Logo jest za duże. Wyślij obrazek do 256 KB albo zwykły PNG lub JPG zamiast GIF-a.' : 'Baner jest za duży. Wyślij mniejszy obrazek.');
+    }
+    Object.assign(bot.design, next);
+    for (const [what, image] of Object.entries(images)) setVerifyImage(bot, what, image);
+    verifyEvent(bot, 'set', { name: 'wygląd strony' });
+    return verifyLookView(bot);
+  },
+  lookclear(i, bot) {
+    for (const what of Object.keys(verifyImages)) setVerifyImage(bot, what, null);
+    verifyEvent(bot, 'set', { name: 'wygląd strony' });
+    return verifyLookView(bot);
+  },
+  msgsubmit(i, bot) {
+    const v = (id) => i.fields.getTextInputValue(id)?.trim() || '';
+    bot.message = { title: v('title').replace(/\n/g, ' ').slice(0, 100) || bot.message.title, text: v('text').slice(0, 1000) || bot.message.text, button: v('button').slice(0, 40) || bot.message.button, color: hexValue(v('color')), image: httpsLink(v('image')) };
+    verifyEvent(bot, 'set', { name: 'wiadomość na serwerze' });
+    return verifyMsgView(bot);
+  },
+  async sendsubmit(i, bot) {
+    const channelId = idValue(i.fields.getTextInputValue('channel'), 'ID kanału');
+    // Wspólny bot pisze tylko u kogoś, kto dalej jest administratorem serwera.
+    await verifyGuildAccess(bot, bot.guildId, i.user.id);
+    await verifyChannel(bot, channelId);
+    let sent;
+    try {
+      sent = await verifyBotRest(bot, 'POST', `/channels/${channelId}/messages`, { json: { flags: V2, components: [verifyMessage(bot).toJSON()], allowed_mentions: { parse: [] } } });
+    } catch (err) {
+      if (err.status === 403) throw userError('Bot weryfikacji nie może pisać na tym kanale. Daj mu **Wyświetlanie kanału**, **Wysyłanie wiadomości** i **Osadzanie linków**.');
+      if (err.status === 400) throw userError('Discord odrzucił wiadomość. Najczęściej winny jest link do obrazka, usuń go albo podaj inny.');
+      throw err;
+    }
+    bot.panel = { channelId, messageId: sent?.id ?? null };
+    saveVerify(bot);
+    return verifyMsgView(bot);
+  },
+  flip(i, bot, key) {
+    if (['vpn', 'alts'].includes(key)) bot.rules[key] = !bot.rules[key];
+    verifyEvent(bot, 'set', { name: key === 'vpn' ? 'blokada VPN' : 'blokada drugich kont' });
+    return verifyRulesView(bot);
+  },
+  rulessubmit(i, bot) {
+    const age = wholeNumber(i.fields.getTextInputValue('age'), 'Wiek konta', 3650);
+    const redirect = httpsLink(i.fields.getTextInputValue('redirect'), /^(discord\.gg|(www\.)?discord\.com)$/);
+    Object.assign(bot.rules, { minAge: age ?? 0, redirect });
+    verifyEvent(bot, 'set', { name: 'zabezpieczenia' });
+    return verifyRulesView(bot);
+  },
+  async botsubmit(i, bot) {
+    const guildId = idValue(i.fields.getTextInputValue('guild'), 'ID serwera');
+    const roleId = idValue(i.fields.getTextInputValue('role'), 'ID roli', true);
+    const access = await verifyGuildAccess(bot, guildId, i.user.id);
+    const wrong = checkVerifyRole(access, roleId);
+    if (wrong) throw userError(wrong);
+    // Przejście na inny serwer też liczy się do tygodniowego limitu, żeby nie dało się go obejść tędy.
+    if (guildId !== bot.guildId && !pullTargetAllowed(bot, guildId)) throw userError(`W tym tygodniu masz już ${verifyRules.targetsPerWeek} różne serwery. Następny dodasz za kilka dni.`);
+    if (guildId !== bot.guildId) Object.assign(bot, { panel: null, logs: { ...bot.logs, channelId: null } });
+    if (guildId === bot.backupGuildId) Object.assign(bot, { backupGuildId: null, backupName: null, autoAdd: false });
+    Object.assign(bot, { guildId, guildName: access.name, roleId, roleName: roleId ? cleanName(access.guild.roles.find((r) => r.id === roleId).name) : null, name: cleanName(i.fields.getTextInputValue('name') || bot.name).slice(0, 32) });
+    verifyEvent(bot, 'set', { name: 'serwer i rola' });
+    return verifyBotView(bot);
+  },
+  async tokensubmit(i, bot) {
+    const token = (i.fields.getTextInputValue('token') ?? '').trim().replace(/^Bot\s+/i, '');
+    const secret = (i.fields.getTextInputValue('secret') ?? '').trim();
+    if (!TOKEN_RE.test(token) || !/^[\w-]{20,80}$/.test(secret)) throw userError('Token albo Client Secret ma zły format. Skopiuj je jeszcze raz z Developer Portal.');
+    const app = await checkVerifyApp(token, secret);
+    // Zgody osób należą do aplikacji, więc token innego bota zepsułby całą listę.
+    if (app.appId !== bot.appId) throw userError('To token innego bota. Zgody osób są przypisane do poprzedniego, więc dla nowego utwórz osobną weryfikację.');
+    Object.assign(bot, { token: seal(token, `${bot.id}:token`), secret: seal(secret, `${bot.id}:secret`) });
+    verifyEvent(bot, 'set', { name: 'token bota' });
+    return verifyBotView(bot);
+  },
+  del: (i, bot) => verifyDeleteView(bot),
+  delyes(i, bot) {
+    if (verifyPulls.has(bot.id)) throw userError('Trwa Pull. Zatrzymaj go, a potem usuń bota.');
+    removeVerifyBot(bot);
+    const mine = verifyOwned(i.user.id);
+    return mine.length ? verifyMineView(mine, '✅ Bot usunięty.') : verifyNewView();
+  },
+};
+/** Kasuje bota od razu, a zgody osób cofa w tle (Discord ogranicza liczbę zapytań). */
+function removeVerifyBot(bot) {
+  const people = Object.entries(bot.members).filter(([, m]) => !m.dead).map(([id, m]) => [id, unseal(m.refresh, memberPlace(bot, id, 'refresh'))]);
+  for (const what of Object.keys(verifyImages)) setVerifyImage(bot, what, null);
+  verifyBots.delete(bot.id);
+  saveVerify(bot);
+  (async () => {
+    for (const [id, token] of people) {
+      await revokeVerify(bot, id, token);
+      await hostingDelay(300);
+    }
+  })().catch((err) => console.warn('Weryfikacja (cofanie zgód):', err.message));
+}
+
+async function routeVerify(i, action, botId, arg) {
+  const problem = verifyProblem() ?? (verifyServer?.listening ? null : 'strona nie działa, powód jest w konsoli bota (sprawdź `port`)');
+  if (problem) {
+    await replyV2(i, fail(isAdmin(i.member) ? `Boty weryfikacji nie są jeszcze włączone: ${problem}. Instrukcja jest w README, część „Boty weryfikacji”.` : 'Boty weryfikacji są w przygotowaniu. Zajrzyj tu niedługo.'));
+    return action === 'menu' ? resetPanel(i, 'weryfikacje') : undefined;
+  }
+  if (action === 'menu') {
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    await verifyShow(i, await verifySection(i.user.id, i.values[0]));
+    return resetPanel(i, 'weryfikacje');
+  }
+  // Każda akcja na bocie jest dostępna tylko dla jego właściciela, także dla administracji TanieBoty.
+  const bot = botId && !['own', 'shared'].includes(botId) ? verifyBots.get(botId) : null;
+  const needsBot = !['new', 'newshared', 'newown', 'newsubmit', 'pick', 'mine', 'help'].includes(action);
+  if (needsBot && (!bot || bot.ownerId !== i.user.id)) return replyV2(i, fail('Tego bota już nie ma albo nie należy do Ciebie.'));
+  if (needsBot && bot.suspended) return replyV2(i, fail('Administracja wyłączyła tego bota. Napisz do nas w tickecie.'));
+  if (needsBot && bot.kind !== 'own' && !verifyShared) return replyV2(i, fail('Nasz bot weryfikacji chwilowo nie działa. Spróbuj później.'));
+  verifyScreen.set(i.user.id, action === 'nav' ? i.values[0] : action);
+  if (action === 'newown' || action === 'newshared') return i.showModal(verifyNewModal(action.slice(3)));
+  if (verifyModals[action]) return i.showModal(verifyModals[action](bot, arg));
+  await i.deferUpdate();
+  try {
+    let view;
+    if (action === 'newsubmit') view = await createVerifyBot(i, botId === 'own' ? 'own' : 'shared');
+    else if (action === 'nav') view = await verifySection(i.user.id, i.values[0], bot);
+    else if (action === 'pick') {
+      const chosen = verifyOwned(i.user.id).find((o) => o.id === i.values[0]);
+      if (chosen) verifyChoice.set(i.user.id, chosen.id);
+      view = await verifySection(i.user.id, chosen ? 'dash' : 'mine', chosen);
+    } else if (action === 'dash') view = await verifyDashView(bot, [7, 30, 90].includes(Number(arg)) ? Number(arg) : 30);
+    else if (action === 'people') view = verifyPeopleView(bot, Number(arg));
+    else if (Object.hasOwn(verifyActions, action)) view = await verifyActions[action](i, bot, arg);
+    else view = await verifySection(i.user.id, Object.hasOwn(verifySections, action) ? action : 'mine', bot);
+    return await verifyShow(i, view);
+  } catch (err) {
+    if (!err.userFacing) console.warn(`Weryfikacja (${action}): ${err.message}`);
+    return i.followUp({ components: [fail(err.userFacing ? err.message : 'Discord nie odpowiada. Spróbuj za chwilę.')], flags: V2_EPHEMERAL, allowedMentions: { parse: [] } });
+  }
+}
+
+/** Panel admina: lista botów weryfikacji i wyłącznik. Danych osób administracja nie widzi. */
+const verifyHere = (guildId) => [...verifyBots.values()].filter((bot) => bot.home === guildId);
+function verifyAdminView(guildId) {
+  const list = verifyHere(guildId).sort((a, b) => b.createdAt - a.createdAt);
+  const b = box(colors.gold);
+  text(
+    b,
+    [
+      title('Boty weryfikacji', '🔐'),
+      verifyProblem() ? `⚠️ Wyłączone: ${verifyProblem()}` : row('Strona', verifySite()),
+      row('Razem', `botów: **${list.length}** • osób: **${list.reduce((n, o) => n + Object.keys(o.members).length, 0)}**`),
+      ...list.slice(0, 15).map((o) => `${o.suspended ? '⛔' : '🟢'} **${o.name}** • ${o.guildName} • <@${o.ownerId}> • osób: ${Object.keys(o.members).length}`),
+      list.length > 15 ? `-# i ${list.length - 15} więcej` : null,
+    ].filter(Boolean).join('\n'),
+  );
+  if (list.length) addRow(b, new StringSelectMenuBuilder().setCustomId('am:vfstop').setPlaceholder('Wyłącz albo włącz bota').addOptions(list.slice(0, 25).map((o) => ({ label: `${o.suspended ? 'Włącz' : 'Wyłącz'}: ${o.name}`.slice(0, 100), value: o.id, description: o.guildName.slice(0, 100) }))));
+  footer(b);
+  return b;
 }
 
 // ═══ ROUTING INTERAKCJI ════════════════════════════════════════════════
@@ -9481,6 +11105,7 @@ async function route(i) {
   if (scope === 'kl') return routeClient(i, action);
   if (scope === 'pk') return routePackages(i, action, arg, i.customId.split(':')[3]);
   if (scope === 'am') return routeAdmin(i, action, arg);
+  if (scope === 'wf') return routeVerify(i, action, arg, i.customId.split(':')[3]);
   if (scope === 'sh') return routeShop(i, action);
 
   if (scope === 'tk') {
@@ -12620,7 +14245,9 @@ function packageViewsForTest(g) {
 
 function emojiCoverageTest() {
   const savedConfig = hostingConfig;
+  const savedVerify = verifyConfig;
   hostingConfig = { ...hostingConfig, panelUrl: 'https://panel.test' };
+  verifyConfig = { adres: 'https://weryfikacja.test' };
   const g = guild('emoji-skan');
   g.reviews.push({ number: 1, userId: '1', product: 'bot', content: 'ok', ratings: { quality: 5, time: 4, service: 5 }, at: Date.now() });
   const user = { id: '1', tag: 'u#1', username: 'u', displayAvatarURL: () => null, toString: () => '<@1>' };
@@ -12630,6 +14257,10 @@ function emojiCoverageTest() {
   for (const [n, v] of hostingViewsForTest().entries()) views[`hosting ${n}`] = v;
   views['powiadomienie DM'] = summonView('1', '2', 'klient', '🎫 Ticket', 'tekst');
   Object.assign(views, packageViewsForTest(g));
+  const member = { name: 'Jan', at: 2, first: 1, ip: 'a', country: 'PL', net: 'Orange', vpn: true, note: 'x', dead: false };
+  const vf = { id: 'abc123', ownerId: '1', home: 'emoji-skan', kind: 'own', appId: '1', name: 'Bot', guildId: '1', guildName: 'Serwer', roleId: '1', roleName: 'Rola', backupGuildId: '2', backupName: 'Zapas', autoAdd: true, createdAt: 1, design: { title: 'T', text: 'O', color: '#00b0f4', logo: 'png', banner: null }, message: { title: 'T', text: 'O', button: 'P', color: '#00b0f4', image: null }, rules: { vpn: true, alts: false, minAge: 7, redirect: null }, blacklist: { users: { 175928847299117063: { at: 1 } }, ips: { abcdefgh: { at: 1, userId: '1' } }, countries: ['DE'], networks: ['Nord'] }, logs: { channelId: '1', webhook: null }, members: { 175928847299117063: member, 175928847299117064: { ...member, dead: true } }, events: Object.keys(eventWords).map((type) => ({ type, at: 1, userId: '1' })), daily: {} };
+  for (const [k, v] of Object.entries(verifyViewsForTest(vf))) if (k !== 'wiadomość') views[`weryfikacja ${k}`] = v; // wiadomość wysyła inny bot, bez naszych emoji
+  views['weryfikacja admin'] = verifyAdminView('emoji-skan');
   views['formularz opinii'] = reviewModal('1');
   for (const type of Object.keys(ticketTypes)) views[`formularz ${type}`] = ticketModal(type);
   views['formularz zrealizowane'] = doneModal();
@@ -12657,6 +14288,7 @@ function emojiCoverageTest() {
   }
   delete store.guilds['emoji-skan'];
   hostingConfig = savedConfig;
+  verifyConfig = savedVerify;
   if (left.length) throw new Error(`Zwykłe emoji zamiast własnych: ${[...new Set(left)].join(', ')}`);
   const rev = JSON.stringify(swapEmojiPayload({ type: 9, data: reviewModal('1').toJSON() }));
   if (!rev.includes('"name":"gwiazda"') || !rev.includes(`"id":"${customIdOf(emojiSwap['💻'] ?? '')}"`)) throw new Error('Formularz opinii bez własnych emoji');
@@ -12835,6 +14467,423 @@ async function summonTest() {
   console.log('✅ Test /powiadom: DM do klienta, stare tickety, zablokowane DM OK');
 }
 
+/** Boty weryfikacji: prawdziwy serwer http na tym komputerze i udawany Discord. */
+async function verifyBotsTest() {
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`Test botów weryfikacji nie przeszedł: ${msg}`);
+  };
+  const saved = { config: verifyConfig, shared: verifyShared, keys: verifyKeys, keyFile: verifyKeyFile, fetch: httpFetch, delay: hostingDelay, dir: dataDir, warn: console.warn };
+  const tmp = mkdtempSync(join(tmpdir(), 'tb-weryfikacja-'));
+  dataDir = tmp;
+  verifyKeys = null;
+  verifyKeyFile = join(tmp, 'klucz-weryfikacji.json');
+  verifyBots.clear();
+  verifyHits.clear();
+  hostingDelay = async () => {};
+  const PROXY = 'k'.repeat(40);
+  const SHARED = `${'S'.repeat(26)}.abcdef.${'s'.repeat(30)}`;
+  const OWN = `${'O'.repeat(26)}.abcdef.${'o'.repeat(30)}`;
+  verifyConfig = { adres: 'https://weryfikacja.test', kluczProxy: PROXY, token: SHARED, clientSecret: 'wspolny-sekret-1234567890', port: 1 };
+  verifyShared = { appId: '700000000000000001', userId: '700000000000000001' };
+  const [HOME, G1, G2, G3, G4, G5, OBCY] = Array.from({ length: 7 }, (_, n) => `80000000000000000${n}`);
+  const [ANNA, OBCA, JAN, OLA, EWA, MLODY] = ['100000000000000001', '100000000000000002', '100000000000000003', '100000000000000004', '100000000000000005', String(BigInt(Date.now() - 2 * DAY - 1420070400000) << 22n)];
+  const [ROLE, ADMINROLE, HIGH, BOTROLE] = ['600000000000000001', '600000000000000002', '600000000000000003', '600000000000000004'];
+
+  // Udawany Discord: serwery, osoby, tokeny i zapis wszystkich zapytań.
+  const calls = [];
+  const inGuild = new Map([[JAN, new Set([G1])]]);
+  const pullErrors = new Map();
+  const deadRefresh = new Set();
+  let codeUser = JAN;
+  let scope = 'identify guilds.join';
+  let serial = 0;
+  const reply = (status, data) => ({ ok: status < 300, status, text: async () => (data === null ? '' : JSON.stringify(data)) });
+  const guildOf = (id) => ({
+    id, name: `Serwer <${id.at(-1)}>`, icon: 'ikona', owner_id: id === OBCY ? OBCA : ANNA,
+    roles: [
+      { id, name: '@everyone', permissions: '1024', position: 0 },
+      { id: ROLE, name: 'Zweryfikowany', permissions: '1024', position: 1 },
+      { id: ADMINROLE, name: 'Admin', permissions: '8', position: 2 },
+      { id: BOTROLE, name: 'Bot', permissions: String(VERIFY_PERMS), position: 5, managed: true },
+      { id: HIGH, name: 'Wysoka', permissions: '0', position: 9 },
+    ],
+  });
+  let ipReply = () => ({ proxy: 'no', isocode: 'PL', provider: 'Orange Polska', asn: 'AS5617' });
+  httpFetch = async (url, init = {}) => {
+    const u = new URL(url);
+    if (u.hostname === 'proxycheck.io') {
+      const ip = decodeURIComponent(u.pathname.split('/').at(-1));
+      const data = ipReply(ip);
+      if (!data) throw new Error('brak sieci');
+      return reply(200, { status: 'ok', [ip]: data });
+    }
+    if (u.hostname === 'cdn.discordapp.com') return { ok: true, status: 200, arrayBuffer: async () => init.data ?? pngFile };
+    assert(u.origin === 'https://discord.com', `nieznany host ${u.hostname}`);
+    const path = u.pathname.replace('/api/v10', '');
+    const body = init.body && init.headers['Content-Type'] === 'application/json' ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body ?? ''));
+    calls.push({ method: init.method, path, body, auth: init.headers.Authorization });
+    const auth = init.headers.Authorization ?? '';
+    if (path === '/oauth2/token') {
+      if (auth.endsWith(Buffer.from(':zly-sekret-1234567890').toString('base64').slice(-12))) return reply(401, { error: 'invalid_client' });
+      if (body.grant_type === 'client_credentials') return reply(200, { access_token: 'cc' });
+      if (body.grant_type === 'refresh_token' && deadRefresh.has(body.refresh_token)) return reply(400, { error: 'invalid_grant' });
+      if (body.grant_type === 'authorization_code' && body.redirect_uri !== 'https://weryfikacja.test/oauth/callback') return reply(400, { error: 'invalid_grant' });
+      serial++;
+      return reply(200, { access_token: `dostep-${codeUser}-${serial}`, refresh_token: `odswiez-${codeUser}-${serial}`, expires_in: 604800, scope });
+    }
+    if (path === '/oauth2/token/revoke') return reply(200, {});
+    if (path === '/users/@me') return auth.startsWith('Bearer') ? reply(200, { id: codeUser, username: `osoba${codeUser.slice(-2)}`, global_name: '<b>Ktoś</b> [x](y)' }) : reply(200, { id: auth.includes(OWN) ? '700000000000000002' : '700000000000000009', username: 'MojBot' });
+    if (path === '/applications/@me') return auth.includes('Z'.repeat(26)) ? reply(401, {}) : reply(200, { id: auth.includes(OWN) ? '700000000000000002' : '700000000000000009', name: 'MojBot', redirect_uris: [] });
+    let m = /^\/guilds\/(\d+)$/.exec(path);
+    if (m) return m[1] === G5 ? reply(403, { code: 50001 }) : reply(200, guildOf(m[1]));
+    m = /^\/guilds\/(\d+)\/members\/(\d+)$/.exec(path);
+    if (m && init.method === 'GET') {
+      if (m[2].startsWith('7')) return reply(200, { user: { id: m[2] }, roles: [BOTROLE] });
+      return reply(200, { user: { id: m[2] }, roles: [] });
+    }
+    if (m && init.method === 'PUT') {
+      const err = pullErrors.get(m[2]);
+      if (err) return reply(...err);
+      const set = inGuild.get(m[2]) ?? inGuild.set(m[2], new Set()).get(m[2]);
+      if (set.has(m[1])) return reply(204, null);
+      set.add(m[1]);
+      return reply(201, { user: { id: m[2] } });
+    }
+    m = /^\/guilds\/(\d+)\/members\/(\d+)\/roles\/(\d+)$/.exec(path);
+    if (m) return inGuild.get(m[2])?.has(m[1]) ? reply(204, null) : reply(404, { code: 10007 });
+    m = /^\/channels\/(\d+)$/.exec(path);
+    if (m) return m[1] === '900000000000000009' ? reply(200, { id: m[1], guild_id: OBCY }) : reply(200, { id: m[1], guild_id: G1 });
+    if (/^\/channels\/\d+\/messages$/.test(path)) return reply(200, { id: '990000000000000001' });
+    if (path.startsWith('/webhooks/')) return reply(204, null);
+    return reply(404, { code: 0 });
+  };
+  const pngFile = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
+
+  // Udawane kliknięcia. Zwraca ostatni pokazany widok jako tekst JSON.
+  const act = async (userId, customId, { values, fields = {}, files = {}, select = {}, admin = false } = {}) => {
+    const out = { modal: null, shown: null, errors: [] };
+    const view = (p) => JSON.stringify(p.components.map((v) => v.toJSON()));
+    const [, action, botId, arg] = customId.split(':');
+    await routeVerify(
+      {
+        guildId: HOME, user: { id: userId }, member: { permissions: { has: () => admin } }, client: { token: 'token-tanieboty', channels: { fetch: async () => null }, users: { fetch: async () => null } }, guild: null, values, customId,
+        deferReply: async () => {}, deferUpdate: async () => {},
+        reply: async (p) => out.errors.push(view(p)), followUp: async (p) => out.errors.push(view(p)),
+        editReply: async (p) => ((out.shown = view(p)), (out.files = p.files)),
+        showModal: async (modal) => (out.modal = JSON.stringify(modal.toJSON())),
+        fields: { getTextInputValue: (id) => fields[id] ?? '', getStringSelectValues: (id) => (select[id] ? [select[id]] : []), getUploadedFiles: (id) => ({ first: () => files[id] }) },
+      },
+      action, botId, arg,
+    );
+    out.error = out.errors.join('\n');
+    return out;
+  };
+
+  let port;
+  try {
+    verifySecrets();
+    assert((await act(ANNA, 'wf:new', { admin: true })).error.includes('strona nie działa'), 'strona wyłączona');
+    port = await startVerifyServer(0, '127.0.0.1');
+    assert(!(readFileSync(verifyKeyFile).length < 40) && (statSync(verifyKeyFile).mode & 0o077) === 0, 'plik klucza czyta tylko właściciel');
+    // 1. Szyfrowanie: inne miejsce w bazie albo zmieniony bajt = nieczytelne.
+    const sealed = seal('tajne', 'a:b:access');
+    assert(unseal(sealed, 'a:b:access') === 'tajne' && unseal(sealed, 'a:c:access') === null, 'szyfr związany z rekordem');
+    const raw = Buffer.from(sealed, 'base64url');
+    raw[raw.length - 1] ^= 1;
+    assert(unseal(raw.toString('base64url'), 'a:b:access') === null && unseal('', 'x') === null, 'zmieniony szyfr odrzucony');
+    assert(ipScope('::ffff:1.2.3.4') === '1.2.3.4' && ipScope('2001:db8:1:2::5') === ipScope('2001:0db8:0001:0002:ffff::1') && ipScope('2001:db8:1:3::5') !== ipScope('2001:db8:1:2::5'), 'IPv6 do /64');
+
+    // 2. Zakładanie bota: tylko administrator serwera, bezpieczna rola, bot na serwerze.
+    const form = (guildId, role = ROLE, name = 'Mój bot') => ({ fields: { name, guild: guildId, role } });
+    assert((await act(ANNA, 'wf:menu', { values: ['people'] })).shown.includes('Najpierw utwórz bota'), 'bez bota → tworzenie');
+    assert((await act(OBCA, 'wf:newsubmit:shared', form(G1))).error.includes('Nie jesteś administratorem'), 'cudzy serwer odrzucony');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form(G5))).error.includes('nie ma na serwerze'), 'bota nie ma na serwerze');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form(G1, ADMINROLE))).error.includes('uprawnienia administracji'), 'rola z administratorem odrzucona');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form(G1, HIGH))).error.includes('wyżej niż'), 'rola nad botem odrzucona');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form(G1, BOTROLE))).error.includes('rola bota'), 'rola integracji odrzucona');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form('abc'))).error.includes('ID serwera'), 'złe ID');
+    assert(verifyBots.size === 0, 'nieudane próby nic nie zapisują');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form(G1))).shown.includes('Bot weryfikacji gotowy'), 'bot utworzony');
+    const bot = [...verifyBots.values()][0];
+    assert(bot.guildName === 'Serwer 1' && bot.ownerId === ANNA && bot.home === HOME, 'dane bota');
+
+    // 3. Własny bot: token sprawdzony w Discordzie i zapisany tylko zaszyfrowany.
+    verifyHits.clear();
+    const own = (token, secret = 'dobry-sekret-1234567890') => ({ fields: { token, secret, guild: G2, role: '' } });
+    assert((await act(ANNA, 'wf:newsubmit:own', own('zly'))).error.includes('nie wygląda na token'), 'zły format tokena');
+    assert((await act(ANNA, 'wf:newsubmit:own', own(SHARED))).error.includes('token naszego bota'), 'token wspólnego bota odrzucony');
+    assert((await act(ANNA, 'wf:newsubmit:own', own(`${'Z'.repeat(26)}.abcdef.${'z'.repeat(30)}`))).error.includes('nie przyjmuje tego tokena'), 'nieważny token');
+    assert((await act(ANNA, 'wf:newsubmit:own', own(OWN, 'zly-sekret-1234567890'))).error.includes('Client Secret nie pasuje'), 'zły Client Secret');
+    const made = await act(ANNA, 'wf:newsubmit:own', own(OWN));
+    assert(made.shown.includes('oauth/callback') && !made.shown.includes(OWN), 'przypomnienie o Redirect, bez tokena');
+    const ownBot = [...verifyBots.values()].find((o) => o.kind === 'own');
+    assert(verifyToken(ownBot) === OWN && verifyClientSecret(ownBot) === 'dobry-sekret-1234567890', 'token da się odczytać');
+    assert((await act(ANNA, `wf:tokensubmit:${ownBot.id}`, { fields: { token: `${'X'.repeat(26)}.abcdef.${'x'.repeat(30)}`, secret: 'dobry-sekret-1234567890' } })).error.includes('token innego bota'), 'token innej aplikacji odrzucony');
+
+    // 4. Strona: klucz nginx, nagłówki, ucieczka HTML, logowanie.
+    const get = (path, { ip = '203.0.113.10', key = PROXY, cookie, method = 'GET' } = {}) =>
+      fetch(`http://127.0.0.1:${port}${path}`, { method, redirect: 'manual', headers: { ...(key ? { 'X-TB-Klucz': key } : {}), 'X-Real-IP': ip, ...(cookie ? { Cookie: cookie } : {}) } });
+    bot.design.title = '<script>alert(1)</script>';
+    let r = await get(`/w/${bot.id}`);
+    let html = await r.text();
+    assert(r.status === 200 && !html.includes('<script') && html.includes('&#60;script'), 'tytuł zabezpieczony przed HTML');
+    const csp = r.headers.get('content-security-policy');
+    assert(csp.includes("default-src 'none'") && csp.includes("frame-ancestors 'none'") && r.headers.get('strict-transport-security') && r.headers.get('cache-control') === 'no-store' && r.headers.get('referrer-policy') === 'no-referrer', 'nagłówki bezpieczeństwa');
+    assert((await get(`/w/${bot.id}`, { key: null })).status === 403 && (await get(`/w/${bot.id}`, { key: 'zly' })).status === 403, 'bez klucza nginx strona nie działa');
+    assert((await get('/zdrowie', { key: null })).status === 200 && (await get('/w/niematakiego')).status === 404 && (await get('/w/../../config.json')).status === 404 && (await get(`/w/${bot.id}`, { method: 'POST' })).status === 405, 'inne adresy');
+    assert((await get('/prywatnosc')).status === 200, 'prywatność');
+
+    const login = async (who, { b = bot, mode = 'start', ip = '203.0.113.10', cookie, state } = {}) => {
+      verifyHits.clear();
+      codeUser = who;
+      const s = await get(`/w/${b.id}/${mode}`, { ip });
+      const to = new URL(s.headers.get('location'));
+      const jar = s.headers.get('set-cookie').split(';')[0];
+      const res = await get(`/oauth/callback?code=abc&state=${encodeURIComponent(state ?? to.searchParams.get('state'))}`, { ip, cookie: cookie ?? jar });
+      return { status: res.status, html: await res.text(), to, jar, setCookie: s.headers.get('set-cookie') };
+    };
+    let l = await login(JAN);
+    assert(l.status === 200 && l.html.includes('Gotowe') && !l.html.includes('<b>Ktoś'), 'weryfikacja przeszła');
+    assert(l.to.searchParams.get('client_id') === verifyShared.appId && l.to.searchParams.get('scope') === 'identify guilds.join' && l.to.searchParams.get('redirect_uri') === 'https://weryfikacja.test/oauth/callback', 'adres logowania');
+    assert(/^__Host-tbw=.*; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/.test(l.setCookie), 'ciasteczko');
+    assert(bot.members[JAN] && calls.some((q) => q.path === `/guilds/${G1}/members/${JAN}/roles/${ROLE}`), 'osoba zapisana, rola nadana');
+    // Ten sam state drugi raz, cudze ciasteczko, podrobiony i przeterminowany state.
+    const used = l.to.searchParams.get('state');
+    assert((await get(`/oauth/callback?code=abc&state=${used}`, { cookie: l.jar })).status === 400, 'state jest jednorazowy');
+    assert((await login(OLA, { cookie: `__Host-tbw=${'x'.repeat(32)}` })).status === 400 && !bot.members[OLA], 'state z innej przeglądarki');
+    const fresh = newState(bot.id, 'wejdz', 'c'.repeat(32));
+    assert(readState(`${fresh}x`, 'c'.repeat(32)) === null && readState(fresh.replace(/^./, 'f'), 'c'.repeat(32)) === null && readState(fresh, null) === null, 'podrobiony state');
+    const minutes = verifyRules.stateMinutes;
+    verifyRules.stateMinutes = -1;
+    assert(readState(newState(bot.id, 'wejdz', 'c'.repeat(32)), 'c'.repeat(32)) === null, 'przeterminowany state');
+    verifyRules.stateMinutes = minutes;
+    scope = 'identify';
+    assert((await login(OLA)).status === 403 && !bot.members[OLA], 'bez zgody na dodawanie do serwera nie ma wpisu');
+    scope = 'identify guilds.join';
+
+    // 5. Na dysku nie ma tokenów ani adresów IP.
+    flushVerify();
+    const disk = readdirSync(verifyDir()).filter((f) => f.endsWith('.json')).map((f) => readFileSync(join(verifyDir(), f), 'utf8')).join('\n');
+    assert(!/dostep-|odswiez-|203\.0\.113|dobry-sekret|O{26}/.test(disk) && disk.includes(JAN), 'pliki bez tokenów i IP');
+    verifyBots.clear();
+    loadVerifyBots();
+    const again = verifyBots.get(bot.id);
+    assert(verifyBots.size === 2 && (await memberAccess(again, JAN)).startsWith(`dostep-${JAN}`), 'po restarcie wszystko się wczytuje');
+    verifyBots.set(bot.id, bot);
+
+    // 6. Zabezpieczenia: każda odmowa nie zostawia tokena i cofa zgodę.
+    const refused = async (who, word, options) => {
+      calls.length = 0;
+      ipInfoCache.clear();
+      const res = await login(who, options);
+      assert(res.status === 403 && !bot.members[who] && bot.events[0].type === 'no' && bot.events[0].reason.includes(word), `odmowa: ${word} (${bot.events[0].reason})`);
+      assert(calls.some((q) => q.path === '/oauth2/token/revoke'), `zgoda cofnięta: ${word}`);
+    };
+    bot.rules.vpn = true;
+    ipReply = () => ({ proxy: 'yes', type: 'VPN', isocode: 'NL', provider: 'NordVPN', asn: 'AS1' });
+    await refused(OLA, 'VPN', { ip: '198.51.100.1' });
+    bot.rules.vpn = false;
+    await act(ANNA, `wf:blsubmit:${bot.id}`, { fields: { value: 'nordvpn' }, select: { kind: 'net' } });
+    await refused(OLA, 'dostawca', { ip: '198.51.100.1' });
+    await act(ANNA, `wf:bldel:${bot.id}`, { values: ['n|nordvpn'] });
+    await act(ANNA, `wf:blsubmit:${bot.id}`, { fields: { value: 'Holandia' }, select: { kind: 'country' } });
+    await refused(OLA, 'kraj', { ip: '198.51.100.1' });
+    await act(ANNA, `wf:blremove:${bot.id}`, { fields: { value: 'nl' }, select: { kind: 'country' } });
+    ipReply = () => ({ proxy: 'no', isocode: 'PL', provider: 'Orange Polska', asn: 'AS5617' });
+    await act(ANNA, `wf:blsubmit:${bot.id}`, { fields: { value: '198.51.100.7' }, select: { kind: 'ip' } });
+    await refused(OLA, 'adres IP', { ip: '198.51.100.7' });
+    await act(ANNA, `wf:blsubmit:${bot.id}`, { fields: { value: OLA }, select: { kind: 'user' } });
+    await refused(OLA, 'osoba', {});
+    await act(ANNA, `wf:unblock:${bot.id}:${OLA}`);
+    bot.rules.alts = true;
+    await refused(OLA, 'drugie konto', { ip: '203.0.113.10' });
+    bot.rules.alts = false;
+    await act(ANNA, `wf:rulessubmit:${bot.id}`, { fields: { age: '14', redirect: 'https://discord.gg/abc' } });
+    await refused(MLODY, 'młodsze', { ip: '198.51.100.9' });
+    assert((await act(ANNA, `wf:rulessubmit:${bot.id}`, { fields: { age: '', redirect: 'https://zla-strona.pl' } })).error.includes('tylko do Discorda'), 'link tylko do Discorda');
+    assert((await act(ANNA, `wf:blsubmit:${bot.id}`, { fields: { value: ANNA }, select: { kind: 'user' } })).error.includes('siebie'), 'nie można zablokować siebie');
+    // Usługa od VPN nie odpowiada: osoba przechodzi, a wpis ma „nie sprawdzono”.
+    ipReply = () => null;
+    ipInfoCache.clear();
+    bot.rules.vpn = true;
+    console.warn = () => {};
+    assert((await login(OLA, { ip: '198.51.100.20' })).status === 200 && bot.members[OLA].vpn === null, 'brak odpowiedzi o VPN nie blokuje');
+    console.warn = saved.warn;
+    bot.rules.vpn = false;
+    ipReply = () => ({ proxy: 'no', isocode: 'DE', provider: 'Telekom', asn: 'AS3320' });
+    ipInfoCache.clear();
+    assert((await login(EWA, { ip: '198.51.100.30' })).status === 200 && inGuild.get(EWA).has(G1), 'osoba spoza serwera dodana z rolą');
+
+    // 7. Pull: tylko na swój serwer, wyniki, odświeżenie i cofnięta zgoda.
+    const finished = async () => {
+      for (let n = 0; n < 200 && verifyPulls.size; n++) await new Promise((res) => setTimeout(res, 5));
+      await new Promise((res) => setTimeout(res, 5));
+    };
+    const pull = (guildId, extra = {}, who = ANNA) => act(who, `wf:pullsubmit:${bot.id}`, { fields: { guild: guildId, ...extra } });
+    assert((await pull(OBCY)).error.includes('Nie jesteś administratorem'), 'Pull na cudzy serwer odrzucony');
+    assert((await pull(G2, {}, OBCA)).error.includes('nie należy do Ciebie'), 'cudzy bot niedostępny');
+    assert(!verifyPulls.size && !calls.some((q) => q.path.startsWith(`/guilds/${OBCY}/members/`) && q.method === 'PUT'), 'nikt nie trafił na cudzy serwer');
+    calls.length = 0;
+    await pull(G2, { country: 'Niemcy' });
+    await finished();
+    assert(inGuild.get(EWA).has(G2) && !inGuild.get(JAN).has(G2) && calls.some((q) => q.method === 'PUT' && q.body.access_token?.startsWith(`dostep-${EWA}`)), 'Pull z filtrem kraju');
+    bot.members[JAN].until = 0;
+    deadRefresh.add(unseal(bot.members[JAN].refresh, memberPlace(bot, JAN, 'refresh')));
+    pullErrors.set(OLA, [400, { code: 30001 }]);
+    await pull(G2);
+    await finished();
+    assert(bot.members[JAN].dead && bot.events[0].type === 'pull' && bot.events[0].count === 0, 'cofnięta zgoda, limit serwerów i osoba już dodana');
+    pullErrors.clear();
+    bot.members[OLA].until = 0;
+    codeUser = OLA;
+    const before = bot.members[OLA].refresh;
+    await pull(G3, { limit: '5' });
+    await finished();
+    assert(inGuild.get(OLA).has(G3) && bot.members[OLA].refresh !== before && bot.members[OLA].until > Date.now(), 'token odświeżony i zapisany');
+    await pull(G4);
+    await finished();
+    assert((await pull(HOME)).error.includes('W tym tygodniu'), 'najwyżej 3 nowe serwery w tygodniu');
+    assert((await act(ANNA, `wf:botsubmit:${bot.id}`, { fields: { guild: HOME, role: '', name: 'x' } })).error.includes('W tym tygodniu'), 'limitu nie da się obejść zmianą serwera');
+    // Utrata uprawnień w trakcie kończy Pull, a nie bije dalej w Discorda.
+    pullErrors.set(OLA, [403, { code: 50013 }]).set(EWA, [403, { code: 50013 }]);
+    calls.length = 0;
+    await pull(G2);
+    await finished();
+    assert(calls.filter((q) => q.method === 'PUT').length === 1, 'brak uprawnień zatrzymuje Pull');
+    pullErrors.clear();
+    // Zatrzymanie w trakcie.
+    hostingDelay = async () => void act(ANNA, `wf:pullstop:${bot.id}`);
+    await pull(G2);
+    await finished();
+    hostingDelay = async () => {};
+    assert(!verifyPulls.size, 'Pull zatrzymany');
+    // Ktoś przeszedł do innej części: wynik przychodzi osobno i nie zamienia mu ekranu.
+    hostingDelay = async () => void (await act(ANNA, `wf:people:${bot.id}`));
+    const away = await pull(G2);
+    await finished();
+    hostingDelay = async () => {};
+    assert(away.errors.join().includes('PULL ZAKOŃCZONY') && !away.shown.includes('PULL ZAKOŃCZONY'), 'wynik Pulla osobno');
+
+    // 8. Panel: tylko właściciel, kanały i webhook, obrazki, wiadomość na serwerze.
+    for (const action of ['dash', 'people', 'pull', 'black', 'logs', 'page', 'msg', 'rules', 'bot', 'links', 'del', 'delyes', 'logm', 'tokenm']) {
+      const res = await act(OBCA, `wf:${action}:${bot.id}`, { admin: true });
+      assert(res.error.includes('nie należy do Ciebie') && !res.shown && !res.modal, `obca osoba nie otworzy: ${action}`);
+    }
+    assert(verifyBots.has(bot.id), 'obca osoba nie usunie bota');
+    assert((await act(ANNA, `wf:logsubmit:${bot.id}`, { fields: { channel: '900000000000000009' } })).error.includes('nie widzi takiego kanału'), 'kanał z cudzego serwera');
+    assert((await act(ANNA, `wf:logsubmit:${bot.id}`, { fields: { webhook: 'https://zla.pl/api/webhooks/123456789012345678/abc' } })).error.includes('webhooka'), 'webhook tylko Discorda');
+    const hook = `123456789012345678/${'w'.repeat(68)}`;
+    calls.length = 0;
+    await act(ANNA, `wf:logsubmit:${bot.id}`, { fields: { webhook: `https://discord.com/api/webhooks/${hook}` } });
+    assert(calls.some((q) => q.path === `/webhooks/${hook}` && q.body.allowed_mentions.parse.length === 0) && !JSON.stringify(bot).includes('w'.repeat(68)), 'webhook działa i jest zaszyfrowany');
+    await act(ANNA, `wf:sendsubmit:${bot.id}`, { fields: { channel: '900000000000000001' } });
+    const posted = calls.find((q) => q.path === '/channels/900000000000000001/messages');
+    assert(JSON.stringify(posted.body).includes(`https://weryfikacja.test/w/${bot.id}`) && posted.auth === `Bot ${SHARED}`, 'wiadomość z przyciskiem wysłana');
+    const look = { fields: { title: 'Mój serwer', text: 'Opis', color: '#ff8800' } };
+    await act(ANNA, `wf:looksubmit:${bot.id}`, { ...look, files: { logo: { size: 100, url: 'https://cdn.discordapp.com/attachments/1/2/logo.png' } } });
+    r = await get(`/w/${bot.id}/logo`);
+    assert(bot.design.logo === 'png' && r.status === 200 && r.headers.get('content-type') === 'image/png' && Buffer.from(await r.arrayBuffer()).equals(pngFile), 'logo z telefonu na stronie');
+    assert((await act(ANNA, `wf:looksubmit:${bot.id}`, { ...look, files: { logo: { size: 100, url: 'https://zla.pl/logo.png' } } })).error.includes('nie ma w Discordzie'), 'obrazek tylko z Discorda');
+    await act(ANNA, `wf:lookclear:${bot.id}`);
+    assert((await get(`/w/${bot.id}/logo`)).status === 404 && bot.design.title === 'Mój serwer', 'usunięte obrazki');
+
+    // 9. Każdy widok mieści się w limitach Discorda, także przy długich danych.
+    for (let n = 0; n < 40; n++) {
+      const id = String(200000000000000000n + BigInt(n));
+      bot.members[id] = { name: 'N'.repeat(60), at: Date.now() - n * DAY, first: Date.now() - 90 * DAY, ip: 'taki-sam', country: 'PL', net: 'D'.repeat(80), vpn: true, note: 'n'.repeat(200) };
+      bot.blacklist.users[id] = { at: 1 };
+      bot.blacklist.networks.push(`${n} ${'s'.repeat(55)}`);
+      verifyEvent(bot, n % 3 ? 'ok' : 'no', { userId: id, name: 'N'.repeat(60), reason: 'dostawca na blackliście' });
+    }
+    for (let n = 0; n < 90; n++) bot.daily[dayKey(Date.now() - n * DAY)] = { ok: (n * 7) % 23, no: n % 5, vpn: n % 3 };
+    const views = { ...verifyViewsForTest(bot), admin: verifyAdminView(HOME) };
+    for (const [name, section] of Object.entries({ dash: 'dash' })) views[name] = (await verifySection(ANNA, section, bot)).view;
+    const count = (node) => (Array.isArray(node) ? node.reduce((n, v) => n + count(v), 0) : node && typeof node === 'object' ? (typeof node.type === 'number' ? 1 : 0) + Object.values(node).reduce((n, v) => n + (typeof v === 'object' ? count(v) : 0), 0) : 0);
+    const chars = (node) => (Array.isArray(node) ? node.reduce((n, v) => n + chars(v), 0) : node && typeof node === 'object' ? (node.type === 10 ? node.content.length : 0) + Object.values(node).reduce((n, v) => n + (typeof v === 'object' ? chars(v) : 0), 0) : 0);
+    for (const [name, v] of Object.entries(views)) {
+      const json = v.toJSON();
+      if (json.title !== undefined) {
+        const fields = json.components.map((v) => [v.label.length, v.description?.length ?? 0, v.component.placeholder?.length ?? 0]);
+        assert(json.title.length <= 45 && json.components.length <= 5 && fields.every(([a, b, d]) => a <= 45 && b <= 100 && d <= 100), `limity: ${name}`);
+        continue;
+      }
+      assert(count(json) <= 40 && chars(json) <= 4000, `limity widoku ${name}: ${count(json)} elementów, ${chars(json)} znaków`);
+      assert(!/[—–]/.test(JSON.stringify(json)), `długi myślnik w widoku ${name}`);
+    }
+    const chart = await act(ANNA, `wf:dash:${bot.id}:90`);
+    if (await loadCanvas()) assert(chart.files.length === 1 && chart.shown.includes('attachment://wykres.png'), 'wykres');
+    assert((await act(ANNA, `wf:findsubmit:${bot.id}`, { fields: { query: JAN } })).shown.includes('znaleziono: 1'), 'szukanie');
+    assert(!(await act(ANNA, `wf:person:${bot.id}`, { values: [JAN] })).shown.includes('203.0.113'), 'karta osoby bez adresu IP');
+
+    // 10. Osoba usuwa swoje dane: znika wpis i ślad w historii, zgoda cofnięta.
+    calls.length = 0;
+    l = await login(OLA, { mode: 'usun', ip: '198.51.100.20' });
+    assert(l.status === 200 && l.html.includes('Dane usunięte') && l.to.searchParams.get('scope') === 'identify' && !bot.members[OLA] && !JSON.stringify(bot.events).includes(OLA) && calls.some((q) => q.path === '/oauth2/token/revoke'), 'usunięcie danych na prośbę osoby');
+    assert((await login(OLA, { mode: 'usun' })).html.includes('Nie mamy Twoich danych'), 'drugie usunięcie');
+    // Osoba zweryfikowana u dwóch właścicieli na wspólnym bocie: usunięcie u jednego nie psuje drugiego.
+    await act(ANNA, 'wf:newsubmit:shared', form(G2, '', 'Drugi'));
+    const second = [...verifyBots.values()].find((o) => o.name === 'Drugi');
+    await login(EWA, { b: second, ip: '198.51.100.30' });
+    calls.length = 0;
+    await act(ANNA, `wf:forget:${second.id}:${EWA}`);
+    assert(!second.members[EWA] && bot.members[EWA] && !calls.some((q) => q.path === '/oauth2/token/revoke'), 'zgoda zostaje, gdy korzysta z niej drugi bot');
+    assert((await act(ANNA, 'wf:newsubmit:shared', form(G3))).error.includes('Masz już 3'), 'limit botów na osobę');
+
+    // 11. Wyłącznik administracji, limit zapytań, kopia zapasowa, usunięcie bota.
+    bot.suspended = true;
+    assert((await get(`/w/${bot.id}`)).status === 404 && (await act(ANNA, `wf:people:${bot.id}`)).error.includes('Administracja wyłączyła'), 'wyłączony bot');
+    bot.suspended = false;
+    verifyHits.clear();
+    let blocked = 0;
+    for (let n = 0; n < 65; n++) if ((await get(`/w/${bot.id}/start`, { ip: '192.0.2.50' })).status === 429) blocked++;
+    assert(blocked === 5 && (await get(`/w/${bot.id}/start`, { ip: '192.0.2.51' })).status === 302, `limit logowań (${blocked})`);
+    store.guilds[HOME] = guild(HOME);
+    flush();
+    const copy = backupStore();
+    assert(existsSync(join(backupRoot(), copy, VERIFY_FOLDER, `${bot.id}.json`)) && !readdirSync(join(backupRoot(), copy)).some((f) => f.includes('klucz')), 'kopia zapasowa bez klucza');
+    writeFileSync(join(verifyDir(), `${bot.id}.json`), '{"id":');
+    const savedError = console.error;
+    console.error = () => {};
+    loadVerifyBots();
+    console.error = savedError;
+    dbProblems = [];
+    assert(verifyBots.get(bot.id)?.members[EWA], 'uszkodzony plik wraca z kopii');
+    calls.length = 0;
+    await act(ANNA, `wf:delyes:${bot.id}`);
+    flushVerify();
+    await new Promise((res) => setTimeout(res, 20));
+    assert(!verifyBots.has(bot.id) && !existsSync(join(verifyDir(), `${bot.id}.json`)) && calls.some((q) => q.path === '/oauth2/token/revoke'), 'usunięcie bota');
+
+    // 12. Bez konfiguracji panel mówi, co się dzieje, a reszta bota działa.
+    verifyConfig = {};
+    assert((await act(OBCA, 'wf:new')).error.includes('w przygotowaniu') && (await act(ANNA, 'wf:new', { admin: true })).error.includes('adres'), 'brak konfiguracji');
+    verifyConfig = { adres: 'http://weryfikacja.test', kluczProxy: PROXY };
+    assert(verifyProblem().includes('https'), 'adres bez https odrzucony');
+  } finally {
+    await new Promise((res) => (verifyServer ? (verifyServer.closeAllConnections(), verifyServer.close(res)) : res()));
+    clearTimeout(verifyTimer);
+    verifyTimer = null;
+    verifyDirty.clear();
+    verifyBots.clear();
+    verifyPulls.clear();
+    verifyHits.clear();
+    ipInfoCache.clear();
+    delete store.guilds[HOME];
+    [verifyConfig, verifyShared, verifyKeys, verifyKeyFile, httpFetch, hostingDelay, dataDir, console.warn, verifyServer] = [saved.config, saved.shared, saved.keys, saved.keyFile, saved.fetch, saved.delay, saved.dir, saved.warn, null];
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('✅ Test botów weryfikacji: szyfrowanie, logowanie, odmowy, Pull, uprawnienia, usuwanie danych, limity OK');
+}
+
+/** Widoki i formularze modułu (limity Discorda i własne emoji). */
+function verifyViewsForTest(bot) {
+  const id = Object.keys(bot.members).at(-1);
+  const views = {};
+  for (const [name, build] of Object.entries(verifyViews)) if (name !== 'dash') views[name] = build(bot);
+  for (const [name, build] of Object.entries(verifyModals)) views[`formularz ${name}`] = build(bot, id);
+  return Object.assign(views, { person: verifyPersonView(bot, id), delete: verifyDeleteView(bot), mine: verifyMineView([bot], 'x'), new: verifyNewView('pull'), help: verifyHelpView(), 'formularz own': verifyNewModal('own'), 'formularz shared': verifyNewModal('shared'), wiadomość: verifyMessage(bot) });
+}
+
 // ═══ START ═════════════════════════════════════════════════════════════
 
 
@@ -12859,6 +14908,7 @@ if (process.argv.includes('--check')) {
   await restoreTest();
   await summonTest();
   await packagesTest();
+  await verifyBotsTest();
   process.exit(0);
 }
 
@@ -12868,6 +14918,7 @@ const fileConfig = existsSync(configFile) ? JSON.parse(readFileSync(configFile, 
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN || fileConfig.token;
 const GUILD_ID = process.env.GUILD_ID || fileConfig.guildId;
 hostingConfig = fileConfig.hosting ?? {};
+verifyConfig = fileConfig.weryfikacja ?? {};
 if (!DISCORD_TOKEN || DISCORD_TOKEN === 'TUTAJ_WKLEJ_TOKEN') {
   console.error('Brak tokena. Wpisz go w config.json w polu "token" (albo ustaw DISCORD_TOKEN).');
   process.exit(1);
@@ -12915,11 +14966,13 @@ async function onReady(ready) {
     giveawayTicker(ready);
     counterLoop(ready);
     hostingLoop(ready);
+    // Bez await: bazę wczytuje od razu, a na odpowiedź Discorda reszta bota nie czeka.
+    startVerify().catch((err) => console.error('⚠️ Weryfikacja nie wystartowała:', err.message));
     backupLoop();
     // Uszkodzone pliki bazy znalezione przy starcie: informacja także na kanale logów (nie tylko w konsoli).
     for (const guildId of new Set(dbProblems.map((p) => p.guildId))) {
       const list = dbProblems.filter((p) => p.guildId === guildId);
-      hostingLog(ready, guildId, dbProblemView(list), colors.danger).catch(console.error);
+      hostingLog(ready, isGuildFolder(guildId) ? guildId : (GUILD_ID ?? ready.guilds.cache.first()?.id), dbProblemView(list), colors.danger).catch(console.error);
     }
   }
   if (hostingReady()) {
@@ -13096,6 +15149,7 @@ logMemory('🧠 RAM na starcie');
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     flush();
+    flushVerify();
     botClient?.destroy();
     process.exit(0);
   });

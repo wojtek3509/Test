@@ -17,5 +17,14 @@
       "eth": "",
       "sol": ""
     }
+  },
+  "weryfikacja": {
+    "adres": "",
+    "port": 0,
+    "kluczProxy": "",
+    "token": "",
+    "clientSecret": "",
+    "proxycheckKey": "",
+    "tylkoKlienci": false
   }
 }
