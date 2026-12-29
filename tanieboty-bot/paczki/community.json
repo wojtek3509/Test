@@ -1,0 +1,220 @@
+{
+  "nazwa": "Bot Community",
+  "emoji": "💙",
+  "opis": "Bot dla serwera społeczności: poziomy, prywatne kanały głosowe, nagrody za boosty i porządek na czacie.",
+  "naZamowienie": true,
+  "jezyk": "nodejs",
+  "ram": 384,
+  "funkcje": [
+    "Poziomy za pisanie i rozmowy głosowe",
+    "Role za poziomy i ranking",
+    "Prywatne kanały głosowe z panelem",
+    "Nagrody i podziękowania za boosty",
+    "Powitania, konkursy i tickety",
+    "Anty-raid, antyspam i AutoMod",
+    "Weryfikacja, regulamin i blacklista",
+    "Moderacja i statystyki"
+  ],
+  "grupy": [
+    {
+      "nazwa": "Tickety",
+      "emoji": "🎫",
+      "skrot": [
+        "Tickety",
+        "Rekrutacja"
+      ],
+      "lista": [
+        "Pomoc i rekrutacja przez ticket z formularzem",
+        "Zapis rozmowy po zamknięciu"
+      ]
+    },
+    {
+      "nazwa": "Społeczność",
+      "emoji": "🎉",
+      "skrot": [
+        "Powitania",
+        "Konkursy",
+        "Topka",
+        "Lobby"
+      ],
+      "lista": [
+        "Powitania i pożegnania z obrazkiem",
+        "Konkursy z ponownym losowaniem",
+        "Topka najaktywniejszych osób"
+      ]
+    },
+    {
+      "nazwa": "Poziomy",
+      "emoji": "⭐",
+      "skrot": [
+        "XP za pisanie",
+        "XP za głos",
+        "Role za poziomy",
+        "Ranking"
+      ],
+      "lista": [
+        "Punkty za pisanie i za czas na kanałach głosowych",
+        "Wiadomość o nowym poziomie na wybranym kanale",
+        "Role za poziomy, bot nadaje je sam",
+        "Ranking poziomów serwera"
+      ]
+    },
+    {
+      "nazwa": "Boosty",
+      "emoji": "🚀",
+      "skrot": [
+        "Role za boost",
+        "Podziękowania",
+        "Licznik"
+      ],
+      "lista": [
+        "Role i dodatki za boost, np. kolor nicku albo dostęp do kanałów",
+        "Podziękowanie na kanale i licznik boostów"
+      ]
+    },
+    {
+      "nazwa": "Prywatne kanały",
+      "emoji": "🔊",
+      "skrot": [
+        "Własny kanał",
+        "Panel kanału"
+      ],
+      "lista": [
+        "Wchodzisz na kanał, a bot robi Ci własny kanał głosowy",
+        "Panel kanału: nazwa, limit osób, zamknięcie i wyrzucenie osoby"
+      ]
+    },
+    {
+      "nazwa": "Ochrona i porządek",
+      "emoji": "🛡️",
+      "skrot": [
+        "Anty-raid",
+        "Antyspam",
+        "AutoMod",
+        "Wyjście i powrót",
+        "Logi"
+      ],
+      "lista": [
+        "Anty-raid: limit wejść w krótkim czasie",
+        "Przerwa dla osób, które wychodzą i zaraz wracają",
+        "Antyspam z automatyczną przerwą i AutoMod",
+        "Logi działań na osobnych kanałach"
+      ]
+    },
+    {
+      "nazwa": "Zasady i dostęp",
+      "emoji": "📜",
+      "skrot": [
+        "Weryfikacja",
+        "Regulamin",
+        "Pingi",
+        "Blacklista"
+      ],
+      "lista": [
+        "Weryfikacja i regulamin z przyciskiem",
+        "Role z pingami do wyboru",
+        "Blacklista osób"
+      ]
+    },
+    {
+      "nazwa": "Moderacja",
+      "emoji": "🔨",
+      "skrot": [
+        "Ban",
+        "Kick",
+        "Timeout",
+        "Warny",
+        "Clear",
+        "Slowmode",
+        "Blokada kanału",
+        "Info o osobie"
+      ],
+      "lista": [
+        "Ban, kick, przerwa, warny i czyszczenie czatu",
+        "Tryb powolny i blokada kanału",
+        "Informacje o osobie i serwerze"
+      ]
+    },
+    {
+      "nazwa": "Statystyki",
+      "emoji": "📊",
+      "skrot": [
+        "Statystyki",
+        "Własne wiadomości"
+      ],
+      "lista": [
+        "Statystyki serwera i liczniki w nazwach kanałów",
+        "Wysyłanie własnych wiadomości z ramką i obrazkiem"
+      ]
+    }
+  ],
+  "przygotuj": [
+    {
+      "nazwa": "Marka",
+      "emoji": "🏷️",
+      "lista": [
+        "nazwa serwera i emoji, które ma być w bocie",
+        "kolor przewodni w zapisie hex, np. `#5865F2`"
+      ],
+      "pola": [
+        "Nazwa serwera",
+        "Emoji serwera",
+        "Kolor główny (hex)",
+        "Drugi kolor (hex, opcjonalnie)",
+        "Link do serwera Discord"
+      ]
+    },
+    {
+      "nazwa": "Grafiki i emotki",
+      "emoji": "🖼️",
+      "lista": [
+        "logo bez tła, awatar bota i banery około 1500 × 500 px, wszystko w jednym .zip",
+        "emotki kwadratowe, 128 × 128 px, bez tła",
+        "nie masz grafik? Napisz, ustalimy to na tickecie"
+      ],
+      "pola": [
+        "Awatar bota (nazwa pliku)",
+        "Banery (nazwy plików)",
+        "Emotki w osobnym folderze (tak / nie)"
+      ]
+    },
+    {
+      "nazwa": "Poziomy i nagrody",
+      "emoji": "⭐",
+      "lista": [
+        "role za poziomy i za boost"
+      ],
+      "pola": [
+        "Role za poziomy (poziom - rola)",
+        "Dodatki za boost",
+        "Kanał z wiadomością o poziomie"
+      ]
+    },
+    {
+      "nazwa": "Kanały i zasady",
+      "emoji": "🔊",
+      "lista": [
+        "prywatne kanały, powitania i pingi"
+      ],
+      "pola": [
+        "Kategoria na prywatne kanały",
+        "Treść powitania",
+        "Role z pingami",
+        "Kary za spam i linki"
+      ]
+    },
+    {
+      "nazwa": "Teksty i reszta",
+      "emoji": "📝",
+      "lista": [
+        "regulamin, link do serwera i ID właścicieli"
+      ],
+      "pola": [
+        "Regulamin (plik albo tekst)",
+        "Discord ID właścicieli",
+        "Role, które już masz",
+        "Co jeszcze ma robić bot"
+      ]
+    }
+  ]
+}

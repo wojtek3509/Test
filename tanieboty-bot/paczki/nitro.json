@@ -1,0 +1,246 @@
+{
+  "nazwa": "Bot Shop (Nitro)",
+  "emoji": "💎",
+  "opis": "Sklep z produktami cyfrowymi: Nitro, boosty, subskrypcje i klucze do gier.",
+  "rodzina": "shop",
+  "rodzaj": "Nitro",
+  "naZamowienie": true,
+  "jezyk": "nodejs",
+  "ram": 384,
+  "funkcje": [
+    "Katalog produktów w kategoriach z wyszukiwarką",
+    "Restock z pingiem i stan magazynu",
+    "Wydawanie produktów w tickecie",
+    "Metody płatności z prowizją",
+    "Panel klienta, rangi i losowanie zniżek",
+    "Legit checki, opinie i statystyki",
+    "Limity sprzedawców i rozliczenia",
+    "Ochrona serwera i moderacja"
+  ],
+  "grupy": [
+    {
+      "nazwa": "Sprzedaż i produkty",
+      "emoji": "🛍️",
+      "skrot": [
+        "Katalog",
+        "Wyszukiwarka",
+        "Restock",
+        "Stan magazynu",
+        "Wydawanie produktów",
+        "Metody płatności"
+      ],
+      "lista": [
+        "Katalog z kategoriami i podkategoriami: nazwa, okres, cena i ilość na stanie",
+        "Produkt wybierasz z listy albo wpisujesz w wyszukiwarkę",
+        "Restock: ogłoszenie z pingiem i przyciskiem zamówienia. Klient sam włącza i wyłącza pingi",
+        "Wydawanie produktów: odbiera je tylko kupujący, a liczba podglądów jest ograniczona",
+        "Panel metod płatności z osobną prowizją dla każdej metody"
+      ]
+    },
+    {
+      "nazwa": "Tickety",
+      "emoji": "🎫",
+      "skrot": [
+        "Zakup",
+        "Pomoc",
+        "Reklamacje",
+        "Wymiana produktu",
+        "Zapis rozmów"
+      ],
+      "lista": [
+        "Osobne kategorie: zakup, pomoc, wymiana wygasłego produktu i inne",
+        "W tickecie numer zamówienia, produkt, ilość, metoda i kwota z prowizją",
+        "Przycisk, który woła sprzedawców",
+        "Przypomnienie, czy klient dalej chce kupić: wybiera **Tak** albo zamyka ticket",
+        "Zapis rozmowy po zamknięciu"
+      ]
+    },
+    {
+      "nazwa": "Legit checki i opinie",
+      "emoji": "⭐",
+      "skrot": [
+        "Legit checki",
+        "Dzienne LC",
+        "Czy legit",
+        "Opinie"
+      ],
+      "lista": [
+        "Legit checki z licznikiem i dzienne podsumowania z rekordami",
+        "Panel **Czy legit** z głosowaniem",
+        "Opinie z oceną w gwiazdkach"
+      ]
+    },
+    {
+      "nazwa": "Klienci",
+      "emoji": "👤",
+      "skrot": [
+        "Panel klienta",
+        "Rangi",
+        "Zniżki",
+        "Topka"
+      ],
+      "lista": [
+        "Panel klienta: wydana kwota, zakupy i topka",
+        "Rangi za wydaną kwotę, bot nadaje je sam",
+        "Losowanie zniżki raz na dobę"
+      ]
+    },
+    {
+      "nazwa": "Sprzedawcy i ekipa",
+      "emoji": "🤝",
+      "skrot": [
+        "Limity",
+        "Rozliczenia",
+        "Warny",
+        "Urlopy",
+        "Kadra",
+        "Rekrutacja"
+      ],
+      "lista": [
+        "Najwyższa kwota i liczba ticketów dla każdego sprzedawcy",
+        "Rozliczenia co tydzień z procentem od sprzedaży",
+        "Warny, zawieszenia, urlopy i norma",
+        "Panel z kadrą i rekrutacja przez ticket"
+      ]
+    },
+    {
+      "nazwa": "Społeczność",
+      "emoji": "🎉",
+      "skrot": [
+        "Powitania",
+        "Boosty",
+        "Konkursy",
+        "Zaproszenia",
+        "Propozycje",
+        "Weryfikacja"
+      ],
+      "lista": [
+        "Powitania, podziękowania za boosty i konkursy",
+        "Zaproszenia z rankingiem",
+        "Propozycje z głosowaniem i wątkiem",
+        "Weryfikacja i regulamin"
+      ]
+    },
+    {
+      "nazwa": "Statystyki",
+      "emoji": "📊",
+      "skrot": [
+        "Statystyki",
+        "Liczniki",
+        "Panel Admina"
+      ],
+      "lista": [
+        "Statystyki dnia i sprzedaży",
+        "Liczniki w nazwach kanałów",
+        "Panel Admina: sprzedawcy, limity i rozliczenia"
+      ]
+    },
+    {
+      "nazwa": "Ochrona serwera",
+      "emoji": "🛡️",
+      "skrot": [
+        "Anty-nuke",
+        "Anty-raid",
+        "Antylink",
+        "Antyspam",
+        "Captcha",
+        "Logi"
+      ],
+      "lista": [
+        "Anty-nuke: zabiera rangi osobie, która masowo usuwa kanały i role albo banuje",
+        "Anty-raid i minimalny wiek konta",
+        "Antylink z listą dozwolonych stron i antyspam z przerwą",
+        "Captcha przy przejmowaniu ticketów",
+        "Logi wszystkich działań na osobnych kanałach"
+      ]
+    },
+    {
+      "nazwa": "Moderacja",
+      "emoji": "🔨",
+      "skrot": [
+        "Ban",
+        "Unban",
+        "Kick",
+        "Timeout",
+        "Clear",
+        "Termchat"
+      ],
+      "lista": [
+        "Ban, unban, kick, przerwa i czyszczenie czatu",
+        "Wiadomość wysłana jako serwer",
+        "Zmiana nazwy i priorytet ticketa"
+      ]
+    }
+  ],
+  "przygotuj": [
+    {
+      "nazwa": "Marka",
+      "emoji": "🏷️",
+      "lista": [
+        "nazwa serwera i emoji, które ma być w bocie",
+        "kolor przewodni w zapisie hex, np. `#5865F2`"
+      ],
+      "pola": [
+        "Nazwa serwera",
+        "Emoji serwera",
+        "Kolor główny (hex)",
+        "Drugi kolor (hex, opcjonalnie)",
+        "Link do serwera Discord"
+      ]
+    },
+    {
+      "nazwa": "Grafiki i emotki",
+      "emoji": "🖼️",
+      "lista": [
+        "logo bez tła, awatar bota i banery około 1500 × 500 px, wszystko w jednym .zip",
+        "emotki kwadratowe, 128 × 128 px, bez tła",
+        "nie masz grafik? Napisz, ustalimy to na tickecie"
+      ],
+      "pola": [
+        "Awatar bota (nazwa pliku)",
+        "Banery (nazwy plików)",
+        "Emotki w osobnym folderze (tak / nie)"
+      ]
+    },
+    {
+      "nazwa": "Produkty",
+      "emoji": "🛍️",
+      "lista": [
+        "kategorie i produkty z cenami, najlepiej w tabelce",
+        "metody płatności i prowizja od każdej"
+      ],
+      "pola": [
+        "Produkty (kategoria - nazwa - okres - cena)",
+        "Metody płatności (metoda - %)",
+        "Produkty wydawane automatycznie (tak / nie)"
+      ]
+    },
+    {
+      "nazwa": "Klienci i ekipa",
+      "emoji": "🤝",
+      "lista": [
+        "progi rang i zniżek",
+        "limity sprzedawców i procent do oddania"
+      ],
+      "pola": [
+        "Rangi (kwota - nazwa - zniżka %)",
+        "Losowanie zniżek (zniżka - szansa %)",
+        "Limity sprzedawców (osoba - kwota)",
+        "Ile % oddaje sprzedawca"
+      ]
+    },
+    {
+      "nazwa": "Teksty i reszta",
+      "emoji": "📝",
+      "lista": [
+        "regulamin, link do serwera i ID właścicieli"
+      ],
+      "pola": [
+        "Regulamin (plik albo tekst)",
+        "Discord ID właścicieli",
+        "Role, które już masz",
+        "Co jeszcze ma robić bot"
+      ]
+    }
+  ]
+}

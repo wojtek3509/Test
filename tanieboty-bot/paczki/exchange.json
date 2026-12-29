@@ -2,7 +2,7 @@
   "nazwa": "Bot Exchange",
   "emoji": "🔄",
   "opis": "Pełny bot pod wymianę walut i krypto.",
-  "wersja": "2.2.1",
+  "wersja": "2.3.0",
   "jezyk": "nodejs",
   "ram": 384,
   "funkcje": [
@@ -26,6 +26,17 @@
     {
       "nazwa": "Tickety",
       "emoji": "🎫",
+      "skrot": [
+        "Wymiana",
+        "Middleman",
+        "Pomoc",
+        "Rekrutacja",
+        "Kody BLIK i PSC",
+        "Captcha",
+        "Priorytet",
+        "Auto-LC",
+        "Zapis rozmów"
+      ],
       "lista": [
         "Osobne kategorie: Wymiana, Pomoc, Middleman, Zarząd, Rekrutacja, Zgłoś oszusta i Odwołania",
         "Wymiany dzielone na kategorie według kwoty: poniżej 50, od 50, 100, 200 i 500 zł",
@@ -44,6 +55,12 @@
     {
       "nazwa": "Kalkulator i prowizje",
       "emoji": "🧮",
+      "skrot": [
+        "Prowizje",
+        "Kalkulator",
+        "Kursy na żywo",
+        "Masowa zmiana"
+      ],
       "lista": [
         "Osobna stawka dla każdego kierunku, np. BLIK → LTC",
         "Inna prowizja od wybranej kwoty (`/prowizje-zmien`) i najniższa prowizja dla każdej metody",
@@ -56,6 +73,11 @@
     {
       "nazwa": "Krypto",
       "emoji": "🪙",
+      "skrot": [
+        "Nasłuch LTC i SOL",
+        "Kody QR",
+        "QR z adresu"
+      ],
       "lista": [
         "Nasłuch LTC i SOL: bot pisze w tickecie, że wpłata albo wypłata doszła",
         "`/qr` i kod QR przy zapisanych danych",
@@ -65,6 +87,15 @@
     {
       "nazwa": "Exchangerzy",
       "emoji": "🤝",
+      "skrot": [
+        "Limity",
+        "Pierwszeństwo",
+        "Urlopy",
+        "Normy",
+        "Warny",
+        "Kadra",
+        "Panel Admina"
+      ],
       "lista": [
         "`/ustaw-limit`: najwyższa kwota i liczba ticketów naraz",
         "Tickety ponad limit są dla exchangera niewidoczne",
@@ -81,6 +112,11 @@
     {
       "nazwa": "Rozliczenia",
       "emoji": "💵",
+      "skrot": [
+        "Auto-rozliczenia",
+        "Sprawdzanie TXID",
+        "Własny procent"
+      ],
       "lista": [
         "`/auto-rozliczenia` wysyła rozliczenia co tydzień o wybranej godzinie",
         "Exchanger podaje TXID, a bot sprawdza w sieci LTC adres, kwotę i datę wpłaty",
@@ -92,6 +128,12 @@
     {
       "nazwa": "Legit checki i opinie",
       "emoji": "⭐",
+      "skrot": [
+        "Legit checki",
+        "Dzienne LC",
+        "Czy legit",
+        "Opinie"
+      ],
       "lista": [
         "Licznik legit checków i dzienne podsumowania z rekordami",
         "Panel **Czy legit?** z głosowaniem",
@@ -102,6 +144,13 @@
     {
       "nazwa": "Klienci",
       "emoji": "👤",
+      "skrot": [
+        "Panel klienta",
+        "Rangi",
+        "Zniżki",
+        "VIP",
+        "Klucz rangi"
+      ],
       "lista": [
         "Panel klienta: statystyki, ranga, zapisane dane do wypłat",
         "Rangi za wymienioną kwotę i zniżki do nich",
@@ -113,6 +162,12 @@
     {
       "nazwa": "Oszuści i blacklista",
       "emoji": "🚫",
+      "skrot": [
+        "Lista oszustów",
+        "Dowody",
+        "Odwołania",
+        "Blacklista"
+      ],
       "lista": [
         "`/oszusci`, `/dodaj-dowod` i panel **Sprawdź oszusta**",
         "Karty z dowodami na kanale i przycisk **Odwołaj się**",
@@ -123,6 +178,12 @@
     {
       "nazwa": "Ochrona serwera",
       "emoji": "🛡️",
+      "skrot": [
+        "Anty-nuke",
+        "Anty-raid",
+        "Antylink",
+        "Wiek konta"
+      ],
       "lista": [
         "Anty-nuke: zabiera rangi za masowe usuwanie kanałów, ról i bany",
         "Kara dla osoby, która doda obcego bota",
@@ -133,6 +194,13 @@
     {
       "nazwa": "Społeczność",
       "emoji": "🎉",
+      "skrot": [
+        "Konkursy",
+        "Zaproszenia",
+        "Powitania",
+        "Propozycje",
+        "Weryfikacja"
+      ],
       "lista": [
         "Konkursy z ponownym losowaniem",
         "Zaproszenia z rankingiem i bonusami",
@@ -144,6 +212,11 @@
     {
       "nazwa": "Statystyki",
       "emoji": "📊",
+      "skrot": [
+        "Liczniki",
+        "Statystyki na żywo",
+        "Rankingi"
+      ],
       "lista": [
         "Liczniki w nazwach kanałów: osoby, klienci, wymiany, kwota, opinie i legit checki",
         "Panel ze statystykami na żywo: suma, największa wymiana, liczba klientów",
@@ -153,6 +226,14 @@
     {
       "nazwa": "Moderacja",
       "emoji": "🔨",
+      "skrot": [
+        "Ban",
+        "Kick",
+        "Mute",
+        "Clear",
+        "Termchat",
+        "Logi"
+      ],
       "lista": [
         "`/ban`, `/unban`, `/kick`, `/mute`, `/unmute`, `/clear`",
         "`/termchat` wysyła wiadomość jako serwer",
@@ -162,9 +243,27 @@
     {
       "nazwa": "Panele",
       "emoji": "🖼️",
+      "skrot": [
+        "28 paneli",
+        "Własne teksty",
+        "Własne banery"
+      ],
       "lista": [
         "`/wyslij-panel`: 28 paneli do wyboru z listy, część tekstów zmienisz bez kodu",
         "Tickety, Wymiany, Middleman i rekrutacja, Zgłoś oszusta, Sprawdź oszusta, Prowizje, Kalkulator, Panel klienta, Panel exchangera, Panel Admina, Rozliczenia, Statystyki, Kadra, Opinie, Zniżki, Weryfikacja, Regulamin, Regulamin exchangerów, Informacja i inne"
+      ]
+    },
+    {
+      "nazwa": "Ustawienia",
+      "emoji": "⚙️",
+      "skrot": [
+        "/setup",
+        "Czyszczenie ustawień"
+      ],
+      "lista": [
+        "`/setup`: kanały, role, kategorie, logi i liczniki wybierasz sam. Bot niczego nie zgaduje i nie tworzy",
+        "`/setup wyczysc` usuwa jedno ustawienie, całą grupę albo wszystko",
+        "`/setup pokaz` pokazuje całą konfigurację na jednym ekranie"
       ]
     }
   ],

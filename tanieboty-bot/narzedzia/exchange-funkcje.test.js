@@ -173,6 +173,8 @@ async function moreTest() {
 
   // Captcha i bypass.
   await run('captcha', STAFF, { opts: { enabled: true } });
+  assert((await run('captcha-bypass', STAFF, { opts: { user: HIGH } })).all.includes('/setup role bypasscaptchy'), 'bypass bez rangi z /setup');
+  const passRole = roleObj(id(made++), 'Bez captchy'); roles.set(passRole.id, passRole); updateGuild(G, (x) => { x.settings.captchaBypassRoleId = passRole.id; });
   await run('captcha-bypass', STAFF, { opts: { user: HIGH } });
   assert(guild(G).settings.claimCaptcha && !(await claimCaptcha(mk(HIGH, { ch: a }), guild(G))) && (await claimCaptcha(mk(LOW, { ch: a }), guild(G))), 'bypass captchy');
   await run('captcha', STAFF, { opts: { enabled: false } });

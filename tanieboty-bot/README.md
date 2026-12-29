@@ -27,7 +27,7 @@ Bot dla serwera sprzedającego boty Discord i hosting. Cały interfejs jest zbud
 | 😀 Własne emoji | `tbEmoji` i `emojiSwap` na początku `index.js` | Bot przed wysłaniem każdej wiadomości zamienia zwykłe emoji (✅ ❌ ⚠️ 🎫 🔒 👋 🎁 📜 …) na własne emoji serwera: w tekście, przyciskach i menu. Bloki kodu, nazwy kanałów, tytuły formularzy i reakcje zostają bez zmian. Emoji płatności są w `payEmoji`. |
 | 🛡️ Antyspam | automatycznie (karta na kanale z `/setup podstawowe logi:#kanał`) | Kto wyśle **7 wiadomości w 15 sekund** (liczone razem ze wszystkich kanałów), dostaje mute na **7 dni**, a te wiadomości są usuwane. Admini i kanały ticketów są pomijani. Na kanale logów pojawia się karta z osobą, kanałami i przyciskiem **Zdejmij mute (admin)**. Bot potrzebuje uprawnienia „Wycisz członków” i roli wyżej niż spamer. |
 | 🧹 Czyszczenie | `/clear ilosc:1-100` | Usuwa ostatnie wiadomości na kanale (dla osób z uprawnieniem „Zarządzanie wiadomościami”). Discord nie pozwala usuwać hurtem wiadomości starszych niż 14 dni - bot je pomija i o tym informuje. |
-| 🤖 Boty Discord | `/panel typ:boty` | Oferta gotowych botów z cenami. Menu pokazuje skrót funkcji i trzy przyciski: „Kliknij, aby zakupić tego bota!” (formularz z wpisanym botem), „Wszystkie funkcje” (strony) i „Co przygotować” (lista dla klienta z formularzem .txt). W tickecie z zamówieniem bota jest też przycisk „Co przygotować”: kliknięty przez administrację wysyła listę na kanał i woła klienta. „Wyceń swojego bota” to zamówienie od zera. |
+| 🤖 Boty Discord | `/panel typ:boty` | Oferta gotowych botów z cenami. Bot w kilku rodzajach (np. Bot Shop: Mc / Nitro) to jeden wpis, a rodzaj wybiera się po kliknięciu. Menu pokazuje cenę, hosting, skrót funkcji i trzy przyciski: „Kliknij, aby zakupić tego bota!” (formularz z wpisanym botem), „Wszystkie funkcje” (strony i skok do modułu) i „Co przygotować” (lista dla klienta z formularzem .txt). W tickecie z zamówieniem bota jest też przycisk „Co przygotować”: kliknięty przez administrację wysyła listę na kanał i woła klienta. „Wyceń swojego bota” to zamówienie od zera. |
 | 👤 Panel klienta | `/panel typ:klient` | Statystyki, historia zamówień, topka klientów, sterowanie botem (start, restart, stop, przedłużenie), licencje, vouchery i klucz przenoszenia na nowe konto. |
 | 🛡️ Panel admina | `/panel typ:admin` | Tylko prywatny kanał i tylko administratorzy. Generowanie bota klientowi, serwery, ceny, vouchery, sprzedaż, pliki paczek, dopisywanie licencji. Szczegóły w części „Paczki botów”. |
 | 🖥️ Hosting | `/panel typ:cennik` + `config.json → hosting` | Sprzedaż hostingu botów na Twoim panelu Pterodactyl: zakup automatyczny za krypto (serwer tworzy się sam), zakup ręczny w tickecie, przypomnienia, blokada po terminie i przedłużanie. Szczegóły niżej. |
@@ -146,7 +146,11 @@ Paczka to gotowy bot, którego stawiasz klientowi jednym formularzem. Obok `inde
 - `<id>.zip` - pliki bota od razu w środku (`index.js`, `package.json`), bez dodatkowego folderu, bez `config.json` i bez `data/`,
 - `<id>.json` - opis: `nazwa`, `emoji`, `opis`, `funkcje`, `wersja`, `jezyk` (`nodejs`, `python`, `java`), `ram` w MB.
 
-W `.json` pole `funkcje` to skrót na opisie bota (do 15), `grupy` to wszystkie funkcje podzielone na działy, a `przygotuj` to lista rzeczy od klienta (`pola` trafiają do formularza). Nazwy banerów i emotek dopisuje skrypt budujący.
+W `.json` pole `funkcje` to skrót na opisie bota (do 15), `grupy` to wszystkie funkcje podzielone na działy, a `przygotuj` to lista rzeczy od klienta (`pola` trafiają do formularza). Nazwy banerów i emotek dopisuje skrypt budujący. Pole `skrot` w grupie to krótkie hasła widoczne na opisie bota.
+
+Rodzaje jednego bota: ten sam `rodzina` (na razie `shop` = Bot Shop, lista w `packageFamilies` w `index.js`) i `rodzaj`, np. `Mc`. Gdy bot ma inną nazwę niż kiedyś, starą wpisz w `dawneNazwy`, żeby stare tickety dalej go rozpoznawały.
+
+Bot robiony dopiero po zamówieniu: sam plik `.json` z `"naZamowienie": true`, bez ZIP-a. Na panelu ma dopisek „na zamówienie” i nie ma go w generatorze ani w plikach paczek. Teraz tak działają `nitro.json` i `community.json`. Nie chcesz ich pokazywać? Panel admina → **Ceny i widoczność botów**.
 
 Nowa paczka pojawia się po wrzuceniu obu plików. Bot odmówi sprzedaży paczki, w której jest czyjś `config.json`, `.env` albo baza.
 
@@ -155,6 +159,14 @@ Nowa paczka pojawia się po wrzuceniu obu plików. Bot odmówi sprzedaży paczki
 **Pusty serwer** w tym samym menu to zwykły hosting: staje na koncie klienta (e-mail) i dane do panelu idą do niego na DM. Tak samo działa zakup hostingu w tickecie i za krypto.
 
 **Token:** przycisk **Wpisz token** w panelu admina → Serwery klientów. Klient nie może wpisać tokena ani wejść do panelu, może tylko uruchomić, zrestartować i zatrzymać bota. Bot sprawdza token w Discordzie, mówi, których intentów brakuje, zapisuje go prosto do `config.json` na serwerze bota i uruchamia bota. Token nie trafia do bazy ani do logów.
+
+**Emotki i banery:** panel admina → Serwery klientów → bot → **Wgraj grafiki**. Wysyłasz jeden `.zip` albo do 10 obrazków naraz, a bot:
+
+- dopasowuje pliki po nazwie do listy z paczki (bez względu na wielkość liter, polskie znaki, `(1)` i przedrostki typu `baner-`), zna też popularne nazwy, np. `litecoin` → `ltc`,
+- przyjmuje nazwy podane po kolei w okienku, gdy pliki z telefonu mają nazwy typu `IMG_1234`,
+- zmniejsza za duże obrazki (emotka 256 KB, baner 8 MB). Za dużego GIF-a nie zmniejszy i o tym napisze,
+- kasuje starą wersję z innym rozszerzeniem, restartuje bota i pokazuje, czego brakuje (pełna lista w pliku .txt),
+- `awatar.png` i `baner bota.png` ustawia od razu na profilu bota (gdy token jest już wpisany).
 
 **Wiadomości do klienta gotowego bota:** tylko przypomnienia przed końcem hostingu i informacja o blokadzie. Wyjątki, które klient uruchamia sam: płatność krypto za przedłużenie, przeniesienie licencji i klucz przenoszenia.
 

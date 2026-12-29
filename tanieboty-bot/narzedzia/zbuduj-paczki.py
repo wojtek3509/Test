@@ -329,7 +329,7 @@ const DEFAULT_AMOUNT_RANKS = idPairs(clientConfig.rangiKwoty);
     s = s.replace('46009', '12345').replace('46010', '12346').replace('**`46 009`**', '**`12 345`**')
     s = rep(s, '} ** MINIMALNA', '} **MINIMALNA')
     s = s.replace('PLN EXCHANGE', 'EXCHANGE').replace('PLN Exchange', 'Exchange').replace("?? 'plnexchange'", "?? 'serwer'").replace('plnexchange', 'twoj-link')
-    open(p, 'w').write(exchange_more(plain_dashes(s)))
+    open(p, 'w').write(exchange_setup_only(exchange_more(plain_dashes(s))))
     shutil.rmtree(os.path.join(d, 'banery'), ignore_errors=True)
     names = [f'{k}: {v[1]}' for k, v in EXCHANGE_EMOJI.items()]
     folder_list(d, 'emotki', 'Wrzuć tu własne emotki. Nazwa pliku = nazwa z listy, np. exchange.png albo arrow.gif (max 256 KB).\nBez pliku bot używa zwykłego emoji. Po wgraniu zrestartuj bota.',
@@ -533,6 +533,121 @@ def exchange_more(s):
     return s
 
 
+def exchange_setup_only(s):
+    """Bot niczego nie ustawia sam: kanały, role i kategorie tylko z /setup, bez szukania po nazwie i tworzenia rang."""
+    by_name = r"byId \?\? (?:dg|discordGuild)\.channels\.cache\?\.find\?\.\([^\n]*\?\? null;"
+    # Kanały.
+    for fn in ('dailyLcChannel', 'dailyChannel', 'dailyExtendedChannel', 'rozliczeniaChannel'):
+        a = s.index(f'async function {fn}(')
+        b = s.index('\n}\n', a)
+        s = s[:a] + sub(s[a:b], by_name, 'byId;') + s[b:]
+    s = rep(s, '/** Kanał dziennych LC: z ustawień albo po nazwie („dzienne"). */', '/** Kanał dziennych LC z /setup kanaly dzienne. */')
+    s = rep(s, '/** Kanał daily: z ustawień albo po nazwie („daily", bez „logi"). */', '/** Kanał daily z /setup kanaly daily. */')
+    s = rep(s, '/** Kanał rozliczeń (lista kto zapłacił): z /setup kanaly rozliczenia, albo po nazwie („rozliczenia", bez „logi"). */', '/** Kanał rozliczeń (lista kto zapłacił) z /setup kanaly rozliczenia. */')
+    s = rep(s, '/** Kanał „zmiany": z ustawień → po nazwie (bez „logi") → logi edycji rangi. */', '/** Kanał „zmiany" z /setup kanaly zmiany, a bez niego logi edycji rangi. */')
+    s = sub(s, r"  const found = dg\.channels\.cache\?\.find\?\.\([^\n]*includes\('zmiany'\)[^\n]*\n  return found \?\? \(await logChannelFor\(dg, 'edycjiRangi'\)\);", "  return logChannelFor(dg, 'edycjiRangi');")
+    s = rep(s, '/** Kanał urlopów dla wszystkich exchangerów: z ustawień albo po nazwie („urlopy", bez „logi"). */', '/** Kanał urlopów dla wszystkich exchangerów z /setup kanaly urlopy. */')
+    s = sub(s, r"  const byId = id \? await discordGuild\.channels\.fetch\(id\)\.catch\(\(\) => null\) : null;\n  if \(byId\) return byId;\n  return discordGuild\.channels\.cache\?\.find\?\.\([^\n]*includes\('urlop'\)[^\n]*\n", "  return id ? await discordGuild.channels.fetch(id).catch(() => null) : null;\n")
+    s = rep(s, '/** Kanał opinii: z ustawień, a gdy go nie ma (usunięty) - po nazwie („opinie", bez „logi"); zapamiętywany. */', '/** Kanał opinii z /setup kanaly opinie. */')
+    s = sub(s, r"  const byId = id \? await dg\.channels\.fetch\(id\)\.catch\(\(\) => null\) : null;\n  if \(byId\) return byId;\n  const found = [^\n]*includes\('opini'\)[^\n]*\n[^\n]*opinieChannelId = found\.id[^\n]*\n  return found;\n", "  return id ? await dg.channels.fetch(id).catch(() => null) : null;\n")
+    s = sub(s, r"// Słowa w nazwie kanału logów[^\n]*\nconst LOG_NAME_KEYS = \{.*?\n\};\n", '')
+    s = rep(s, '/** Kanał logów danego rodzaju: z ustawień, a jeśli brak - szukany po nazwie (i zapamiętywany). */', '/** Kanał logów danego rodzaju z /setup logi. */')
+    s = sub(s, r"  const id = g\.settings\.logChannels\[kind\];\n  if \(id\) \{\n.*?\n  return found \?\? null;\n", "  const id = g.settings.logChannels[kind];\n  return id ? await gObj.channels.fetch(id).catch(() => null) : null;\n")
+
+    # Role.
+    s = rep(s, '// Rola Właściciela: z /setup role wlasciciel, a gdy brak - po nazwie („właściciel" / „owner").', '// Rola Właściciela z /setup role wlasciciel.')
+    s = sub(s, r"  return g\.settings\.ownerRoleId \?\? dg\.roles[^\n]*\n", "  return g.settings.ownerRoleId ?? null;\n")
+    s = rep(s, '/** Zarząd i wyżej: rola Zarząd (z /setup albo po nazwie), Właściciel albo uprawnienie Administrator. */', '/** Zarząd i wyżej: rola Zarząd z /setup, Właściciel albo uprawnienie Administrator. */')
+    s = sub(s, r"  const head = g\.settings\.headRoleId \?\? dg[^\n]*\n", "  const head = g.settings.headRoleId;\n")
+    s = rep(s, "// Weryfikacja na przycisk: kliknięcie = rola Użytkownik (albo rola z /setup role zweryfikowany).\n", "// Weryfikacja na przycisk: kliknięcie = rola z /setup role zweryfikowany.\n")
+    s = sub(s, r"function verifiedRoleId\(dg, g\) \{\n.*?\n\}\n", "const verifiedRoleId = (dg, g) => g.settings.verifiedRoleId ?? null;\n")
+    s = sub(s, r'/\*\* Rola „Urlop": z ustawień[^\n]*\n/\*\* Rola z ustawień[^\n]*\nasync function ensureRole\(.*?\n\}\nconst vacationRole = [^\n]*\nconst suspendRole = [^\n]*\n', """/** Rola z /setup role (urlop, zawieszony, wyciszony, bypass…). Bot nie szuka jej po nazwie i sam jej nie tworzy. */
+async function setRole(dg, field) {
+  const id = guild(dg.id).settings[field];
+  return id ? dg.roles.cache.get(id) ?? (await dg.roles.fetch(id).catch(() => null)) : null;
+}
+const vacationRole = (dg) => setRole(dg, 'urlopRoleId');
+const suspendRole = (dg) => setRole(dg, 'zawieszonyRoleId');
+""")
+    s = rep(s, "Masz rolę **Urlop**, rola Exchangera wróci po urlopie.", "${role ? `Masz rolę <@&${role.id}>, r` : 'R'}ola Exchangera wróci po urlopie.")
+    s = sub(s, r"// Rangi bypass \(bot tworzy je przy pierwszym użyciu\)([^\n]*)\nconst BYPASS_ROLES = [^\n]*\nasync function bypassRole\(.*?\n\}\n", lambda m: "// Rangi bypass z /setup role" + m[1] + "\nconst BYPASS_ROLES = { normaBypassRoleId: 'bypassnormy', ticketBypassRoleId: 'bypassticketow', captchaBypassRoleId: 'bypasscaptchy' };\nconst bypassRole = async (dg, field) => (await setRole(dg, field))?.id ?? null;\n")
+    s = rep(s, "async function giveBypassRole(i, roleId, user) {\n  if (!roleId) return 'Nie mogę utworzyć rangi - bot potrzebuje uprawnienia „Zarządzanie rolami”.';\n", "async function giveBypassRole(i, roleId, user, field) {\n  if (!roleId) return `Najpierw wybierz rangę: \\`/setup role ${BYPASS_ROLES[field]}:@rola\\`.`;\n")
+    s = sub(s, r"bypassRole\(i\.guild, '(\w+)'\);\n(\s+)const err = await giveBypassRole\(i, roleId, user\);", lambda m: f"bypassRole(i.guild, '{m[1]}');\n{m[2]}const err = await giveBypassRole(i, roleId, user, '{m[1]}');", 3)
+
+    # Wyciszenie: ranga i kanały z /setup.
+    s = rep(s, "// ─── /termmuter: ranga Wyciszony - bez pisania na chat, chat klient i propozycjach ─\n", "// ─── /termmuter: ranga z /setup role wyciszony - bez pisania na kanałach z /setup kanaly chat, chatklient, propozycje ─\n")
+    s = sub(s, r"async function mutedRole\(dg\) \{\n.*?\n\}\n// Kanały, na których wyciszony[^\n]*\n", "const mutedRole = (dg) => setRole(dg, 'mutedRoleId');\n")
+    s = sub(s, r"const muteByName = [^\n]*\n/\*\* Kanały wyciszenia po nazwie[^\n]*\n(async function muteChannels\(dg, g\) \{\n)[^\n]*\n", lambda m: "/** Kanały, na których wyciszony nie pisze: chat, chat klient i propozycje z /setup kanaly. */\n" + m[1] + "  const ids = [g.settings.chatChannelId, g.settings.clientChatChannelId, g.settings.propozycjeChannelId].filter(Boolean);\n  return (await allGuildChannels(dg)).filter((c) => ids.includes(c.id));\n")
+    s = rep(s, " * bot sam ją nałożył (zapisane albo pasujące do starej reguły po nazwie) - ręcznych ustawień tej rangi nie rusza.", " * bot sam ją nałożył - ręcznych ustawień tej rangi nie rusza.")
+    s = rep(s, "if (keepIds.includes(ch.id) || !(mine.has(ch.id) || muteByName(g, ch))) continue;", "if (keepIds.includes(ch.id) || !mine.has(ch.id)) continue;")
+    s = rep(s, "fail('Nie mogę utworzyć rangi **Wyciszony** - bot potrzebuje „Zarządzanie rolami”.')", "fail('Najpierw wybierz rangę wyciszenia: `/setup role wyciszony:@rola` i kanały: `/setup kanaly chat:#kanał`.')")
+    s = rep(s, "code('nie znalazłem kanałów chat / chat klient / propozycje')", "'kanały nie są ustawione - `/setup kanaly chat:#kanał chatklient:#kanał propozycje:#kanał`'")
+
+    # Kategorie wymian.
+    s = rep(s, "/** Kategoria ustawiona w /setup albo szukana po nazwie (np. „Kwoty +100 PLN”, „Przejęte!”). */\nconst autoCatRef = (id) => (id ? `<#${id}>` : '`po nazwie`');\n", '')
+    s = s.replace('autoCatRef(', 'chRef(')
+    s = sub(s, r"// Kategorie wymian po nazwie \(jak na Exchange\)[^\n]*\n// „Przejęte!”[^\n]*\n", "// Kategorie wymian z /setup kategorie: progi kwot, przejęte i zrealizowane. Kanał przenoszony bez zmiany uprawnień.\n")
+    s = sub(s, r"/\*\* „Kwoty -50 PLN” = poniżej 50[^\n]*\n(function pickAmountCategory\(list, pln, settings = null\) \{\n  const exists = [^\n]*\n)  const set = ([^\n]*)\n  const byName = .*?\n  const cats = [^\n]*\n", lambda m: "/** Poniżej 50 PLN albo najwyższy próg, który kwota osiąga. */\n" + m[1] + "  const cats = " + m[2] + "\n")
+    s = sub(s, r"const CLAIMED_CAT = [^\n]*\nconst REALIZED_CAT = [^\n]*\nconst pickCategory = [^\n]*\nconst findCategory = [^\n]*\n", "const existingCategory = async (dg, id) => (id && (await categoryList(dg)).some((c) => c.id === id) ? id : null);\n")
+    s = rep(s, "findCategory(dg, CLAIMED_CAT, gg.settings.claimedCategoryId)", "existingCategory(dg, gg.settings.claimedCategoryId)")
+    s = rep(s, "findCategory(i.guild, REALIZED_CAT, gg.settings.realizedCategoryId)", "existingCategory(i.guild, gg.settings.realizedCategoryId)")
+
+    # Liczniki: tylko z kanałów wybranych w /setup.
+    s = rep(s, "// Statystyki i licznik legit checków ZOSTAJĄ po zmianie bota: liczby z nazw kanałów są przejmowane\n", "// Statystyki i licznik legit checków ZOSTAJĄ po zmianie bota: liczby z nazw kanałów ustawionych w /setup są przejmowane\n")
+    s = sub(s, r"  const nums = \(pred\) => all[^\n]*\n(  const sc = [^\n]*\n)  const lc = nums[^\n]*\n  const clients = nums[^\n]*\n", lambda m: m[1] + "  const nums = (...ids) => all.filter((c) => c.name && ids.includes(c.id)).map((c) => counterInName(c.name)).filter((n) => n != null);\n  const lc = nums(g.settings.lcChannelId, sc.exchanges);\n  const clients = nums(sc.clients);\n")
+
+    # Backup: bota Vaultcord wybiera się w /setup backup.
+    s = sub(s, r"/\*\* Szuka na serwerze bota Vaultcord[^\n]*\nasync function detectBackupBot\(.*?\n\}\n\n?", '')
+    s = rep(s, "    await detectBackupBot(dg).catch(() => null);\n", '')
+    s = rep(s, "      if (!g.settings.backupUrl && !g.settings.backupBotId) await detectBackupBot(i.guild);\n", '')
+    s = rep(s, "      if (bot && !bot.bot) return replyFail(i, 'Wybierz **bota** Vaultcorda, nie osobę.');\n", "      if (bot && !bot.bot) return replyFail(i, 'Wybierz **bota** Vaultcorda, nie osobę.');\n      if (!bot && !link && i.options.getString('state') && !guild(i.guildId).settings.backupBotId) return replyFail(i, 'Razem ze `state` wybierz też bota: `/setup backup bot:@bot state:numer`.');\n")
+
+    # Start: bez nicku, roli z kolorem i zmian uprawnień kanałów, dopóki ktoś tego nie włączy.
+    s = sub(s, r"async function styleBot\(dg\) \{\n.*?\n(  const gradient = )", lambda m: "/** Rola z kolorem bota, stawiana tuż pod rolą bota. */\nasync function colorBot(dg, me) {\n" + m[1])
+    s = sub(s, r"    if \(!role\) return console\.warn\(`Kolor bota [^\n]*\n", "    if (!role) throw new Error('nie mogę utworzyć roli');\n")
+    s = rep(s, "// Nick bota i jego kolor (złoty jak na banerach): osobna rola tuż pod rolą bota.", "// Nick bota i jego kolor (włącza je /setup bot): osobna rola tuż pod rolą bota.")
+    s = sub(s, r"  \{\n    const gm = guild\(dg\.id\);\n    if \(gm\.settings\.mutedRoleId\) \{\n.*?\n    \}\n  \}\n", '')
+
+    # /setup: jedna tabela pól dla ustawiania, podglądu i czyszczenia.
+    s = rep(s, "function setupView(g, section = 'all') {", snippet('exchange-setup.js') + "function setupView(g, section = 'all') {")
+    s = rep(s, "      ['Urlop', roleRef(s.urlopRoleId)], ['Zawieszony', roleRef(s.zawieszonyRoleId)]]),", "      ['Urlop', roleRef(s.urlopRoleId)], ['Zawieszony', roleRef(s.zawieszonyRoleId)], ['Wyciszony', roleRef(s.mutedRoleId)],\n      ['Bypass normy', roleRef(s.normaBypassRoleId)], ['Bypass ticketów', roleRef(s.ticketBypassRoleId)], ['Bypass captchy', roleRef(s.captchaBypassRoleId)]]),")
+    s = rep(s, "      ['Propozycje', chRef(s.propozycjeChannelId)]]),", "      ['Propozycje', chRef(s.propozycjeChannelId)], ['Chat', chRef(s.chatChannelId)], ['Chat klient', chRef(s.clientChatChannelId)]]),")
+    s = rep(s, "      ['Odwołania', chRef(s.appealCategoryId)]]),", "      ['Odwołania', chRef(s.appealCategoryId)], ['Oszuści', chRef(s.scamCategoryId)]]),")
+    s = rep(s, "      ['Anty link', code(s.antiLink.enabled ? 'włączony' : 'wyłączony')],\n", "      ['Wygląd bota', `nick ${code(s.botNick ? 'ustawiony' : 'bez zmian')} • kolor ${code(s.botColor ? 'włączony' : 'wyłączony')}`],\n      ['Anty link', code(s.antiLink.enabled ? 'włączony' : 'wyłączony')],\n")
+    s = rep(s, "      .addRoleOption((o) => o.setName('zawieszony').setDescription('Rola na czas zawieszenia (3/3 warny)')))", """      .addRoleOption((o) => o.setName('zawieszony').setDescription('Rola na czas zawieszenia (3/3 warny)'))
+      .addRoleOption((o) => o.setName('wyciszony').setDescription('Rola dla /termmuter'))
+      .addRoleOption((o) => o.setName('bypassnormy').setDescription('Rola dla /norma bypass'))
+      .addRoleOption((o) => o.setName('bypassticketow').setDescription('Rola dla /ticket bypass'))
+      .addRoleOption((o) => o.setName('bypasscaptchy').setDescription('Rola dla /captcha-bypass')))""")
+    s = rep(s, "      .addChannelOption((o) => o.setName('propozycje').setDescription('Kanał propozycji (każda wiadomość → panel z głosowaniem)').addChannelTypes(ChannelType.GuildText)))", """      .addChannelOption((o) => o.setName('propozycje').setDescription('Kanał propozycji (każda wiadomość → panel z głosowaniem)').addChannelTypes(ChannelType.GuildText))
+      .addChannelOption((o) => o.setName('chat').setDescription('Główny chat (wyciszeni tu nie piszą)').addChannelTypes(ChannelType.GuildText))
+      .addChannelOption((o) => o.setName('chatklient').setDescription('Chat klientów (wyciszeni tu nie piszą)').addChannelTypes(ChannelType.GuildText)))""")
+    s = rep(s, "    .addSubcommand((s) => s.setName('pokaz').setDescription('Pokaż całą konfigurację'))\n", """    .addSubcommand((s) => s.setName('pokaz').setDescription('Pokaż całą konfigurację'))
+    .addSubcommand((s) => s.setName('wyczysc').setDescription('Usuń ustawienie: jedno, całą grupę albo wszystkie')
+      .addStringOption((o) => o.setName('co').setDescription('Co usunąć (zacznij pisać, np. logi)').setRequired(true).setAutocomplete(true)))
+    .addSubcommand((s) => s.setName('bot').setDescription('Nick i kolor bota na tym serwerze')
+      .addBooleanOption((o) => o.setName('nick').setDescription('Nick taki jak „nazwa” w config.json'))
+      .addBooleanOption((o) => o.setName('kolor').setDescription('Kolorowy nick (bot utworzy sobie rolę z kolorem)')))
+""")
+    s = rep(s, "    if (sub === 'pokaz') return replyV2(i, setupView(guild(i.guildId)));\n", "    if (sub === 'pokaz') return replyV2(i, setupView(guild(i.guildId)));\n    if (sub === 'wyczysc') return clearSetup(i, i.options.getString('co'));\n    if (sub === 'bot') return setBotLook(i, i.options.getBoolean('nick'), i.options.getBoolean('kolor'));\n")
+    s = sub(s, r"    const pick = \(gg, map, getter\) => \{\n.*?\n    \};\n", '')
+    a = s.index("      if (sub === 'role') pick(gg, {")
+    b = s.index("      if (sub === 'vip') gg.settings.vipAmount", a)
+    s = s[:a] + "      for (const [opt, field] of SETUP_FIELDS[sub] ?? []) { const v = i.options.get(opt)?.value; if (v) setupStore(gg.settings, sub)[field] = v; }\n" + s[b:]
+    s = sub(s, r"      if \(sub === 'statystyki'\) \{\n        for \(const \[opt, key\] of .*?\n      \}\n", '')
+    s = rep(s, "      return await i.respond(BANNER_KEYS.filter(", "      if (i.commandName === 'setup' && i.options.getSubcommand() === 'wyczysc') return await i.respond(clearChoices(i.guild, guild(i.guildId), q)).catch(() => {});\n      return await i.respond(BANNER_KEYS.filter(")
+
+    # Testy oryginału: wcześniej bot szukał kategorii po nazwie.
+    s = rep(s, "      const got = [10, 49.99, 50, 99.99, 100, 199.99, 200, 499, 500, 9000].map((v) => pickAmountCategory(cats, v));", "      const byThreshold = { amountCatM50: 'm50', amountCat50: 'p50', amountCat100: 'p100', amountCat200: 'p200', amountCat500: 'p500' };\n      const got = [10, 49.99, 50, 99.99, 100, 199.99, 200, 499, 500, 9000].map((v) => pickAmountCategory(cats, v, byThreshold));")
+    s = sub(s, r"      assert\(pickCategory\(cats, CLAIMED_CAT\)[^\n]*\n", '')
+    s = rep(s, "      assert(pickAmountCategory([], 100) === null, 'bez kategorii kwot → zwykła kategoria wymian');", "      assert(pickAmountCategory([], 100) === null && pickAmountCategory(cats, 100) === null, 'bez /setup kategorie bot nie zgaduje kategorii po nazwie');")
+    s = sub(s, r"      assert\(pickAmountCategory\(own, 150, \{ amountCat100: 'moja100' \}\)[^\n]*\n", "      assert(pickAmountCategory(own, 150, { amountCat100: 'moja100' }) === 'moja100' && pickAmountCategory(own, 250, { amountCat100: 'moja100' }) === 'moja100' && pickAmountCategory(own, 20, { amountCat100: 'moja100' }) === null && pickAmountCategory(own, 150, { amountCat100: 'usunieta' }) === null, '/setup kategorie: tylko ustawione i istniejące');\n")
+    s = sub(s, r"      assert\(pickCategory\(own, CLAIMED_CAT, 'mojePrz'\)[^\n]*\n", '')
+    s = rep(s, "await extraTest(); await moreTest();", "await extraTest(); await moreTest(); await setupTest();")
+    s = rep(s, "\nfunction selfTest() {\n", '\n' + snippet('exchange-setup.test.js') + "\nfunction selfTest() {\n")
+    return s
+
+
 NAMES = {}  # paczka -> folder -> nazwy plików (trafiają też do paczki/<nazwa>.json, do formularza „Co przygotować”)
 
 
@@ -657,15 +772,18 @@ Bot potrzebuje roli z **Administratorem**, ustawionej nad rolami administracji. 
 
 ## Pierwsze kroki na serwerze
 
-1. `/setup role` - administracja, exchanger, zarząd, właściciel, klient, zweryfikowany, blacklista, urlop, zawieszony.
+Bot sam niczego nie ustawia: nie szuka kanałów i ról po nazwie, nie tworzy rang i nie zmienia sobie nicku. Działa to, co wpiszesz w `/setup`.
+
+1. `/setup role` - administracja, exchanger, zarząd, właściciel, klient, zweryfikowany, blacklista, urlop, zawieszony, wyciszony i rangi bypass.
 2. `/setup kategorie` - pomoc, zarząd, middleman, rekrutacja, zgłoszenia oszustów, odwołania, kategorie kwot (poniżej 50, od 50, 100, 200, 500), przejęte i zrealizowane.
-3. `/setup kanaly` - legit checki, opinie, blacklista, boosty, zaproszenia, rozliczenia, urlopy, zmiany, upomnienia, daily, dzienne LC, propozycje, oszuści, wezwania.
+3. `/setup kanaly` - legit checki, opinie, blacklista, boosty, zaproszenia, rozliczenia, urlopy, zmiany, upomnienia, daily, dzienne LC, propozycje, oszuści, wezwania, chat i chat klientów.
 4. `/setup logi` i `/setup statystyki` - kanały logów i liczniki w nazwach kanałów (osoby, klienci, wymiany, kwota, opinie, legit checki).
 5. `/powitania ustaw` - powitania i pożegnania.
 6. `/prowizje ustawienia` - wszystkie stawki i minima w jednym panelu. Pojedynczo: `/prowizje ustaw`, `/prowizje minimum`, `/prowizje-zmien`, wiele naraz: `/prowizje masowo`. Startowe stawki są przykładowe.
 7. `/rangi-kwoty dodaj` albo `/rangi-kwoty wklej` - rangi klientów za wymienioną kwotę.
 8. `/wyslij-panel` - wszystkie panele do wyboru z listy, od razu na wybrany kanał. Treść paneli Witaj, Informacja i Regulamin exchangerów zmienisz tam bez kodu. `/panel` działa tak samo dla 25 najczęstszych.
-9. `/setup pokaz` - podgląd całej konfiguracji.
+9. `/setup pokaz` - podgląd całej konfiguracji. `/setup wyczysc` usuwa jedno ustawienie, całą grupę albo wszystkie.
+10. `/setup bot` - nick bota z pola `nazwa` i kolorowy nick, jeśli chcesz.
 
 Dodatkowo:
 
@@ -684,7 +802,7 @@ Dodatkowo:
 - `/qr` (dla wszystkich) i przycisk „Kod QR” przy danych do płatności.
 - `/setup backup` - link do Vaultcorda klienta. Bez niego panel Backup się nie wyśle.
 - `/setup ping` - krótki ping nowej osoby po weryfikacji na wybranych kanałach.
-- `/norma bypass` i `/ticket bypass` - bot sam tworzy rangi przy pierwszym użyciu.
+- `/norma bypass`, `/ticket bypass`, `/captcha-bypass` i `/termmuter` nadają rangi, które wybierzesz w `/setup role`.
 - `/kwota-klienta import` - wklejenie topki klientów z poprzedniego bota.
 - Regulamin jest przykładowy, przeczytaj go przed wysłaniem.
 ''' + README_END,

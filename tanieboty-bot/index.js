@@ -7,6 +7,7 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, mkdtempSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import {
   ActivityType,
   AttachmentBuilder,
@@ -20,6 +21,7 @@ import {
   ContainerBuilder,
   Events,
   FileBuilder,
+  FileUploadBuilder,
   GatewayIntentBits,
   LabelBuilder,
   MessageFlags,
@@ -7482,7 +7484,7 @@ const packageDefaults = {
     features: ['Tickety wymiany z formularzem i statusami', 'Kalkulator i lista prowizji', 'Kursy ustawiane komendą', 'Oceny i transcripty', 'Powitania i zaproszenia'],
   },
   mcshop: {
-    name: 'Bot MC Shop',
+    name: 'Bot Shop (Mc)',
     emoji: '🛒',
     about: 'Gotowy bot pod sklep Minecraft.',
     features: ['Cenniki trybów i kalkulator', 'Tickety zakupu i sprzedaży', 'Legit checki i statystyki', 'Konkursy, koło fortuny i nagrody', 'Bonusy dla stałych klientów'],
@@ -7501,6 +7503,10 @@ const packageDefaults = {
     customOnly: true,
   },
 };
+/** Bot w kilku rodzajach: na panelu jedna pozycja, a po kliknięciu wybór rodzaju (pola „rodzina” i „rodzaj” w pliku paczki). */
+const packageFamilies = {
+  shop: { name: 'Bot Shop', emoji: '🛒', about: 'Wybierz rodzaj sklepu. Każdy ma swoje funkcje i cenę.' },
+};
 const PACKAGE_MEMORY = 384; // MB RAM dla serwera z paczką (instalacja bibliotek potrzebuje więcej niż pusty serwer)
 
 const isPackageId = (id) => /^[a-z0-9_-]{1,30}$/.test(id);
@@ -7511,7 +7517,7 @@ const textList = (v, n, max) => (Array.isArray(v) ? v : []).slice(0, n).map((t) 
 const packageSections = (v) =>
   (Array.isArray(v) ? v : [])
     .slice(0, 20)
-    .map((s) => ({ name: String(s?.nazwa ?? '').slice(0, 60), emoji: String(s?.emoji ?? '📌'), list: textList(s?.lista, 12, 240), fields: textList(s?.pola, 15, 100) }))
+    .map((s) => ({ name: String(s?.nazwa ?? '').slice(0, 60), emoji: String(s?.emoji ?? '📌'), list: textList(s?.lista, 12, 240), fields: textList(s?.pola, 15, 100), tags: textList(s?.skrot, 14, 30) }))
     .filter((s) => s.name && s.list.length);
 
 /** Paczki: opisy z kodu + pliki paczki/<id>.json. */
@@ -7533,6 +7539,10 @@ function packageCatalog() {
           memory: Number(d.ram) || PACKAGE_MEMORY,
           version: d.wersja ? String(d.wersja).slice(0, 20) : null,
           price: d.cena ?? null,
+          family: packageFamilies[d.rodzina] ? d.rodzina : null,
+          kind: String(d.rodzaj ?? '').slice(0, 30),
+          onOrder: d.naZamowienie === true, // opis bez plików: bota robimy dopiero po zamówieniu
+          oldNames: textList(d.dawneNazwy, 5, 60),
           groups: packageSections(d.grupy),
           prepare: packageSections(d.przygotuj),
           banners: textList(d.banery, 100, 100),
@@ -7558,6 +7568,20 @@ function packageOf(g, id) {
 }
 const packagesOf = (g) => Object.keys(packageCatalog()).map((id) => packageOf(g, id));
 const visiblePackages = (g) => packagesOf(g).filter((p) => !p.hidden).slice(0, 25);
+/** Pozycje na panelu: boty z jednej rodziny (np. Bot Shop) są pod jednym wpisem z polem items. */
+function offerEntries(g) {
+  const list = visiblePackages(g);
+  const kinds = (p) => (p.family ? list.filter((k) => k.family === p.family) : []);
+  return list.filter((p) => kinds(p).length < 2 || kinds(p)[0] === p).map((p) => (kinds(p).length > 1 ? { ...packageFamilies[p.family], id: `f:${p.family}`, items: kinds(p) } : p));
+}
+/** „od 50 zł”, gdy rodzaje mają różne ceny. */
+function entryPrice(e) {
+  if (!e.items) return priceLabel(e);
+  const priced = e.items.filter((p) => p.price);
+  if (!priced.length) return 'cena w tickecie';
+  const cheapest = priced.reduce((a, p) => (plnValue(p.price) < plnValue(a.price) ? p : a));
+  return priced.length === e.items.length && priced.every((p) => p.price === cheapest.price) ? cheapest.price : `od ${cheapest.price}`;
+}
 const priceLabel = (p) => p.price ?? (p.customOnly ? 'wycena indywidualna' : 'cena w tickecie');
 
 /** Nazwy plików w archiwum ZIP (z katalogu centralnego). */
@@ -7640,23 +7664,332 @@ async function waitForInstall(rec) {
   throw new Error('instalacja serwera trwa zbyt długo');
 }
 
-async function uploadPackage(rec, packageId) {
-  const zip = readFileSync(packageZip(packageId));
-  const unpack = () => pteroClient(rec, 'POST', '/files/decompress', { root: '/', file: 'paczka.zip' }, 180_000);
+/** Wysyła archiwum na serwer bota i rozpakowuje je w głównym folderze (pliki o tych samych nazwach są nadpisywane). */
+async function uploadZip(rec, zip, file, label) {
+  const unpack = () => pteroClient(rec, 'POST', '/files/decompress', { root: '/', file }, 180_000);
   try {
-    await writePanelFile(rec, '/paczka.zip', zip);
+    await writePanelFile(rec, `/${file}`, zip);
     await unpack();
   } catch (err) {
     // Zapasowo ta sama droga co Upload w panelu: jednorazowy link do węzła.
-    console.warn(`Paczka ${packageId}: zapis przez panel się nie udał (${err.message}), próbuję przez węzeł.`);
+    console.warn(`${label}: zapis przez panel się nie udał (${err.message}), próbuję przez węzeł.`);
     const url = (await pteroClient(rec, 'GET', '/files/upload'))?.attributes?.url;
     if (!url) throw err;
     const form = new FormData();
-    form.append('files', new Blob([zip], { type: 'application/zip' }), 'paczka.zip');
+    form.append('files', new Blob([zip], { type: 'application/zip' }), file);
     await getJson(`${url}&directory=${encodeURIComponent('/')}`, { method: 'POST', body: form, timeout: 180_000 });
     await unpack();
   }
-  await pteroClient(rec, 'POST', '/files/delete', { root: '/', files: ['paczka.zip'] }).catch(() => {});
+  await pteroClient(rec, 'POST', '/files/delete', { root: '/', files: [file] }).catch(() => {});
+}
+const uploadPackage = (rec, packageId) => uploadZip(rec, readFileSync(packageZip(packageId)), 'paczka.zip', `Paczka ${packageId}`);
+
+// ─── Emotki i banery wysyłane z Discorda ───────────────────────────────
+// Administrator wysyła w okienku obrazki albo .zip. Bot dopasowuje nazwy do list z paczki (pola „emotki” i „banery”),
+// zmniejsza za duże obrazki i wgrywa je do folderów emotki/ i banery/ na serwerze bota klienta.
+
+const gfxLimits = { download: 60 * 1048576, unpacked: 120 * 1048576, files: 400, emote: 256 * 1024, banner: 8 * 1048576 };
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let v = n;
+  for (let k = 0; k < 8; k++) v = v & 1 ? (v >>> 1) ^ 0xedb88320 : v >>> 1;
+  return v >>> 0;
+});
+function crc32(buffer) {
+  let v = 0xffffffff;
+  for (const byte of buffer) v = (v >>> 8) ^ CRC_TABLE[(v ^ byte) & 255];
+  return (v ^ 0xffffffff) >>> 0;
+}
+
+/** Archiwum ZIP bez kompresji (obrazki i tak są skompresowane). files: [[ścieżka, Buffer]]. */
+function makeZip(files) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const [path, data] of files) {
+    const name = Buffer.from(path, 'utf8');
+    const meta = Buffer.alloc(26);
+    meta.writeUInt16LE(20, 0);
+    meta.writeUInt16LE(0x0800, 2); // nazwy w UTF-8
+    meta.writeUInt16LE(0x21, 8); // data 1980-01-01
+    meta.writeUInt32LE(crc32(data), 10);
+    meta.writeUInt32LE(data.length, 14);
+    meta.writeUInt32LE(data.length, 18);
+    meta.writeUInt16LE(name.length, 22);
+    parts.push(Buffer.from([0x50, 0x4b, 3, 4]), meta, name, data);
+    const tail = Buffer.alloc(14);
+    tail.writeUInt32LE(offset, 10);
+    central.push(Buffer.from([0x50, 0x4b, 1, 2, 20, 0]), meta, tail, name);
+    offset += 30 + name.length + data.length;
+  }
+  const dir = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, dir, end]);
+}
+
+/** Obrazki z archiwum ZIP: [[ścieżka, Buffer]]. Inne pliki są pomijane, a limity chronią przed „bombą” ZIP. */
+function readZipImages(buffer) {
+  const broken = () => userError('Nie mogę otworzyć tego .zip. Spakuj obrazki jeszcze raz (zwykły .zip, bez hasła).');
+  let end = buffer.length - 22;
+  while (end >= 0 && buffer.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < 0) throw broken();
+  const out = [];
+  let total = 0;
+  try {
+    let pos = buffer.readUInt32LE(end + 16);
+    for (let n = buffer.readUInt16LE(end + 10); n > 0; n--) {
+      if (buffer.readUInt32LE(pos) !== 0x02014b50) throw broken();
+      const [flags, method] = [buffer.readUInt16LE(pos + 8), buffer.readUInt16LE(pos + 10)];
+      const [packed, size] = [buffer.readUInt32LE(pos + 20), buffer.readUInt32LE(pos + 24)];
+      const len = buffer.readUInt16LE(pos + 28);
+      const local = buffer.readUInt32LE(pos + 42);
+      const path = buffer.toString('utf8', pos + 46, pos + 46 + len).replace(/\\/g, '/');
+      pos += 46 + len + buffer.readUInt16LE(pos + 30) + buffer.readUInt16LE(pos + 32);
+      if (!/\.(png|gif|jpe?g|webp)$/i.test(path) || /(^|\/)(__MACOSX\/|\._)/.test(path)) continue;
+      if (flags & 1) throw userError('Ten .zip ma hasło. Spakuj obrazki bez hasła.');
+      total += size;
+      if (out.length >= gfxLimits.files || total > gfxLimits.unpacked) throw userError('Za dużo obrazków w jednym .zip. Podziel je na dwie części.');
+      if (buffer.readUInt32LE(local) !== 0x04034b50 || ![0, 8].includes(method)) throw broken();
+      const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
+      const raw = buffer.subarray(start, start + packed);
+      const data = method === 8 ? inflateRawSync(raw, { maxOutputLength: Math.max(size, 1) }) : raw;
+      if (data.length !== size) throw broken();
+      out.push([path, data]);
+    }
+  } catch (err) {
+    throw err.userFacing ? err : broken();
+  }
+  return out;
+}
+
+/** Prawdziwy format obrazka z pierwszych bajtów (rozszerzenie w nazwie bywa inne). */
+function imageType(b) {
+  if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return 'png';
+  if (b.length > 12 && /^GIF8[79]a/.test(b.toString('latin1', 0, 6))) return 'gif';
+  if (b.length > 12 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
+  if (b.length > 16 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  return null;
+}
+
+const gfxKey = (name) => String(name).toLowerCase().replace(/ł/g, 'l').normalize('NFD').replace(/[^a-z0-9]/g, '');
+// Popularne inne nazwy plików → nazwa z listy w paczce.
+const gfxAliases = {
+  litecoin: 'ltc', bitcoin: 'btc', ethereum: 'eth', solana: 'sol', tron: 'trx', monero: 'xmr', tether: 'usdt', paysafecard: 'psc', paysafe: 'psc', mypaysafecard: 'mypsc',
+  zloty: 'pln', zl: 'pln', euro: 'eur', dolar: 'usd', strzalka: 'arrow', kalkulator: 'calc', portfel: 'wallet', kalendarz: 'calendar', dzwonek: 'bell', prezent: 'gift', koszyk: 'basket',
+  legitcheck: 'legitcheck', lc: 'legitcheck', legit: 'czylegit', powitania: 'witamy', powitanie: 'witamy', pozegnanie: 'pozegnania', ticket: 'tickety', konkursy: 'konkurs', wymiany: 'wymiana', znizki: 'znizka', statystyki: 'ranking', cennik: 'cenniki',
+};
+// Pliki, które trafiają na profil bota, a nie do folderów z grafikami.
+const gfxProfile = { awatar: 'avatar', avatar: 'avatar', awatarbota: 'avatar', avatarbota: 'avatar', botavatar: 'avatar', banerbota: 'banner', banerprofilu: 'banner', botbanner: 'banner' };
+
+/** Listy nazw z paczki: klucz → nazwa pliku. */
+function gfxNames(packageId) {
+  const p = packageCatalog()[packageId];
+  const map = (list) => new Map((list ?? []).map((n) => String(n).split(':')[0].trim()).filter(Boolean).map((n) => [gfxKey(n), n]));
+  return { emote: map(p?.emotes), banner: map(p?.banners) };
+}
+
+/** Do czego służy plik: { kind: emote | banner | avatar | profile, name } albo null, gdy nazwa nie jest znana. */
+function matchGraphic(path, names) {
+  const parts = path.split('/');
+  const base = parts.pop().replace(/\.[a-z0-9]+$/i, '').replace(/\s*\(\d+\)$/, '');
+  const folder = gfxKey(parts.join(' '));
+  const full = gfxKey(base);
+  if (!/emot|emoji/.test(folder) && gfxProfile[full]) return { kind: gfxProfile[full] === 'avatar' ? 'avatar' : 'profile', name: gfxProfile[full] };
+  const short = full.replace(/^(baner|banner|emotka|emotki|emoji|sklep)(?=.)/, '');
+  const order = /emot|emoji/.test(folder) || /^(emotka|emoji)/.test(full) ? ['emote', 'banner'] : ['banner', 'emote'];
+  for (const key of [full, short, gfxAliases[full], gfxAliases[short]]) {
+    for (const kind of order) if (key && names[kind].has(key)) return { kind, name: names[kind].get(key) };
+  }
+  return null;
+}
+
+/** Zmniejsza obrazek do limitu. GIF-a nie da się zmniejszyć bez utraty ruchu, więc za duży zwraca null. */
+async function fitImage(data, type, kind) {
+  const limit = kind === 'emote' ? gfxLimits.emote : gfxLimits.banner;
+  if (data.length <= limit) return { data, type, resized: false };
+  const lib = type === 'gif' ? null : await loadCanvas();
+  if (!lib) return null;
+  const img = await lib.loadImage(data).catch(() => null);
+  if (!img?.width || img.width * img.height > 60_000_000) return null;
+  for (const max of kind === 'emote' ? [128, 96, 64] : [2000, 1500, 1000]) {
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    const canvas = lib.createCanvas(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = await canvas.encode('png');
+    if (out.length <= limit) return { data: out, type: 'png', resized: true };
+  }
+  return null;
+}
+
+/** Pobiera załącznik z CDN Discorda (tylko stamtąd) z limitem rozmiaru. */
+async function fetchAttachment(att) {
+  const url = new URL(att.url);
+  if (url.protocol !== 'https:' || !/^(cdn\.discordapp\.com|media\.discordapp\.net)$/.test(url.hostname)) throw userError('Tego pliku nie ma w Discordzie. Wyślij go jeszcze raz.');
+  const res = await httpFetch(url.href, { signal: AbortSignal.timeout(60_000), headers: {} });
+  if (!res.ok) throw userError('Discord nie oddał pliku. Wyślij go jeszcze raz.');
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/** Wysłane pliki → lista gotowa do wgrania i lista problemów. names = nazwy podane po kolei dla luźnych obrazków. */
+async function prepareGraphics(attachments, packageId, names = []) {
+  if (attachments.reduce((n, a) => n + (a.size ?? 0), 0) > gfxLimits.download) throw userError('Razem to ponad 60 MB. Wyślij grafiki w dwóch częściach.');
+  const lists = gfxNames(packageId);
+  const files = [];
+  let loose = 0;
+  for (const att of attachments) {
+    const data = await fetchAttachment(att);
+    if (/\.zip$/i.test(att.name) || data.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 3, 4]))) files.push(...readZipImages(data));
+    else {
+      const own = names[loose++];
+      files.push([own ? `${own}.png` : att.name, data, att.name]);
+    }
+  }
+  const ready = new Map();
+  const result = { ready, unknown: [], tooBig: [], broken: [], resized: [], repeated: [] };
+  for (const [path, raw, original] of files) {
+    const label = original && original !== path ? `${original} (${path.replace(/\.png$/, '')})` : path.split('/').at(-1);
+    const type = imageType(raw);
+    const target = matchGraphic(path, lists);
+    if (!type) result.broken.push(label);
+    else if (!target) result.unknown.push(label);
+    else {
+      const fit = await fitImage(raw, type, target.kind === 'emote' ? 'emote' : 'banner');
+      if (!fit) result.tooBig.push(label);
+      else {
+        const id = `${target.kind}:${target.name}`;
+        if (ready.has(id)) result.repeated.push(target.name);
+        if (fit.resized) result.resized.push(target.name);
+        ready.set(id, { ...target, data: fit.data, type: fit.type });
+      }
+    }
+  }
+  return result;
+}
+
+const gfxFolders = { emote: 'emotki', banner: 'banery' };
+const listPanelFiles = async (rec, folder) => ((await pteroClient(rec, 'GET', `/files/list?directory=${encodeURIComponent(`/${folder}`)}`).catch((err) => (notFound(err) ? null : Promise.reject(err))))?.data ?? []).map((f) => f.attributes.name);
+const gfxFileKey = (kind, file) => gfxKey(file.replace(/\.[a-z0-9]+$/i, '').replace(/\s*\(\d+\)$/, '')).replace(kind === 'banner' ? /^baner(?=.)/ : /^sklep(?=.)/, '');
+
+/** Wgrywa gotowe obrazki do emotki/ i banery/, usuwa ich stare wersje z innym rozszerzeniem i liczy, czego brakuje. */
+async function uploadGraphics(rec, ready) {
+  const items = [...ready.values()].filter((r) => gfxFolders[r.kind]).map((r) => ({ ...r, file: `${r.name}.${r.type}` }));
+  if (items.length) await uploadZip(rec, makeZip(items.map((r) => [`${gfxFolders[r.kind]}/${r.file}`, r.data])), 'grafiki.zip', 'Grafiki');
+  const lists = gfxNames(rec.package);
+  const have = {};
+  for (const kind of ['emote', 'banner']) {
+    const files = (await listPanelFiles(rec, gfxFolders[kind])).filter((f) => /\.(png|gif|jpe?g|webp)$/i.test(f));
+    const mine = new Map(items.filter((r) => r.kind === kind).map((r) => [gfxKey(r.name), r.file]));
+    const old = files.filter((f) => mine.has(gfxFileKey(kind, f)) && mine.get(gfxFileKey(kind, f)) !== f);
+    if (old.length) await pteroClient(rec, 'POST', '/files/delete', { root: `/${gfxFolders[kind]}`, files: old });
+    const keys = new Set(files.map((f) => gfxFileKey(kind, f)));
+    have[kind] = { total: lists[kind].size, missing: [...lists[kind]].filter(([key]) => !keys.has(key)).map(([, name]) => name) };
+  }
+  return have;
+}
+
+/** Awatar i baner profilu bota klienta. Token jest czytany na chwilę z config.json bota i nigdzie nie trafia. */
+async function setBotProfile(rec, ready) {
+  const pick = (kind) => [...ready.values()].find((r) => r.kind === kind);
+  const [avatar, banner] = [pick('avatar'), pick('profile')];
+  if (!avatar && !banner) return null;
+  const config = await pteroClient(rec, 'GET', `/files/contents?file=${encodeURIComponent('/config.json')}`).catch(() => null);
+  if (!TOKEN_RE.test(config?.token ?? '')) return 'Awatar i baner profilu ustawię dopiero, gdy wpiszesz token bota.';
+  const uri = (r) => `data:image/${r.type === 'jpg' ? 'jpeg' : r.type};base64,${r.data.toString('base64')}`;
+  try {
+    await getJson('https://discord.com/api/v10/users/@me', {
+      method: 'PATCH',
+      headers: { Authorization: `Bot ${config.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...(avatar ? { avatar: uri(avatar) } : {}), ...(banner ? { banner: uri(banner) } : {}) }),
+    });
+    return `Ustawione na profilu bota: ${[avatar && '**awatar**', banner && '**baner**'].filter(Boolean).join(' i ')}.`;
+  } catch (err) {
+    return err.status === 401 ? 'Awatar: token bota jest nieważny, wpisz nowy.' : `Awatar: Discord odrzucił zmianę (HTTP ${err.status ?? '-'}). Spróbuj za kilka minut, bo Discord ogranicza liczbę zmian.`;
+  }
+}
+
+function graphicsModal(guildId, rec) {
+  return new ModalBuilder()
+    .setCustomId(`bt:gfxsubmit:${guildId}:${rec.id}`)
+    .setTitle('🖼️ Wgraj grafiki')
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('Emotki i banery')
+        .setDescription('Jeden .zip albo do 10 obrazków. Nazwy jak na liście, np. blik.png, konkurs.png.')
+        .setFileUploadComponent(new FileUploadBuilder().setCustomId('files').setMinValues(1).setMaxValues(10).setRequired(true)),
+      new LabelBuilder()
+        .setLabel('Nazwy po kolei (niewymagane)')
+        .setDescription('Gdy pliki z telefonu mają nazwy typu IMG_1234. Nie dotyczy .zip.')
+        .setTextInputComponent(new TextInputBuilder().setCustomId('names').setStyle(TextInputStyle.Short).setPlaceholder('np. arrow, blik, ltc').setMaxLength(300).setRequired(false)),
+    );
+}
+
+/** Wynik wgrywania: co weszło, czego nie rozpoznano i czego jeszcze brakuje (pełna lista w pliku). */
+function graphicsResult(rec, prepared, have, notes) {
+  const names = (list, max = 25) => `${list.slice(0, max).map((n) => `\`${String(n).replace(/[`\n]/g, '').slice(0, 60)}\``).join(', ')}${list.length > max ? ` i ${list.length - max} więcej` : ''}`;
+  const done = (kind) => [...prepared.ready.values()].filter((r) => r.kind === kind).map((r) => r.name);
+  const [emotes, banners] = [done('emote'), done('banner')];
+  const missing = have.emote.missing.length + have.banner.missing.length;
+  const count = (h) => `**${h.total - h.missing.length}/${h.total}**`;
+  const b = box(prepared.ready.size ? colors.success : colors.warning);
+  text(
+    b,
+    [
+      title(prepared.ready.size ? 'Grafiki wgrane' : 'Nic nie wgrano', '🖼️'),
+      '>>> ' + [row('Bot', `**${rec.name}**`), row('Emotki na serwerze bota', count(have.emote)), row('Banery na serwerze bota', count(have.banner))].join('\n'),
+      emotes.length ? `\n✅ **Emotki (${emotes.length}):** ${names(emotes)}` : null,
+      banners.length ? `✅ **Banery (${banners.length}):** ${names(banners)}` : null,
+      prepared.resized.length ? `🔧 **Zmniejszone do limitu Discorda:** ${names(prepared.resized)}` : null,
+      prepared.repeated.length ? `ℹ️ **Dwa pliki na jedno miejsce, wszedł ostatni:** ${names(prepared.repeated)}` : null,
+      prepared.tooBig.length ? `⚠️ **Za duże:** ${names(prepared.tooBig, 10)}. GIF emotki może mieć do 256 KB, baner do 8 MB.` : null,
+      prepared.unknown.length ? `❓ **Nie znam tych nazw:** ${names(prepared.unknown, 15)}. Zmień nazwę na taką jak na liście albo podaj nazwy po kolei w okienku.` : null,
+      prepared.broken.length ? `❌ **To nie są obrazki:** ${names(prepared.broken, 10)}` : null,
+      ...notes.map((n) => `ℹ️ ${n}`),
+    ].filter(Boolean).join('\n').slice(0, 3600),
+  );
+  sep(b);
+  const files = [];
+  if (missing) {
+    const file = `brakuje-${rec.package}.txt`;
+    const section = (label, h) => [`${label}: brakuje ${h.missing.length} z ${h.total}`, ...h.missing.map((n) => `[ ] ${n}`), ''];
+    files.push(new AttachmentBuilder(Buffer.from([...section('EMOTKI', have.emote), ...section('BANERY', have.banner), 'Czego nie wgrasz, to bot pokaże jako zwykłe emoji albo panel bez obrazka.', ''].join('\n'), 'utf8'), { name: file }));
+    b.addFileComponents(new FileBuilder().setURL(`attachment://${file}`));
+  } else text(b, `-# ✅ ${x} Komplet: wszystkie emotki i banery z listy są na miejscu.`);
+  footer(b);
+  return { components: [b], files, flags: V2, allowedMentions: { parse: [] } };
+}
+
+const gfxBusy = new Set();
+async function onGraphicsSubmit(i, guildId, rec) {
+  if (gfxBusy.has(rec.id)) return replyV2(i, fail('Poprzednie grafiki jeszcze się wgrywają. Poczekaj chwilę.'));
+  gfxBusy.add(rec.id);
+  try {
+    await i.deferReply({ flags: V2_EPHEMERAL });
+    const attachments = [...(i.fields.getUploadedFiles('files')?.values() ?? [])];
+    const names = (i.fields.getTextInputValue('names') ?? '').split(/[,;\s]+/).filter(Boolean);
+    const prepared = await prepareGraphics(attachments, rec.package, names);
+    const have = await uploadGraphics(rec, prepared.ready);
+    const notes = [await setBotProfile(rec, prepared.ready)].filter(Boolean);
+    const inFolders = [...prepared.ready.values()].filter((r) => gfxFolders[r.kind]).length;
+    if (inFolders) {
+      const info = await serverState(rec);
+      if (['running', 'starting'].includes(info?.state)) {
+        powerAt.set(rec.id, Date.now());
+        await pteroClient(rec, 'POST', '/power', { signal: 'restart' });
+        notes.push('Bot się restartuje i po chwili pokaże nowe grafiki. Panele wysłane wcześniej wyślij jeszcze raz.');
+      } else notes.push('Bot jest wyłączony. Nowe grafiki pokaże po starcie.');
+      await hostingLog(i.client, guildId, [`### 🖼️ ${x} Grafiki bota wgrane`, recLine(rec), row('Plików', `\`${inFolders}\``), row('Przez', `<@${i.user.id}>`)].join('\n'), colors.success);
+    }
+    return await i.editReply(graphicsResult(rec, prepared, have, notes));
+  } catch (err) {
+    if (!err.userFacing) console.warn(`Grafiki bota ${rec.id}: ${err.message}`);
+    return await i.editReply({ components: [fail(err.userFacing ? err.message : 'Nie udało się wgrać grafik. Spróbuj za chwilę.')], flags: V2 });
+  } finally {
+    gfxBusy.delete(rec.id);
+  }
 }
 
 const deploying = new Map();
@@ -7784,6 +8117,7 @@ const controlButton = (guildId, rec, action, label, emoji, styleOf, disabled = f
 
 const panelLinkButton = (rec) => new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Panel').setEmoji('🌐').setURL(panelServerUrl(rec));
 const tokenButton = (guildId, rec) => controlButton(guildId, rec, 'token', 'Wpisz token', '🔑', ButtonStyle.Primary);
+const graphicsButton = (guildId, rec) => controlButton(guildId, rec, 'gfx', 'Wgraj grafiki', '🖼️', ButtonStyle.Success);
 
 // ─── Token bota klienta ────────────────────────────────────────────────
 // Wpisuje go tylko administrator. Token idzie z okienka prosto do config.json na serwerze bota. Nie trafia do bazy, logów ani na kanał.
@@ -7909,7 +8243,7 @@ function clientRanking(g) {
 // ─── Panele publiczne ──────────────────────────────────────────────────
 
 function botsPanel(g, logo) {
-  const list = visiblePackages(g);
+  const list = offerEntries(g);
   const b = box();
   header(
     b,
@@ -7925,7 +8259,7 @@ function botsPanel(g, logo) {
     logo,
   );
   sep(b);
-  text(b, [`### 📦 ${x} Oferta`, ...list.map((p) => row(`${p.emoji} ${p.name}`, `\`${priceLabel(p)}\``))].join('\n'));
+  text(b, [`### 📦 ${x} Oferta`, ...list.map((p) => row(`${p.emoji} ${p.name}`, `\`${entryPrice(p)}\`${p.items ? ` • ${p.items.map((k) => k.kind || k.name).join(' / ')}` : ''}`))].join('\n'));
   text(b, `-# 💡 ${x} Boty mają więcej funkcji, niż widać w skrócie. Pytaj śmiało na tickecie!`);
   text(b, `-# 🖥️ ${x} Hosting bota od ${hostingPlans[0][1]} za ${hostingPlans[0][3]} dni. Start, restart i przedłużenie masz pod ręką w panelu klienta.`);
   banner(b, bannerUrl(g, 'boty'));
@@ -7936,7 +8270,7 @@ function botsPanel(g, logo) {
         new StringSelectMenuBuilder()
           .setCustomId('pk:show')
           .setPlaceholder('Wybierz bota i zobacz szczegóły')
-          .addOptions(list.map((p) => ({ label: p.name.slice(0, 100), value: p.id, description: `${priceLabel(p)}`.slice(0, 100), emoji: selectEmoji(p.emoji) }))),
+          .addOptions(list.map((p) => ({ label: p.name.slice(0, 100), value: p.id, description: `${entryPrice(p)}`.slice(0, 100), emoji: selectEmoji(p.emoji) }))),
       ),
     );
   }
@@ -7946,24 +8280,65 @@ function botsPanel(g, logo) {
   return b;
 }
 
-/** Wszystkie funkcje paczki podzielone na strony: sekcja zawsze w całości, strona do ok. 2400 znaków. */
-function featurePages(p) {
+/** Wybór rodzaju bota, np. Bot Shop → Mc albo Nitro. */
+function familyView(entry) {
+  const b = box();
+  text(b, [title(entry.name, entry.emoji), `>>> ${point(entry.about)}`].join('\n'));
+  sep(b);
+  text(b, entry.items.map((p) => `${row(`${p.emoji} ${p.name}`, `\`${priceLabel(p)}\`${p.onOrder ? ' • na zamówienie' : ''}`)}\n-# ${p.about}`).join('\n'));
+  sep(b);
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId('pk:kind')
+        .setPlaceholder('Wybierz rodzaj i zobacz funkcje')
+        .addOptions(entry.items.map((p) => ({ label: p.name.slice(0, 100), value: p.id, description: priceLabel(p).slice(0, 100), emoji: selectEmoji(p.emoji) }))),
+    ),
+  );
+  footer(b);
+  return b;
+}
+
+/** Wszystkie funkcje paczki podzielone na strony: moduł zawsze w całości, strona do ok. 2400 znaków. at = strona każdego modułu. */
+function featureLayout(p) {
   const pages = [];
+  const at = [];
   for (const s of p.groups ?? []) {
     const block = [`### ${s.emoji} ${x} ${s.name}`, ...s.list.map(point)].join('\n');
     const last = pages.at(-1);
     if (last && last.length + block.length < 2400) pages[pages.length - 1] = `${last}\n${block}`;
     else pages.push(block);
+    at.push(pages.length);
   }
-  return pages;
+  return { pages, at };
 }
+const featurePages = (p) => featureLayout(p).pages;
+const plForm = (n, one, few, many) => (n === 1 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
 
-function packageView(p) {
+/** Opis bota. kinds = bot ma kilka rodzajów i można wrócić do wyboru. */
+function packageView(p, kinds = false) {
   const b = box();
   const pages = featurePages(p).length;
-  text(b, [title(p.name, p.emoji), p.about ? `>>> ${p.about}` : null].filter(Boolean).join('\n'));
+  const groups = p.groups ?? [];
+  const count = groups.reduce((n, s) => n + s.list.length, 0);
+  const tagged = groups.filter((s) => s.tags.length);
+  text(
+    b,
+    [
+      title(p.name, p.emoji),
+      '>>> ' +
+        [
+          row('💰 Cena', `\`${priceLabel(p)}\`${p.price ? ' jednorazowo' : ''}`),
+          p.customOnly ? null : row('🖥️ Hosting', `\`${hostingPlans[0][1]} / ${hostingPlans[0][3]} dni\` (płatny osobno)`),
+          count ? row('📦 W paczce', `**${count}** ${plForm(count, 'funkcja', 'funkcje', 'funkcji')} w **${groups.length}** ${plForm(groups.length, 'module', 'modułach', 'modułach')}`) : null,
+          p.customOnly ? null : p.onOrder ? row('🛠️ Realizacja', 'robimy go na zamówienie, termin ustalamy na tickecie') : point('Bota stawiamy, uruchamiamy i trzymamy na naszym hostingu.'),
+        ].filter(Boolean).join('\n'),
+      p.about ? `\n${p.about}` : null,
+    ].filter(Boolean).join('\n'),
+  );
   sep(b);
-  text(b, [`### 📋 ${x} Co potrafi`, ...p.features.map((f) => point(f)), '', row('💰 Cena', `\`${priceLabel(p)}\``), p.customOnly ? null : point('Bota stawiamy, uruchamiamy i trzymamy na naszym hostingu.')].filter((l) => l !== null).join('\n'));
+  if (tagged.length) text(b, tagged.map((s) => `### ${s.emoji} ${x} ${s.name}\n${s.tags.map((t) => `\`${t}\``).join(' ')}`).join('\n'));
+  else text(b, [`### 📋 ${x} Co potrafi`, ...p.features.map((f) => point(f))].join('\n'));
   sep(b);
   text(
     b,
@@ -7976,6 +8351,7 @@ function packageView(p) {
   button(`pk:buy:${p.id}`, p.customOnly ? 'Kliknij, aby zamówić swojego bota!' : 'Kliknij, aby zakupić tego bota!', '🛒', ButtonStyle.Success);
   if (pages) button(`pk:all:${p.id}:1`, `Wszystkie funkcje (${pages} str.)`, '📋', ButtonStyle.Secondary);
   if (p.prepare?.length) button(`pk:prep:${p.id}`, 'Co przygotować', '📦', ButtonStyle.Secondary);
+  if (kinds) button(`pk:kinds:${p.family}`, 'Wróć do wyboru rodzaju', '↩️', ButtonStyle.Secondary);
   sep(b);
   footer(b);
   return b;
@@ -7990,10 +8366,23 @@ function packageFeaturesView(p, page = 1) {
   sep(b);
   text(b, pages[n - 1] ?? p.features.map(point).join('\n'));
   sep(b);
+  if (n >= pages.length) {
+    text(b, `### 💡 ${x} Chcesz coś jeszcze?\nNie widzisz tu swojej funkcji? Napisz na tickecie. Dorobimy ją i podamy cenę, zanim zaczniemy.`);
+    sep(b);
+  }
   if (pages.length > 1) {
     b.addActionRowComponents((r) =>
       r.setComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`pk:mod:${p.id}`)
+          .setPlaceholder('Przejdź do modułu, który Cię interesuje')
+          .addOptions(p.groups.map((s, k) => ({ label: s.name.slice(0, 100), value: String(k), emoji: selectEmoji(s.emoji) }))),
+      ),
+    );
+    b.addActionRowComponents((r) =>
+      r.setComponents(
         new ButtonBuilder().setCustomId(`pk:all:${p.id}:${n - 1}`).setLabel('Poprzednia').setEmoji('⬅️').setStyle(ButtonStyle.Primary).setDisabled(n <= 1),
+        new ButtonBuilder().setCustomId('pk:page').setLabel(`Strona ${n}/${pages.length}`).setStyle(ButtonStyle.Secondary).setDisabled(true),
         new ButtonBuilder().setCustomId(`pk:all:${p.id}:${n + 1}`).setLabel('Następna').setEmoji('➡️').setStyle(ButtonStyle.Primary).setDisabled(n >= pages.length),
       ),
     );
@@ -8043,7 +8432,7 @@ function ticketPackage(g, ticket) {
   if (ticket?.type !== 'bot') return null;
   const desc = String(ticket.form?.desc ?? '').trim().toLowerCase();
   const list = packagesOf(g).filter((p) => p.prepare?.length);
-  return list.find((p) => !p.customOnly && desc.startsWith(p.name.toLowerCase())) ?? list.find((p) => p.customOnly) ?? null;
+  return list.find((p) => !p.customOnly && [p.name, ...(p.oldNames ?? [])].some((n) => desc.startsWith(n.toLowerCase()))) ?? list.find((p) => p.customOnly) ?? null;
 }
 
 const clientOptions = [
@@ -8183,11 +8572,11 @@ function botControlView(guildId, rec, info, note = null, admin = false) {
     r.setComponents(
       ...(admin ? [] : [renewButton(guildId, rec)]), // administrator przedłuża komendą /hosting przedluz
       renameButton(guildId, rec),
-      ...(admin && rec.package && canPower ? [tokenButton(guildId, rec)] : []),
+      ...(admin && rec.package && canPower ? [tokenButton(guildId, rec), graphicsButton(guildId, rec)] : []),
       ...(panelUrl() && (admin || !rec.package) ? [panelLinkButton(rec)] : []),
     ),
   );
-  if (admin) text(b, '-# 🛡️ Widok administratora. Klient nie widzi przycisków **Wpisz token** i **Panel**.');
+  if (admin) text(b, '-# 🛡️ Widok administratora. Klient nie widzi przycisków **Wpisz token**, **Wgraj grafiki** i **Panel**.');
   sep(b);
   footer(b);
   return b;
@@ -8303,11 +8692,18 @@ async function routeBots(i, action, guildId, id) {
     await i.deferUpdate();
     return i.editReply({ components: [botControlView(guildId, rec, await serverState(rec), null, admin)], flags: V2, allowedMentions: { parse: [] } });
   }
-  if (action === 'token' || action === 'tokensubmit') {
-    if (!admin) return replyV2(i, fail('Token wpisuje administracja. Napisz do nas w tickecie.'));
-    if (!rec.package) return replyV2(i, fail('Token tego bota wpisujesz w jego plikach w panelu.'));
+  if (['token', 'tokensubmit', 'gfx', 'gfxsubmit'].includes(action)) {
+    const gfx = action.startsWith('gfx');
+    if (!admin) return replyV2(i, fail(`${gfx ? 'Grafiki wgrywa' : 'Token wpisuje'} administracja. Napisz do nas w tickecie.`));
+    if (!rec.package) return replyV2(i, fail(gfx ? 'Grafiki wgrasz tak tylko do bota z naszej paczki.' : 'Token tego bota wpisujesz w jego plikach w panelu.'));
     if (rec.suspended) return replyV2(i, fail('Hosting tego bota się skończył. Najpierw go przedłuż.'));
     if (rec.deploy?.status !== 'done') return replyV2(i, fail('Pliki bota nie są jeszcze wgrane. Spróbuj za minutę.'));
+    if (gfx) {
+      const lists = gfxNames(rec.package);
+      if (!lists.emote.size && !lists.banner.size) return replyV2(i, fail(`Paczka \`${rec.package}\` nie ma listy grafik (pola „emotki” i „banery” w pliku .json).`));
+      if (!hostingConfig.clientApiKey) return replyV2(i, fail('Brak `clientApiKey` w config.json → hosting. Bez niego nie wgram plików.'));
+      return action === 'gfx' ? i.showModal(graphicsModal(guildId, rec)) : onGraphicsSubmit(i, guildId, rec);
+    }
     return action === 'token' ? i.showModal(tokenModal(guildId, rec)) : onTokenSubmit(i, guildId, rec);
   }
   if (!['start', 'restart', 'stop'].includes(action)) return;
@@ -8618,11 +9014,20 @@ async function routeClient(i, action) {
 
 async function routePackages(i, action, id, page) {
   const g = guild(i.guildId);
+  const gone = () => fail('Tego bota nie ma już w ofercie.');
+  const family = (key) => offerEntries(g).find((e) => e.items && e.id === `f:${key}`);
+  const view = (p) => packageView(p, Boolean(p.family && family(p.family)));
   if (action === 'show') {
-    const p = packageOf(g, i.values[0]);
-    await replyV2(i, p && !p.hidden ? packageView(p) : fail('Tego bota nie ma już w ofercie.'));
+    const entry = offerEntries(g).find((e) => e.items && e.id === i.values[0]);
+    const p = entry ? null : packageOf(g, i.values[0]);
+    await replyV2(i, entry ? familyView(entry) : p && !p.hidden ? view(p) : gone());
     return resetPanel(i, 'boty');
   }
+  if (action === 'kinds') {
+    const entry = family(id);
+    return i.update({ components: [entry ? familyView(entry) : gone()] });
+  }
+  if (action === 'kind') [action, id] = ['info', i.values[0]];
   // Przycisk w tickecie: administracja wysyła listę na kanał (klient dostaje ping), klient widzi ją tylko u siebie.
   if (action === 'prept') {
     const ticket = g.tickets[i.channelId];
@@ -8631,10 +9036,11 @@ async function routePackages(i, action, id, page) {
     const staff = isStaff(i.member, g.settings) && i.user.id !== ticket.userId;
     return i.reply({ ...packagePrepare(p, staff ? ticket.userId : null), flags: staff ? V2 : V2_EPHEMERAL });
   }
-  if (['all', 'info', 'prep', 'buy'].includes(action)) {
+  if (['all', 'mod', 'info', 'prep', 'buy'].includes(action)) {
     const p = packageOf(g, id);
-    if (!p || p.hidden) return replyV2(i, fail('Tego bota nie ma już w ofercie.'));
-    if (action === 'info') return i.update({ components: [packageView(p)] });
+    if (!p || p.hidden) return replyV2(i, gone());
+    if (action === 'info') return i.update({ components: [view(p)] });
+    if (action === 'mod') return i.update({ components: [packageFeaturesView(p, featureLayout(p).at[Number(i.values[0])])] });
     if (action === 'all') return i.update({ components: [packageFeaturesView(p, page)] });
     if (action === 'prep') return p.prepare?.length ? i.reply({ ...packagePrepare(p), flags: V2_EPHEMERAL }) : replyV2(i, fail('Listę dostaniesz na tickecie.'));
     return onTicketSelect(i, 'bot', p.customOnly ? {} : { desc: `${p.name} (${priceLabel(p)})\nCo jeszcze dodać: `, budget: p.price ? String(plnNumber(p.price)) : null });
@@ -8699,7 +9105,7 @@ function draftView(g, d) {
   const t = targets.find((o) => o.id === d.target);
   const p = plans.find((o) => o.id === d.plan);
   const b = box(colors.gold);
-  const notReady = packagesOf(g).filter((k) => !k.customOnly && !k.ready).map((k) => `\`${k.id}.zip\``);
+  const notReady = packagesOf(g).filter((k) => !k.customOnly && !k.onOrder && !k.ready).map((k) => `\`${k.id}.zip\``);
   text(
     b,
     [
@@ -8904,7 +9310,7 @@ const outdatedBots = (g, id) => {
 
 function filesView(g) {
   const b = box(colors.gold);
-  const list = packagesOf(g).filter((p) => !p.customOnly);
+  const list = packagesOf(g).filter((p) => !p.customOnly && !p.onOrder);
   const failed = Object.values(g.hosting.servers).filter((r) => !r.deleted && r.deploy?.status === 'error');
   text(
     b,
@@ -11764,9 +12170,14 @@ async function packagesTest() {
       }
       if (rest === '/files/decompress') {
         if (panel.failDecompress-- > 0) return [500, { errors: [{ detail: 'uszkodzony plik' }] }];
-        return panel.decompressed.push([id, body.file]), [204, null];
+        if (body.file === 'grafiki.zip') for (const [p, data] of readZipImages(panel.files.get(`${id}:/grafiki.zip`))) panel.files.set(`${id}:/${p}`, data);
+        return panel.decompressed.push([id, body.file, Buffer.isBuffer(panel.files.get(`${id}:/${body.file}`))]), [204, null];
       }
-      if (rest === '/files/delete') return [204, null];
+      if (rest === '/files/delete') return body.files.forEach((n) => panel.files.delete(`${id}:${body.root.replace(/\/$/, '')}/${n}`)), [204, null];
+      if (rest.startsWith('/files/list')) {
+        const dir = `${id}:${decodeURIComponent(rest.split('directory=')[1])}/`;
+        return [200, { data: [...panel.files.keys()].filter((k) => k.startsWith(dir)).map((k) => ({ attributes: { name: k.slice(dir.length) } })) }];
+      }
       if (rest === '/files/upload') return [200, { attributes: { url: 'http://node.test/upload/file?token=x' } }];
       if (rest === '/users') return [200, { data: panel.subusers }];
       if (rest === '/users/sub1' && method === 'DELETE') return (panel.subusers = []), [204, null];
@@ -11776,12 +12187,18 @@ async function packagesTest() {
   const ALL_INTENTS = (1 << 12) | (1 << 14) | (1 << 18);
   const tokenA = `${'A'.repeat(24)}.abcdef.${'a'.repeat(27)}`;
   const tokenB = `${'B'.repeat(24)}.abcdef.${'b'.repeat(27)}`;
+  const cdn = new Map();
   const discordApps = { [tokenA]: { id: '777', flags: ALL_INTENTS }, [tokenB]: { id: '778', flags: 0 } };
   httpFetch = async (url, init = {}) => {
     let out;
     if (url === 'https://discord.com/api/v10/applications/@me') {
       const bot = discordApps[init.headers.Authorization.replace('Bot ', '')];
       out = bot ? [200, bot] : [401, { message: '401: Unauthorized' }];
+    } else if (url === 'https://discord.com/api/v10/users/@me') {
+      out = discordApps[init.headers.Authorization.replace('Bot ', '')] ? ((panel.profile = JSON.parse(init.body)), [200, {}]) : [401, {}];
+    } else if (url.startsWith('https://cdn.discordapp.com/')) {
+      const data = cdn.get(url);
+      return { ok: Boolean(data), status: data ? 200 : 404, arrayBuffer: async () => data };
     } else if (url.startsWith('http://node.test/')) {
       assert(init.body instanceof FormData && !init.headers.Authorization, 'przesyłanie przez węzeł bez klucza API');
       panel.nodeUploads++;
@@ -11807,7 +12224,7 @@ async function packagesTest() {
     channels: { fetch: async () => null },
     users: { fetch: async (id) => ({ id, username: `user${id}`, bot: id === '99', send: async (p) => (closedDm.has(id) ? Promise.reject(new Error('DM')) : (dms.push([id, J(p.components[0])]), {})) }) },
   };
-  const run = async (customId, { user = ADMIN, admin = user === ADMIN, values, fields = {}, selects = {}, kind = values ? 'select' : 'button', dm = false, channelId = null } = {}) => {
+  const run = async (customId, { user = ADMIN, admin = user === ADMIN, values, fields = {}, selects = {}, kind = values ? 'select' : 'button', dm = false, channelId = null, uploads = [] } = {}) => {
     const out = { shown: [], modal: null };
     const show = async (p) => void (out.shown.push(J(p.components[0])), (out.payload = p));
     const i = {
@@ -11818,7 +12235,7 @@ async function packagesTest() {
       isButton: () => kind === 'button', isStringSelectMenu: () => kind === 'select', isUserSelectMenu: () => false, isAnySelectMenu: () => kind === 'select',
       isModalSubmit: () => kind === 'modal', isChatInputCommand: () => false, isAutocomplete: () => false, isContextMenuCommand: () => false, isMessageContextMenuCommand: () => false,
       isFromMessage: () => true,
-      fields: { getTextInputValue: (k) => fields[k] ?? '', getStringSelectValues: (k) => selects[k] },
+      fields: { getTextInputValue: (k) => fields[k] ?? '', getStringSelectValues: (k) => selects[k], getUploadedFiles: () => new Map(uploads.map((u, n) => [String(n), u])) },
       deferReply: async () => {}, deferUpdate: async () => {}, reply: show, editReply: show, followUp: show, update: show,
       showModal: async (m) => (out.modal = J(m)),
     };
@@ -11872,7 +12289,7 @@ async function packagesTest() {
     const srv = panel.servers.get(rec.id);
     assert(rec.userId === JAN && rec.package === 'exchange' && rec.deploy.status === 'done' && rec.license === license.id && license.serverId === rec.id, 'zapis serwera i licencji');
     assert(srv.name === 'Exchange Janka' && srv.limits.memory === PACKAGE_MEMORY && srv.description.includes(license.id), 'serwer w panelu');
-    assert(panel.decompressed.length === 1 && Buffer.isBuffer(panel.files.get(`${rec.identifier}:/paczka.zip`)), `pliki wgrane dokładnie raz (${panel.decompressed.length})`);
+    assert(panel.decompressed.length === 1 && panel.decompressed[0][2] && !panel.files.has(`${rec.identifier}:/paczka.zip`), `pliki wgrane dokładnie raz (${panel.decompressed.length})`);
     const cfg = () => JSON.parse(panel.files.get(`${rec.identifier}:/config.json`));
     assert(cfg().token === 'TUTAJ_WKLEJ_TOKEN', 'pusty config.json');
     assert(srv.user === 1 && panel.users.length === 1 && done.last.includes('szef@example.com'), 'serwer na koncie sklepu, bez zakładania konta klientowi');
@@ -12073,6 +12490,21 @@ async function packagesTest() {
     const sheetText = String(sheet.attachment);
     assert(sheet.name === 'formularz-exchange.txt' && prep.last.includes('attachment://formularz-exchange.txt') && prep.payload.flags === V2_EPHEMERAL && ['Nazwa serwera:', '[ ] konkurs', '[ ] arrow: strzałka', '- nazwa serwera\n', 'Nie wpisuj tu tokenów'].every((t) => sheetText.includes(t)), 'co przygotować: lista i formularz w pliku');
     const simple = (await run('pk:show', { user: JAN, values: ['prosty'] })).last;
+    // Rodzaje: jeden wpis na panelu, wybór rodzaju, powrót, skok do modułu.
+    put('sklepa', ['index.js'], { rodzina: 'shop', rodzaj: 'Mc', cena: '50 zł', dawneNazwy: ['Stary Sklep'], grupy: [1, 2, 3, 4].map((n) => ({ nazwa: `Grupa ${n}`, emoji: '🎫', skrot: [`Skrót ${n}`], lista: long(n) })) });
+    writeFileSync(join(tmp, 'sklepb.json'), JSON.stringify({ nazwa: 'Bot sklepb', opis: 'Opis b', rodzina: 'shop', rodzaj: 'Nitro', cena: '60 zł', naZamowienie: true, funkcje: ['Katalog'], przygotuj: [{ nazwa: 'Marka', lista: ['nazwa'], pola: ['Nazwa'] }] }));
+    const offerPanel = J(botsPanel(guild(GID), null));
+    assert(offerPanel.includes('od 50 zł') && offerPanel.includes('Mc / Nitro') && offerPanel.includes('"value":"f:shop"') && !offerPanel.includes('"value":"sklepa"'), 'jeden wpis na panelu dla dwóch rodzajów');
+    const kinds = (await run('pk:show', { user: JAN, values: ['f:shop'] })).last;
+    assert(['pk:kind', 'Bot sklepa', 'Bot sklepb', 'na zamówienie', 'Opis b'].every((t) => kinds.includes(t)) && (await run('pk:kinds:shop', { user: JAN })).last === kinds, 'wybór rodzaju');
+    const kindView = (await run('pk:kind', { user: JAN, values: ['sklepa'] })).last;
+    assert(['pk:kinds:shop', '`Skrót 1`', '50 zł', 'pk:buy:sklepa'].every((t) => kindView.includes(t)) && !(await run('pk:info:exchange', { user: JAN })).last.includes('pk:kinds:'), 'opis rodzaju z powrotem do wyboru');
+    const jump = (await run('pk:mod:sklepa', { user: JAN, values: ['3'] })).last;
+    assert(jump.includes('Grupa 4') && jump.includes('Chcesz coś jeszcze?') && jump.includes('pk:mod:sklepa') && !(await run('pk:mod:sklepa', { user: JAN, values: ['0'] })).last.includes('Chcesz coś jeszcze?'), 'skok do modułu');
+    updateGuild(GID, (gg) => (gg.settings.packages = { sklepb: { hidden: true } }));
+    assert(J(botsPanel(guild(GID), null)).includes('"value":"sklepa"') && (await run('pk:kinds:shop', { user: JAN })).last.includes('nie ma już w ofercie') && !(await run('pk:info:sklepa', { user: JAN })).last.includes('pk:kinds:'), 'jeden widoczny rodzaj = zwykły wpis');
+    updateGuild(GID, (gg) => (gg.settings.packages = {}));
+    assert(ticketPackage(guild(GID), { type: 'bot', form: { desc: 'Bot sklepb (60 zł)' } }).id === 'sklepb' && !draftTargets(guild(GID)).some((t) => t.id === 'p:sklepb') && !J(filesView(guild(GID))).includes('Bot sklepb'), 'bot na zamówienie: lista tak, generator i pliki nie');
     assert(!simple.includes('pk:all:') && !simple.includes('pk:prep:') && (await run('pk:prep:prosty', { user: JAN })).last.includes('na tickecie') && (await run('pk:prep:brak', { user: JAN })).last.includes('nie ma już w ofercie'), 'paczka bez list i nieistniejąca');
     updateGuild(GID, (gg) => (gg.tickets.zakup = { channelId: 'zakup', guildId: GID, type: 'bot', userId: JAN, openedAt: Date.now(), form: { desc: 'Bot exchange (50 zł)\nCo jeszcze dodać: nic' } }));
     const card = J(ticketMessage(guild(GID).tickets.zakup, { displayAvatarURL: () => 'https://x.pl/a.png' }));
@@ -12080,6 +12512,53 @@ async function packagesTest() {
     const byClient = await run('pk:prept', { user: JAN, channelId: 'zakup' });
     assert(card.includes('pk:prept') && byStaff.payload.flags === V2 && byStaff.payload.allowedMentions.users[0] === JAN && byStaff.last.includes(`<@${JAN}>`) && byStaff.payload.files[0].name === 'formularz-exchange.txt' && byClient.payload.flags === V2_EPHEMERAL && !byClient.payload.allowedMentions.users.length, 'przycisk w tickecie: administracja publicznie, klient u siebie');
     assert((await run('pk:prept', { user: JAN, channelId: 'inny' })).last.includes('tylko w tickecie') && ticketPackage(guild(GID), { type: 'bot', form: { desc: 'własny pomysł' } }).id === 'custom' && !ticketPackage(guild(GID), { type: 'pytanie', form: {} }), 'dobór listy do ticketu');
+
+    // 16b. Grafiki z Discorda: nazwy, .zip, zmniejszanie, stare pliki, profil bota, blokady.
+    put('exchange', ['index.js'], { banery: ['konkurs', 'legit-check'], emotki: ['arrow: strzałka', 'ltc: metoda', 'moneyRain: boost', 'blik'] });
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), Buffer.alloc(60)]);
+    const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(300 * 1024)]);
+    const up = (name, data) => (cdn.set(`https://cdn.discordapp.com/x/${name}`, data), { name, size: data.length, url: `https://cdn.discordapp.com/x/${name}` });
+    const gfxRec = Object.assign(guild(GID).hosting.servers, { 990: { id: 990, identifier: 'gfx1', name: 'Bot z grafiką', userId: JAN, lang: 'nodejs', package: 'exchange', deploy: { status: 'done' }, expiresAt: Date.now() + DAY, suspended: false } })[990];
+    const gfxId = `bt:gfxsubmit:${GID}:990`;
+    const filesOf = () => [...panel.files.keys()].filter((k) => k.startsWith('gfx1:/')).map((k) => k.slice(6)).sort();
+    assert(crc32(Buffer.from('123456789')) === 0xcbf43926 && readZipImages(makeZip([['a/ż.png', png]]))[0][0] === 'a/ż.png', 'własny ZIP');
+    assert((await run(`bt:view:${GID}:990`, { user: ADMIN })).last.includes(`bt:gfx:${GID}:990`) && !(await run(`bt:view:${GID}:990`, { user: JAN })).last.includes('bt:gfx:') && (await run(`bt:gfx:${GID}:990`, { user: JAN })).last.includes('administracja') && (await run(gfxId, { user: JAN, kind: 'modal', uploads: [up('blik.png', png)] })).last.includes('administracja') && (await run(`bt:gfx:${GID}:990`)).modal.includes('"custom_id":"files"'), 'grafiki tylko dla administratora');
+    panel.state.set('gfx1', 'running');
+    panel.files.set('gfx1:/emotki/arrow.gif', gif);
+    panel.files.set('gfx1:/banery/baner-konkurs (1).jpg', png);
+    panel.files.set('gfx1:/config.json', JSON.stringify({ token: tokenA }));
+    const pack = makeZip([['Grafiki/Emotki/Strzałka.png', png], ['Grafiki/Emotki/Litecoin (1).PNG', png], ['Grafiki/banery/Baner Konkurs.png', png], ['Grafiki/moneyrain.gif', gif], ['Grafiki/nieznane.png', png], ['__MACOSX/._arrow.png', png], ['czytaj.txt', png], ['Awatar.png', png], ['Grafiki/blik.png', Buffer.from('to nie obrazek, tylko tekst')]]);
+    const powers = panel.power.length;
+    const sent = await run(gfxId, { kind: 'modal', uploads: [up('grafiki.zip', pack)] });
+    assert(filesOf().join() === 'banery/konkurs.png,config.json,emotki/arrow.png,emotki/ltc.png', `pliki po wgraniu: ${filesOf()}`);
+    assert(['**2/4**', '**1/2**', '`moneyrain.gif`', '`nieznane.png`', '`blik.png`', '**awatar**', 'attachment://brakuje-exchange.txt'].every((t) => sent.last.includes(t)) && String(sent.payload.files[0].attachment).includes('[ ] moneyRain') && !sent.last.includes(tokenA), `wynik: ${sent.last}`);
+    assert(panel.profile.avatar.startsWith('data:image/png;base64,') && !('banner' in panel.profile) && panel.power.length === powers + 1 && panel.power.at(-1).join() === 'gfx1,restart', 'awatar i restart');
+    const phone = await run(gfxId, { kind: 'modal', fields: { names: 'blik, legit-check' }, uploads: [up('IMG_1.png', png), up('IMG_2.jpg', png)] });
+    assert(filesOf().includes('emotki/blik.png') && filesOf().includes('banery/legit-check.png') && phone.last.includes('**3/4**') && phone.last.includes('**2/2**'), 'nazwy podane po kolei');
+    const lib = await loadCanvas();
+    if (lib) {
+      const canvas = lib.createCanvas(700, 700);
+      const px = canvas.getContext('2d');
+      const noise = px.createImageData(700, 700);
+      noise.data.set(randomBytes(noise.data.length)); // szum się nie kompresuje, więc plik jest duży
+      px.putImageData(noise, 0, 0);
+      const big = await canvas.encode('png');
+      const small = await fitImage(big, 'png', 'emote');
+      assert(big.length > gfxLimits.emote && small.resized && small.data.length <= gfxLimits.emote && imageType(small.data) === 'png', 'za duża emotka zmniejszona');
+    }
+    const locked = Buffer.from(makeZip([['arrow.png', png]]));
+    locked.writeUInt16LE(1, locked.indexOf(Buffer.from([0x50, 0x4b, 1, 2])) + 8);
+    const liar = Buffer.from(makeZip([['arrow.png', png]]));
+    liar.writeUInt32LE(gfxLimits.unpacked + 1, liar.indexOf(Buffer.from([0x50, 0x4b, 1, 2])) + 24);
+    for (const [data, words] of [[locked, 'hasło'], [liar, 'Za dużo'], [Buffer.from('PK\x03\x04 uszkodzony'), 'Nie mogę otworzyć']]) assert((await run(gfxId, { kind: 'modal', uploads: [up('zly.zip', data)] })).last.includes(words), `zły .zip: ${words}`);
+    assert((await run(gfxId, { kind: 'modal', uploads: [{ name: 'a.png', size: 1, url: 'https://example.com/a.png' }] })).last.includes('nie ma w Discordzie'), 'pliki tylko z Discorda');
+    const none = (await run(gfxId, { kind: 'modal', uploads: [up('cos.png', png)] })).last;
+    assert(none.includes('NIC NIE WGRANO') && !gfxBusy.size, `nieznany plik niczego nie zmienia: ${none} ${gfxBusy.size}`);
+    panel.failWrite = 1;
+    const viaNode = panel.nodeUploads;
+    await run(gfxId, { kind: 'modal', uploads: [up('blik.png', png)] });
+    assert(panel.nodeUploads === viaNode + 1, 'zapasowa droga przez węzeł');
+    delete guild(GID).hosting.servers[gfxRec.id];
 
     // 17. Prawdziwe pliki paczek: treść po podmianie emoji mieści się w limitach Discorda.
     packagesDir = saved.dir;
@@ -12089,7 +12568,7 @@ async function packagesTest() {
       JSON.stringify(swapEmojiPayload(JSON.parse(J(v))), (k, val) => ((chars += k === 'content' ? val.length : 0), (parts += val && typeof val === 'object' && typeof val.type === 'number' ? 1 : 0), val));
       assert(chars <= 4000 && parts <= 40 && !/[—–]|undefined/.test(J(v)), `${name}: ${chars} znaków, ${parts} elementów`);
     }
-    for (const p of packagesOf(guild(GID))) if (!p.customOnly && !(p.groups.length && p.prepare.length && p.banners.length && p.emotes.length && p.features.every((f) => f.length < 120))) throw new Error(`Test paczek: ${p.id}.json bez pełnej listy funkcji, rzeczy do przygotowania albo nazw plików`);
+    for (const p of packagesOf(guild(GID))) if (!p.customOnly && !(p.groups.length && p.prepare.length && (p.onOrder || (p.banners.length && p.emotes.length)) && p.groups.every((s) => s.tags.length) && p.features.every((f) => f.length < 120))) throw new Error(`Test paczek: ${p.id}.json bez pełnej listy funkcji, rzeczy do przygotowania albo nazw plików`);
     packagesDir = tmp;
   } finally {
     console.error = errorLog;
@@ -12124,10 +12603,12 @@ function packageViewsForTest(g) {
     'klucz brak': moveKeyView(g, '2'), 'klucz jest': moveKeyView({ ...g, moveKeys: { 2: { hash: 'x', at: now } } }, '2'),
     'generator pusty': draftView(g, { userId: null, target: null, plan: null }), generator: draftView(g, { userId: '2', target: 'l:nodejs', plan: '1m' }),
     ceny: pricesView(g), vouchery: vouchersView(g), sprzedaż: salesView(g), pliki: filesView(g),
-    'form voucher': voucherModal([rec]), 'dopisanie licencji': licenseGrantView(), 'form dopisania': licenseGrantModal(g, '2'), 'form nowy voucher': voucherNewModal(), 'form generator': draftModal('p:exchange'), 'form generator hosting': draftModal('l:nodejs'), 'form token': tokenModal('1', rec), 'lista serwerów admina': adminServersView('emoji-skan'), 'form licencja': acceptModal('1', 'TB-AAAA-BBBB'),
+    'form voucher': voucherModal([rec]), 'dopisanie licencji': licenseGrantView(), 'form dopisania': licenseGrantModal(g, '2'), 'form nowy voucher': voucherNewModal(), 'form generator': draftModal('p:exchange'), 'form generator hosting': draftModal('l:nodejs'), 'form token': tokenModal('1', rec), 'form grafiki': graphicsModal('1', rec),
+    'wynik grafik': graphicsResult(rec, { ready: new Map(['a', 'b'].map((n) => [n, { kind: 'emote', name: n }])), unknown: Array(40).fill('x'.repeat(80)), tooBig: Array(20).fill('y'.repeat(80)), broken: Array(20).fill('z'.repeat(80)), resized: Array(30).fill('r'.repeat(60)), repeated: Array(30).fill('q'.repeat(60)) }, { emote: { total: 84, missing: ['blik'] }, banner: { total: 29, missing: [] } }, ['Bot się restartuje.']).components[0], 'lista serwerów admina': adminServersView('emoji-skan'), 'form licencja': acceptModal('1', 'TB-AAAA-BBBB'),
   };
+  for (const e of offerEntries(g)) if (e.items) views[`rodzaje ${e.id}`] = familyView(e);
   for (const p of packagesOf(g)) {
-    views[`paczka ${p.id}`] = packageView(p);
+    views[`paczka ${p.id}`] = packageView(p, Boolean(p.family));
     featurePages(p).forEach((_, n) => (views[`funkcje ${p.id} ${n + 1}`] = packageFeaturesView(p, n + 1)));
     if (p.prepare?.length) views[`przygotuj ${p.id}`] = packagePrepare(p, '2').components[0];
   }

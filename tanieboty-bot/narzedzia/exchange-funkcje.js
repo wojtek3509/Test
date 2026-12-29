@@ -1106,6 +1106,7 @@ async function moreAction(i, g, part, [action, id]) {
     case 'r': return settleAction(i, g, action, id);
     case 'k': return keyAction(i, g, action);
     case 'wer': return verifyAll(i, g);
+    case 'setup': return isAdmin(i.member) ? clearSetup(i, action, true) : replyFail(i, 'Ustawienia zmienia tylko administrator serwera.');
     case 'i': return replyV2(i, action === 'top' ? invitesRanking(g) : invitesView(i.user, g.invites[i.user.id], g));
     case 'dane': return replyV2(i, clientDataView(g, i.user));
     case 'p': return panelAction(i, g, action, id);

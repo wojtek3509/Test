@@ -18,8 +18,10 @@ DUMP = """if (process.argv.includes('--spis')) {
 
 # Różnice, które mają być (paczki są dla innych osób). Każda inna zatrzymuje skrypt.
 GRAFIKI = r'(banery|emotki)/.*\.(png|jpe?g|gif|webp|gitkeep)'
+# Exchange: kanały i role są tylko z /setup, więc nie ma szukania po nazwie ani tworzenia ról (tabela SETUP_FIELDS).
 ZAMIERZONE = {
-    'exchange': {'komendy': r'kwota-klienta stara-topka', 'funkcje': r'importOldTop', 'adresy API': r'https://vaultcord\.win/', 'pliki': GRAFIKI},
+    'exchange': {'komendy': r'kwota-klienta stara-topka', 'funkcje': r'importOldTop|detectBackupBot|ensureRole|mutedRole|verifiedRoleId',
+                 'handlery przycisków, list i okienek': r'kanaly', 'adresy API': r'https://vaultcord\.win/', 'pliki': GRAFIKI},
     'mcshop': {'pliki': GRAFIKI},
 }
 

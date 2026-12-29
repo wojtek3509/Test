@@ -1,7 +1,12 @@
 {
-  "nazwa": "Bot MC Shop",
+  "nazwa": "Bot Shop (Mc)",
   "emoji": "🛒",
-  "opis": "Pełny bot pod sklep Minecraft.",
+  "opis": "Sklep z walutą i itemami z serwerów Minecraft: cenniki trybów, kalkulator, zakup i skup.",
+  "rodzina": "shop",
+  "rodzaj": "Mc",
+  "dawneNazwy": [
+    "Bot MC Shop"
+  ],
   "wersja": "2.0.0",
   "jezyk": "nodejs",
   "ram": 384,
@@ -22,6 +27,15 @@
     {
       "nazwa": "Tickety",
       "emoji": "🎫",
+      "skrot": [
+        "Zakup",
+        "Sprzedaż",
+        "Odbiór nagrody",
+        "Pomoc",
+        "Kategorie wg kwoty",
+        "Limit ticketów",
+        "Zapis rozmów"
+      ],
       "lista": [
         "Zakup, sprzedaż, odbiór nagrody i pomoc, każdy w swojej kategorii",
         "Zakupy dzielone na kategorie według kwoty: od 0, 50, 100, 200 i 500 zł",
@@ -34,6 +48,12 @@
     {
       "nazwa": "Cenniki i skup",
       "emoji": "💰",
+      "skrot": [
+        "Cenniki trybów",
+        "Kalkulator",
+        "Skup itemów",
+        "Metody płatności"
+      ],
       "lista": [
         "Własny tryb, stawka, osobna stawka od 50 zł i jednostka, bez zmian w kodzie",
         "Kalkulator walut liczy z Twoich cenników",
@@ -44,6 +64,12 @@
     {
       "nazwa": "Realizatorzy",
       "emoji": "🤝",
+      "skrot": [
+        "Limity",
+        "Rozliczenia",
+        "Warny",
+        "Urlopy"
+      ],
       "lista": [
         "`/limit`: najwyższa kwota i liczba ticketów naraz",
         "Rozliczenia z procentem od sprzedaży, wpłaty LTC bot sprawdza w sieci",
@@ -54,6 +80,11 @@
     {
       "nazwa": "Legit checki",
       "emoji": "⭐",
+      "skrot": [
+        "Legit checki",
+        "Dzienne LC",
+        "Czy legit"
+      ],
       "lista": [
         "Legit checki z numerem i dzienne podsumowania",
         "Panel **Czy legit** z głosowaniem"
@@ -62,6 +93,14 @@
     {
       "nazwa": "Klienci i nagrody",
       "emoji": "🎁",
+      "skrot": [
+        "Bonusy",
+        "Rangi",
+        "Koło fortuny",
+        "Drop za status",
+        "Zaproszenia",
+        "Konkursy"
+      ],
       "lista": [
         "Bonus za wydaną kwotę: progi i rangi, które bot nadaje sam",
         "Koło fortuny z Twoimi nagrodami i szansami",
@@ -73,6 +112,13 @@
     {
       "nazwa": "Ochrona i serwer",
       "emoji": "🛡️",
+      "skrot": [
+        "Antyspam",
+        "Antylink",
+        "Weryfikacja",
+        "Powitania",
+        "Regulamin"
+      ],
       "lista": [
         "Antyspam z wyciszeniem i logami",
         "Antylink: usuwa zaproszenia na obce serwery, także zapisane na sztuczki",
