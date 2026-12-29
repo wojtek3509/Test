@@ -3,9 +3,10 @@
 // ─── Anty-nuke i anty-raid ─────────────────────────────────────────────
 // Anty-nuke: kto w kilka sekund usuwa / tworzy kanały i role, banuje albo wyrzuca ludzi, traci rangi (albo wylatuje),
 // a usunięte kanały i role wracają. Anty-raid: masowe wejścia są wyrzucane. Ustawienia: /ochrona.
-const OCHRONA = { nuke: false, nukeLimit: 3, nukeCzas: 10, nukeKara: 'rangi', raid: false, raidLimit: 10, raidCzas: 10, raidKara: 'kick', wiekKonta: 0, zaufani: [] };
+const OCHRONA = { nuke: false, nukeLimit: 3, nukeCzas: 10, nukeKara: 'rangi', nukeBot: 'bot', raid: false, raidLimit: 10, raidCzas: 10, raidKara: 'kick', wiekKonta: 0, zaufani: [] };
 const ochronaOf = (g) => ({ ...OCHRONA, ...(g.settings.ochrona ?? {}) });
 const KARY = { rangi: 'zabranie rang', kick: 'wyrzucenie', ban: 'ban' };
+const BOT_KARY = { bot: 'tylko wyrzucenie bota', ...KARY };
 const RAID_MS = 10 * 60_000;
 const NUKE_ACTIONS = new Map([
   [AuditLogEvent.ChannelDelete, 'usunięcie kanału'], [AuditLogEvent.ChannelCreate, 'utworzenie kanału'], [AuditLogEvent.RoleDelete, 'usunięcie roli'], [AuditLogEvent.RoleCreate, 'utworzenie roli'],
@@ -119,8 +120,9 @@ async function onAuditEntry(entry, dg) {
   if (entry.action === AuditLogEvent.BotAdd) {
     const bot = await dg.members.fetch(entry.targetId).catch(() => null);
     const kicked = await bot?.kick('Anty-nuke: bot dodany przez osobę spoza zaufanych').then(() => true).catch(() => false);
+    const punished = o.nukeBot === 'bot' ? null : (await punishAttacker(dg, by, o.nukeBot, 'Anty-nuke: dodanie bota')) ?? 'nie udało się - rola bota musi być nad rolami administracji';
     await alertOwner(dg, actionPanel('Obcy bot', '🤖', [['Bot', `<@${entry.targetId}>`], ['Dodał', `<@${by}>`], ['Co zrobiłem', kicked ? 'wyrzuciłem bota' : 'nie mogę go wyrzucić - podnieś rolę bota wyżej'],
-      ['Zaufane osoby', 'dodajesz je przez `/ochrona zaufany`']], colors.danger, g));
+      punished ? ['Kara dla osoby', punished] : null, ['Zaufane osoby', 'dodajesz je przez `/ochrona zaufany`']].filter(Boolean), colors.danger, g));
   }
   if (list.length < o.nukeLimit && entry.action !== AuditLogEvent.MemberPrune) return false;
   if (now - (nukeDone.get(key) ?? 0) < 30_000) return true;
@@ -178,7 +180,7 @@ function ochronaView(dg, g) {
   const raid = (raidUntil.get(dg.id) ?? 0) > Date.now();
   const state = (on) => (on ? `${emojis.like} **włączony**` : `${emojis.no} **wyłączony**`);
   return plnPanel({ title: 'Ochrona', emoji: '🛡️', g, blocks: [
-    [line(emojis.lockClosed, `**Anty-nuke:** ${state(o.nuke)}`), ['Próg', `${code(o.nukeLimit)} akcji w ${code(`${o.nukeCzas} s`)}`], ['Kara', code(KARY[o.nukeKara])]],
+    [line(emojis.lockClosed, `**Anty-nuke:** ${state(o.nuke)}`), ['Próg', `${code(o.nukeLimit)} akcji w ${code(`${o.nukeCzas} s`)}`], ['Kara', code(KARY[o.nukeKara])], ['Za dodanie bota', code(BOT_KARY[o.nukeBot])]],
     [line(emojis.alert, `**Anty-raid:** ${state(o.raid)}`), ['Próg', `${code(o.raidLimit)} wejść w ${code(`${o.raidCzas} s`)}`], ['Kara', code(KARY[o.raidKara])],
       raid ? ['Tryb raidu', `trwa do ${ts(raidUntil.get(dg.id), 't')}`] : null],
     [line(emojis.calendar, `**Minimalny wiek konta:** ${o.wiekKonta ? code(`${o.wiekKonta} dni`) : code('bez limitu')}`),
@@ -195,7 +197,8 @@ command(
       .addBooleanOption((o) => o.setName('enabled').setDescription('Włączyć?').setRequired(true))
       .addIntegerOption((o) => o.setName('limit').setDescription('Ile takich akcji uruchamia ochronę (domyślnie 3)').setMinValue(2).setMaxValue(20))
       .addIntegerOption((o) => o.setName('seconds').setDescription('W jakim czasie (domyślnie 10 s)').setMinValue(5).setMaxValue(120))
-      .addStringOption((o) => o.setName('punishment').setDescription('Co zrobić z osobą').addChoices({ name: 'Zabierz rangi', value: 'rangi' }, { name: 'Wyrzuć', value: 'kick' }, { name: 'Zbanuj', value: 'ban' })))
+      .addStringOption((o) => o.setName('punishment').setDescription('Co zrobić z osobą').addChoices({ name: 'Zabierz rangi', value: 'rangi' }, { name: 'Wyrzuć', value: 'kick' }, { name: 'Zbanuj', value: 'ban' }))
+      .addStringOption((o) => o.setName('bots').setDescription('Co zrobić z osobą, która doda obcego bota').addChoices({ name: 'Wyrzuć tylko bota', value: 'bot' }, { name: 'Zabierz rangi', value: 'rangi' }, { name: 'Wyrzuć', value: 'kick' }, { name: 'Zbanuj', value: 'ban' })))
     .addSubcommand((s) => s.setName('anty-raid').setDescription('Wyrzucanie osób przy masowych wejściach')
       .addBooleanOption((o) => o.setName('enabled').setDescription('Włączyć?').setRequired(true))
       .addIntegerOption((o) => o.setName('limit').setDescription('Ile wejść uruchamia ochronę (domyślnie 10)').setMinValue(3).setMaxValue(100))
@@ -225,6 +228,7 @@ command(
         o[`${k}Limit`] = i.options.getInteger('limit') ?? o[`${k}Limit`];
         o[`${k}Czas`] = i.options.getInteger('seconds') ?? o[`${k}Czas`];
         o[`${k}Kara`] = i.options.getString('punishment') ?? o[`${k}Kara`];
+        if (k === 'nuke') o.nukeBot = i.options.getString('bots') ?? o.nukeBot;
       }
       if (sub === 'wiek-konta') o.wiekKonta = i.options.getInteger('days');
       if (sub === 'zaufany') {
@@ -282,7 +286,7 @@ const shuffled = (list) => list.map((x) => [Math.random(), x]).sort((a, b) => a[
 
 /** Zwraca true, gdy przejęcie ma poczekać na captchę (odpowiedź już wysłana). */
 async function claimCaptcha(i, g, [key, choice] = []) {
-  if (!g.settings.claimCaptcha) return false;
+  if (!g.settings.claimCaptcha || (g.settings.captchaBypassRoleId && i.member.roles?.cache?.has?.(g.settings.captchaBypassRoleId))) return false;
   const now = Date.now();
   if (key) {
     const c = captchas.get(key);
@@ -510,10 +514,12 @@ async function checkWatch(dg, tk, w) {
 // Publiczna lista osób (także spoza serwera). Karta trafia na kanał z /setup kanaly oszusci, a exchanger widzi ostrzeżenie w tickecie.
 const scamLine = (uid, r) => `> ${emojis.no} × <@${uid}> \`${uid}\` - ${code(r.reason.slice(0, 80))}`;
 const cleanLink = (s) => (isUrl(s) ? s.trim() : null);
+const scamProofs = (r) => [r.proof, ...(r.proofs ?? [])].filter(Boolean);
 function scamCard(uid, r, g) {
   return plnPanel({ title: 'Oszust', emoji: '🚨', g, blocks: [[
     line(emojis.no, `**Osoba:** <@${uid}>${r.name ? ` ${code(r.name)}` : ''}`), line(emojis.lamp, `**ID:** **${code(uid)}**`), line(emojis.bell, `**Powód:** ${code(r.reason)}`),
-    r.proof ? line(emojis.search, `**Dowód:** ${r.proof}`) : null], `> -# ${emojis.arrow} × Dodane ${ts(r.at, 'f')}`] });
+    ...scamProofs(r).map((p, n, all) => line(emojis.search, `**Dowód${all.length > 1 ? ` ${n + 1}` : ''}:** ${p}`))], `> -# ${emojis.arrow} × Dodane ${ts(r.at, 'f')}`],
+  buttons: [new ButtonBuilder().setCustomId(`dod:o:odwolaj:${uid}`).setLabel('ODWOŁAJ SIĘ').setEmoji(emojis.scroll).setStyle(ButtonStyle.Secondary)] });
 }
 function scamListView(g, page = 1) {
   const all = Object.entries(g.scammers).sort((a, b) => b[1].at - a[1].at);
@@ -540,6 +546,29 @@ async function removeScamCard(dg, rec) {
   const ch = rec?.messageId && rec.channelId ? await dg.channels.fetch(rec.channelId).catch(() => null) : null;
   await (await ch?.messages.fetch(rec.messageId).catch(() => null))?.delete().catch(() => {});
 }
+/** Dodaje osobę do listy (karta na kanale, log). Zwraca tekst dla administracji. Dowody z poprzedniego wpisu zostają. */
+async function addScammer(dg, user, { reason, proof = null, by }) {
+  const g = guild(dg.id);
+  const old = g.scammers[user.id];
+  const rec = { name: user.username ?? old?.name ?? null, reason: String(reason).replace(/[`\n]/g, ' ').trim() || 'brak', proof, by: by.id, at: Date.now() };
+  const kept = old ? scamProofs(old).filter((p) => p !== proof).slice(0, proof ? 4 : 5) : [];
+  if (kept.length) rec.proofs = kept;
+  await removeScamCard(dg, old);
+  const ch = g.settings.scamChannelId ? await dg.channels.fetch(g.settings.scamChannelId).catch(() => null) : null;
+  const msg = await ch?.send(v2(scamCard(user.id, rec, g), { allowedMentions: { parse: [] } })).catch(() => null);
+  const gg = updateGuild(dg.id, (x) => { x.scammers[user.id] = { ...rec, messageId: msg?.id ?? null, channelId: msg ? ch.id : null }; });
+  await logTo(dg, 'ochrona', actionPanel('Dodano oszusta', '🚨', [['Osoba', `<@${user.id}> \`${user.id}\``], ['Powód', code(rec.reason)], ['Dodał', `${by}`]], colors.danger, gg));
+  return `<@${user.id}> dodany do listy oszustów${msg ? ` - karta na <#${ch.id}>` : ' (kanał na karty: `/setup kanaly oszusci:#kanał`)'}.`;
+}
+/** Zdejmuje osobę z listy. false = nie było jej tam. */
+async function removeScammer(dg, uid, by) {
+  const rec = guild(dg.id).scammers[uid];
+  if (!rec) return false;
+  const g = updateGuild(dg.id, (x) => { delete x.scammers[uid]; });
+  await removeScamCard(dg, rec);
+  await logTo(dg, 'ochrona', actionPanel('Usunięto z listy oszustów', '🚨', [['Osoba', `<@${uid}> \`${uid}\``], ['Usunął', `${by}`]], colors.success, g));
+  return true;
+}
 command(
   new SlashCommandBuilder().setName('oszusci').setDescription('Lista oszustów').setDMPermission(false)
     .addSubcommand((s) => s.setName('sprawdz').setDescription('Czy osoba jest na liście oszustów')
@@ -560,25 +589,16 @@ command(
     if (sub === 'sprawdz') return replyV2(i, scamCheckView(g, user.id));
     if (!isStaff(i.member, g)) return replyFail(i, 'Tylko administracja.');
     if (sub === 'usun') {
-      const rec = g.scammers[user.id];
-      if (!rec) return replyFail(i, 'Tej osoby nie ma na liście oszustów.');
+      if (!g.scammers[user.id]) return replyFail(i, 'Tej osoby nie ma na liście oszustów.');
       await i.deferReply({ flags: V2_EPHEMERAL });
-      updateGuild(i.guildId, (x) => { delete x.scammers[user.id]; });
-      await removeScamCard(i.guild, rec);
-      await logTo(i.guild, 'ochrona', actionPanel('Usunięto z listy oszustów', '🚨', [['Osoba', `<@${user.id}> \`${user.id}\``], ['Usunął', `${i.user}`]], colors.success, g));
+      await removeScammer(i.guild, user.id, i.user);
       return i.editReply(v2(ok(`<@${user.id}> zdjęty z listy oszustów.`)));
     }
     const link = i.options.getString('proof');
     if (link && !cleanLink(link)) return replyFail(i, 'Dowód musi być linkiem `https://…` albo zdjęciem.');
     await i.deferReply({ flags: V2_EPHEMERAL });
     const file = i.options.getAttachment('image');
-    const rec = { name: user.username, reason: i.options.getString('reason').replace(/[`\n]/g, ' ').trim() || 'brak', proof: cleanLink(link) ?? file?.url ?? null, by: i.user.id, at: Date.now() };
-    await removeScamCard(i.guild, g.scammers[user.id]);
-    const ch = g.settings.scamChannelId ? await i.guild.channels.fetch(g.settings.scamChannelId).catch(() => null) : null;
-    const msg = await ch?.send(v2(scamCard(user.id, rec, g), { allowedMentions: { parse: [] } })).catch(() => null);
-    const gg = updateGuild(i.guildId, (x) => { x.scammers[user.id] = { ...rec, messageId: msg?.id ?? null, channelId: msg ? ch.id : null }; });
-    await logTo(i.guild, 'ochrona', actionPanel('Dodano oszusta', '🚨', [['Osoba', `<@${user.id}> \`${user.id}\``], ['Powód', code(rec.reason)], ['Dodał', `${i.user}`]], colors.danger, gg));
-    return i.editReply(v2(ok(`<@${user.id}> dodany do listy oszustów${msg ? ` - karta na <#${ch.id}>` : ' (kanał na karty: `/setup kanaly oszusci:#kanał`)'}.`)));
+    return i.editReply(v2(ok(await addScammer(i.guild, user, { reason: i.options.getString('reason'), proof: cleanLink(link) ?? file?.url ?? null, by: i.user }))));
   },
 );
 
@@ -592,7 +612,7 @@ const callView = (g, r) => plnPanel({ title: 'Wezwanie moderatora', emoji: '🆘
 buttons: [new ButtonBuilder().setCustomId(`wezw:biore:${r.id}`).setLabel(r.by ? 'ZAJĘTE' : 'ZAJMUJĘ SIĘ').setEmoji(emojis.like).setStyle(ButtonStyle.Secondary).setDisabled(Boolean(r.by))] });
 
 command(
-  new SlashCommandBuilder().setName('wezwij').setDescription('Wezwij moderatora na ten kanał').setDMPermission(false)
+  new SlashCommandBuilder().setName('wezwij-moderatora').setDescription('Wezwij moderatora na ten kanał').setDMPermission(false)
     .addStringOption((o) => o.setName('reason').setDescription('Co się dzieje').setRequired(true).setMinLength(3).setMaxLength(300)),
   async (i) => {
     const g = guild(i.guildId);

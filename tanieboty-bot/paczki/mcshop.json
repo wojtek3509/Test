@@ -17,5 +17,260 @@
     "Antylink i antyspam",
     "Powitania, weryfikacja i regulaminy",
     "Zapis rozmów z ticketów"
+  ],
+  "grupy": [
+    {
+      "nazwa": "Tickety",
+      "emoji": "🎫",
+      "lista": [
+        "Zakup, sprzedaż, odbiór nagrody i pomoc, każdy w swojej kategorii",
+        "Zakupy dzielone na kategorie według kwoty: od 0, 50, 100, 200 i 500 zł",
+        "Przejmowanie przez realizatorów i limit ticketów naraz",
+        "Owner mode: właściciele widzą nowe tickety 30 sekund wcześniej",
+        "`/zmien kwote` przelicza prowizję i walutę w otwartym tickecie",
+        "Zapis rozmowy po zamknięciu"
+      ]
+    },
+    {
+      "nazwa": "Cenniki i skup",
+      "emoji": "💰",
+      "lista": [
+        "Własny tryb, stawka, osobna stawka od 50 zł i jednostka, bez zmian w kodzie",
+        "Kalkulator walut liczy z Twoich cenników",
+        "Panel skupu itemów ze stałymi ofertami",
+        "Panel z metodami płatności"
+      ]
+    },
+    {
+      "nazwa": "Realizatorzy",
+      "emoji": "🤝",
+      "lista": [
+        "`/limit`: najwyższa kwota i liczba ticketów naraz",
+        "Rozliczenia z procentem od sprzedaży, wpłaty LTC bot sprawdza w sieci",
+        "Warny, upomnienia i utrata rangi po trzecim warnie",
+        "Urlopy z kanałem, logami i rolą"
+      ]
+    },
+    {
+      "nazwa": "Legit checki",
+      "emoji": "⭐",
+      "lista": [
+        "Legit checki z numerem i dzienne podsumowania",
+        "Panel **Czy legit** z głosowaniem"
+      ]
+    },
+    {
+      "nazwa": "Klienci i nagrody",
+      "emoji": "🎁",
+      "lista": [
+        "Bonus za wydaną kwotę: progi i rangi, które bot nadaje sam",
+        "Koło fortuny z Twoimi nagrodami i szansami",
+        "Drop za link w statusie",
+        "Zaproszenia z rankingiem i nagrodami, minimalny wiek konta",
+        "Konkursy z ponownym losowaniem"
+      ]
+    },
+    {
+      "nazwa": "Ochrona i serwer",
+      "emoji": "🛡️",
+      "lista": [
+        "Antyspam z wyciszeniem i logami",
+        "Antylink: usuwa zaproszenia na obce serwery, także zapisane na sztuczki",
+        "Weryfikacja przyciskiem albo linkiem, powitania i regulamin",
+        "`/clear` i `/panel` z wyborem panelu z listy"
+      ]
+    }
+  ],
+  "przygotuj": [
+    {
+      "nazwa": "Marka",
+      "emoji": "🏷️",
+      "lista": [
+        "nazwa serwera i emoji, które ma być w bocie",
+        "kolor przewodni w zapisie hex, np. `#5865F2`"
+      ],
+      "pola": [
+        "Nazwa serwera",
+        "Emoji serwera",
+        "Kolor główny (hex)",
+        "Drugi kolor (hex, opcjonalnie)",
+        "Link do serwera Discord"
+      ]
+    },
+    {
+      "nazwa": "Grafiki w jednym .zip",
+      "emoji": "🖼️",
+      "lista": [
+        "logo bez tła i awatar bota, może być GIF",
+        "baner serwera i banery paneli, około 1500 × 500 px",
+        "po jednym banerze na panel, nazwy plików są w formularzu"
+      ],
+      "pola": [
+        "Awatar bota (nazwa pliku)",
+        "Baner serwera (nazwa pliku)"
+      ]
+    },
+    {
+      "nazwa": "Emotki",
+      "emoji": "😀",
+      "lista": [
+        "kwadratowe, 128 × 128 px, bez tła, najlepiej w jednym stylu",
+        "metody płatności, loga trybów i ikony przycisków",
+        "czego nie wyślesz, to bot pokaże jako zwykłe emoji"
+      ],
+      "pola": [
+        "Emotki w osobnym folderze w .zip (tak / nie)"
+      ]
+    },
+    {
+      "nazwa": "Cenniki",
+      "emoji": "💰",
+      "lista": [
+        "tryby, stawki i jednostka, np. ile kasy za 1 zł",
+        "stałe oferty skupu, jeśli skupujesz itemy"
+      ],
+      "pola": [
+        "Cenniki (serwer / tryb - stawka - stawka od 50 zł)",
+        "Oferty skupu (serwer - co - cena)",
+        "Metody płatności i prowizje"
+      ]
+    },
+    {
+      "nazwa": "Nagrody i bonusy",
+      "emoji": "🎁",
+      "lista": [
+        "koło fortuny i drop: nagroda i szansa w procentach",
+        "nagrody za zaproszenia i progi bonusów"
+      ],
+      "pola": [
+        "Koło fortuny (nagroda - %)",
+        "Drop za status (nagroda - %)",
+        "Nagrody za zaproszenia (ile osób - nagroda)",
+        "Bonusy (wydana kwota - % bonusu)"
+      ]
+    },
+    {
+      "nazwa": "Zasady dla realizatorów",
+      "emoji": "🤝",
+      "lista": [
+        "limity i procent do oddania"
+      ],
+      "pola": [
+        "Limity realizatorów (osoba - kwota)",
+        "Ile % oddaje realizator",
+        "Adres LTC do rozliczeń"
+      ]
+    },
+    {
+      "nazwa": "Teksty i reszta",
+      "emoji": "📝",
+      "lista": [
+        "regulamin, stały link `.gg/…` i ID właścicieli"
+      ],
+      "pola": [
+        "Regulamin (plik albo tekst)",
+        "Stały link .gg/",
+        "Link do weryfikacji (jeśli masz)",
+        "Numer ostatniego legit checka",
+        "Discord ID właścicieli"
+      ]
+    }
+  ],
+  "emotki": [
+    "ARROW: ➜",
+    "TAK: ✅",
+    "NIE: ❌",
+    "ANARCHIA: logo serwera, bez pliku brak emotki",
+    "MINESTAR: logo serwera, bez pliku brak emotki",
+    "PYK: logo serwera, bez pliku brak emotki",
+    "DONUT: logo serwera, bez pliku brak emotki",
+    "STRYCHAMC: logo serwera, bez pliku brak emotki",
+    "STRYCHA: logo serwera, bez pliku brak emotki",
+    "YES: ✅",
+    "NO: ❌",
+    "CLOSE: ❌",
+    "LOCK: 🔒",
+    "UNLOCK: 🔓",
+    "SETTINGS: ⚙️",
+    "ADD: ➕",
+    "REMOVE: ➖",
+    "BELL: 🔔",
+    "CLOSED: 🔐",
+    "ZAKUP: 💸",
+    "SPRZEDAZ: 💵",
+    "NAGRODA: 🎁",
+    "POMOC: ❗",
+    "BLIK: 📱",
+    "KODBLIK: 🔢",
+    "PSC: 🔴",
+    "PAYPAL: 🅿️",
+    "MYPSC: 🔵",
+    "LTC: 🪙",
+    "SPARKLE: ✨",
+    "SELLER: 🤝",
+    "CLIENT: 🛒",
+    "MONEY: 💸",
+    "CURRENCY: 💧",
+    "SERVER: 📦",
+    "METHOD: 🔎",
+    "COUNT: 🔢",
+    "AMOUNT: 💰",
+    "DATE: 🗓️",
+    "HEART: 💖",
+    "EDIT: 🛍️",
+    "PLUS50: 💵",
+    "DIAMOND: 💎",
+    "CALC: 💸",
+    "RULES1: 📘",
+    "RULES2: 📦",
+    "RULES3: 💳",
+    "RULES4: 📋",
+    "RULES5: 🛡️",
+    "WARNING: ⚠️",
+    "GIVEAWAY: 🎁",
+    "JOIN: 🎉",
+    "LIST: 📋",
+    "TROPHY: 🏆",
+    "TIMER: ⏰",
+    "PEOPLE: 👥",
+    "CROWN: 👑",
+    "TOP1: 🥇",
+    "TOP2: 🥈",
+    "TOP3: 🥉",
+    "HELLO: 👋",
+    "INVITE: 📩",
+    "PERSON: 👤",
+    "RULES: 📜",
+    "LOVE: 💙",
+    "LEFT: 🚪",
+    "CALENDAR: 📅",
+    "ALERT: ⚠️",
+    "PIN: 📌",
+    "TICKET: ✨",
+    "PAYMENT: 💸",
+    "OFFERS: 📌",
+    "QUESTION: ❓",
+    "WHEEL: 🎡",
+    "DICE: 🎲",
+    "URLOP: 🏖️",
+    "SEARCH: 🔎",
+    "PREV: ◀️",
+    "NEXT: ▶️"
+  ],
+  "banery": [
+    "witamy",
+    "zaproszenia",
+    "konkurs",
+    "czy-legit",
+    "cenniki",
+    "kalkulator",
+    "regulamin",
+    "weryfikacja",
+    "tickety",
+    "sprzedaj",
+    "metody",
+    "kolo-fortuny",
+    "drop",
+    "nagrody"
   ]
 }

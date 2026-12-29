@@ -2,24 +2,386 @@
   "nazwa": "Bot Exchange",
   "emoji": "🔄",
   "opis": "Pełny bot pod wymianę walut i krypto.",
-  "wersja": "2.1.0",
+  "wersja": "2.2.0",
   "jezyk": "nodejs",
   "ram": 384,
   "funkcje": [
-    "Tickety wymiany, middlemana, pomocy, rekrutacji i odwołań",
-    "Prowizje dla każdego kierunku, progi kwot, kalkulator i cennik",
-    "Kursy walut i krypto na żywo, kody QR do portfeli",
+    "Tickety wymiany, middlemana, pomocy, rekrutacji i zgłoszeń oszustów",
+    "Prowizje dla każdego kierunku, minimum na metodę, kalkulator i cennik",
+    "Kursy walut i krypto na żywo, kody QR także z adresu na czacie",
     "Nasłuch LTC i SOL: bot sam wykrywa wpłatę i wypłatę w tickecie",
+    "Kod BLIK i PSC w okienku, które widzi tylko exchanger",
     "Legit checki, auto-LC, opinie i dzienne podsumowania",
-    "Lista oszustów ze sprawdzaniem osoby, blacklista i KYC",
-    "Panel klienta, zapisane dane do wypłat, rangi za kwotę, zniżki",
-    "Panel exchangera: limity, zarobki, rozliczenia, urlopy, normy",
-    "Captcha przy przejmowaniu ticketów",
-    "Upomnienia, warny, kadra i rekrutacja",
+    "Lista oszustów z dowodami i odwołaniami, blacklista i KYC",
+    "Panel klienta, zapisane dane do wypłat, rangi za kwotę, zniżki, VIP",
+    "Panel exchangera i Panel Admina: limity, zarobki, urlopy, normy, warny",
+    "Pierwszeństwo właścicieli, captcha i tickety widoczne według limitu",
+    "Rozliczenia co tydzień z TXID sprawdzanym w sieci LTC",
     "Anty-nuke, anty-raid, antylink i minimalny wiek konta",
-    "Ban, kick, mute, czyszczenie, /nuke i wzywanie moderatora",
     "Konkursy, zaproszenia, propozycje, topki i priorytet",
-    "Powitania, weryfikacja, regulamin i liczniki na kanałach",
-    "Logi, zapis rozmów z ticketów i panel właściciela"
+    "Powitania, weryfikacja, regulaminy, liczniki i statystyki na żywo",
+    "28 paneli, logi, zapis rozmów z ticketów i moderacja"
+  ],
+  "grupy": [
+    {
+      "nazwa": "Tickety",
+      "emoji": "🎫",
+      "lista": [
+        "Osobne kategorie: Wymiana, Pomoc, Middleman, Zarząd, Rekrutacja, Zgłoś oszusta i Odwołania",
+        "Wymiany dzielone na kategorie według kwoty: poniżej 50, od 50, 100, 200 i 500 zł",
+        "`/przejmij`, `/odprzejmij`, `/zamknij`, `/dodaj-osobe`, `/usun-osobe`, `/rename`, `/priorytet`",
+        "`/wezwij` woła klienta na DM, `/wezwij-moderatora` woła administrację",
+        "`/zmien` i `/fee` poprawiają metodę, kwotę i prowizję w otwartym tickecie",
+        "`/kyc` prosi klienta o weryfikację, zależnie od metody płatności",
+        "Kod BLIK i PSC klient wpisuje w okienku, a widzi go **tylko exchanger z tego ticketu**. Kod wysłany na czat przed przejęciem bot usuwa",
+        "Po przejęciu bot pokazuje dane do płatności z przyciskami **Skopiuj dane** i **Kod QR**",
+        "Klient dostaje DM po przejęciu, przypomnienie po 6 godzinach i prośbę o legit checka",
+        "Captcha z emoji przy przejmowaniu (`/captcha`, `/captcha-bypass`)",
+        "Ticket zamyka się sam po legit checku, a zapis rozmowy trafia do logów",
+        "`/autolc`, `/autolc-all`, `/zamknij-wszystkie` i `/ticket-clear` do porządków"
+      ]
+    },
+    {
+      "nazwa": "Kalkulator i prowizje",
+      "emoji": "🧮",
+      "lista": [
+        "Osobna stawka dla każdego kierunku, np. BLIK → LTC",
+        "Inna prowizja od wybranej kwoty (`/prowizje-zmien`) i najniższa prowizja dla każdej metody",
+        "`/prowizje masowo` zmienia wiele stawek naraz, a jednym kliknięciem to cofniesz",
+        "`/prowizje ustawienia`: wszystkie stawki w jednym panelu",
+        "Panele **Prowizje** i **Kalkulator** dla klientów",
+        "Kursy walut i krypto na żywo, z zapasowym źródłem, gdy jedno nie działa"
+      ]
+    },
+    {
+      "nazwa": "Krypto",
+      "emoji": "🪙",
+      "lista": [
+        "Nasłuch LTC i SOL: bot pisze w tickecie, że wpłata albo wypłata doszła",
+        "`/qr` i kod QR przy zapisanych danych",
+        "Automatyczny QR, gdy ktoś wyśle w tickecie adres LTC, BTC, ETH, SOL albo TRON"
+      ]
+    },
+    {
+      "nazwa": "Exchangerzy",
+      "emoji": "🤝",
+      "lista": [
+        "`/ustaw-limit`: najwyższa kwota i liczba ticketów naraz",
+        "Tickety ponad limit są dla exchangera niewidoczne",
+        "Pierwszeństwo właścicieli: przez kilkanaście sekund ticket widzą tylko oni, potem bot woła exchangerów",
+        "Tryb właściciela: wybrane kierunki bot od razu przypisuje Tobie",
+        "Znaczniki w nicku: `[LIMIT]`, `[NO LIMIT]`, `[URLOP]`, `[ZAWIESZONY]`",
+        "Panel exchangera: zarobki, limit, norma, rozliczenia, urlop i dane do płatności",
+        "Powiadomienia na DM o nowych wymianach, od wybranej kwoty",
+        "Warny, upomnienia, zawieszenia, `/lota` i norma zarobków z karą",
+        "`/zarzadzaj` i Panel Admina: wszystko o jednej osobie w jednym miejscu",
+        "Panel **Nasza kadra** odświeża się sam"
+      ]
+    },
+    {
+      "nazwa": "Rozliczenia",
+      "emoji": "💵",
+      "lista": [
+        "`/auto-rozliczenia` wysyła rozliczenia co tydzień o wybranej godzinie",
+        "Exchanger podaje TXID, a bot sprawdza w sieci LTC adres, kwotę i datę wpłaty",
+        "Zmyślone i użyte drugi raz TXID są odrzucane, ostatnie słowo ma właściciel",
+        "`/min-rozliczenia` i osobny procent dla wybranej osoby",
+        "Historia rozliczeń w panelu"
+      ]
+    },
+    {
+      "nazwa": "Legit checki i opinie",
+      "emoji": "⭐",
+      "lista": [
+        "Licznik legit checków i dzienne podsumowania z rekordami",
+        "Panel **Czy legit?** z głosowaniem",
+        "Opinie z oceną w gwiazdkach",
+        "Historia każdej wymiany w logach, razem z kwotą, osobami i wynikiem"
+      ]
+    },
+    {
+      "nazwa": "Klienci",
+      "emoji": "👤",
+      "lista": [
+        "Panel klienta: statystyki, ranga, zapisane dane do wypłat",
+        "Rangi za wymienioną kwotę i zniżki do nich",
+        "Klucz do przeniesienia rangi, gdy klient zmienia konto",
+        "Priorytet VIP dla najlepszych klientów",
+        "Przeniesienie topki klientów z poprzedniego bota"
+      ]
+    },
+    {
+      "nazwa": "Oszuści i blacklista",
+      "emoji": "🚫",
+      "lista": [
+        "`/oszusci`, `/dodaj-dowod` i panel **Sprawdź oszusta**",
+        "Karty z dowodami na kanale i przycisk **Odwołaj się**",
+        "Zgłoszenie oszusta przez ticket, administracja dodaje go jednym kliknięciem",
+        "`/blacklista`: osoba z listy nie otworzy ticketu"
+      ]
+    },
+    {
+      "nazwa": "Ochrona serwera",
+      "emoji": "🛡️",
+      "lista": [
+        "Anty-nuke: zabiera rangi za masowe usuwanie kanałów, ról i bany",
+        "Kara dla osoby, która doda obcego bota",
+        "Anty-raid, minimalny wiek konta i antylink z listą dozwolonych stron",
+        "`/ustawienia` włącza i wyłącza ochronę jednym kliknięciem"
+      ]
+    },
+    {
+      "nazwa": "Społeczność",
+      "emoji": "🎉",
+      "lista": [
+        "Konkursy z ponownym losowaniem",
+        "Zaproszenia z rankingiem i bonusami",
+        "Powitania, pożegnania, propozycje i rekrutacja",
+        "Weryfikacja przyciskiem i `/zweryfikuj-all` dla całego serwera",
+        "Wiadomość przyklejona na dole kanału"
+      ]
+    },
+    {
+      "nazwa": "Statystyki",
+      "emoji": "📊",
+      "lista": [
+        "Liczniki w nazwach kanałów: osoby, klienci, wymiany, kwota, opinie i legit checki",
+        "Panel ze statystykami na żywo: suma, największa wymiana, liczba klientów",
+        "Podsumowania z dnia, 7 i 30 dni oraz rankingi"
+      ]
+    },
+    {
+      "nazwa": "Moderacja",
+      "emoji": "🔨",
+      "lista": [
+        "`/ban`, `/unban`, `/kick`, `/mute`, `/unmute`, `/clear`, `/nuke`",
+        "`/termchat` wysyła wiadomość jako serwer",
+        "Logi każdego działania na osobnych kanałach"
+      ]
+    },
+    {
+      "nazwa": "Panele",
+      "emoji": "🖼️",
+      "lista": [
+        "`/wyslij-panel`: 28 paneli do wyboru z listy, część tekstów zmienisz bez kodu",
+        "Tickety, Wymiany, Middleman i rekrutacja, Zgłoś oszusta, Sprawdź oszusta, Prowizje, Kalkulator, Panel klienta, Panel exchangera, Panel Admina, Rozliczenia, Statystyki, Kadra, Opinie, Zniżki, Weryfikacja, Regulamin, Regulamin exchangerów, Informacja i inne"
+      ]
+    }
+  ],
+  "przygotuj": [
+    {
+      "nazwa": "Marka",
+      "emoji": "🏷️",
+      "lista": [
+        "nazwa serwera i emoji, które ma być w bocie",
+        "kolor przewodni w zapisie hex, np. `#5865F2`"
+      ],
+      "pola": [
+        "Nazwa serwera",
+        "Emoji serwera",
+        "Kolor główny (hex)",
+        "Drugi kolor (hex, opcjonalnie)",
+        "Link do serwera Discord"
+      ]
+    },
+    {
+      "nazwa": "Grafiki w jednym .zip",
+      "emoji": "🖼️",
+      "lista": [
+        "logo bez tła i awatar bota, może być GIF",
+        "baner serwera i banery paneli, około 1500 × 500 px",
+        "po jednym banerze na panel, nazwy plików są w formularzu"
+      ],
+      "pola": [
+        "Awatar bota (nazwa pliku)",
+        "Baner serwera (nazwa pliku)"
+      ]
+    },
+    {
+      "nazwa": "Emotki",
+      "emoji": "😀",
+      "lista": [
+        "kwadratowe, 128 × 128 px, bez tła, najlepiej w jednym stylu",
+        "metody płatności, waluty i ikony przycisków",
+        "czego nie wyślesz, to bot pokaże jako zwykłe emoji"
+      ],
+      "pola": [
+        "Emotki w osobnym folderze w .zip (tak / nie)"
+      ]
+    },
+    {
+      "nazwa": "Prowizje",
+      "emoji": "🧮",
+      "lista": [
+        "tabelka: z czego, na co i ile procent",
+        "najniższa prowizja w złotówkach"
+      ],
+      "pola": [
+        "Prowizje (z czego → na co: %)",
+        "Najniższa prowizja (zł)",
+        "Metody płatności, których nie przyjmujesz",
+        "Ile % prowizji oddaje exchanger",
+        "Od jakiej kwoty rozliczać (zł)",
+        "Dzień i godzina rozliczeń",
+        "Adres LTC do rozliczeń"
+      ]
+    },
+    {
+      "nazwa": "Rangi i zniżki klientów",
+      "emoji": "💎",
+      "lista": [
+        "progi kwot, nazwy rang i zniżka dla każdej"
+      ],
+      "pola": [
+        "Rangi (kwota - nazwa rangi - zniżka %)",
+        "Od jakiej kwoty klient jest VIP"
+      ]
+    },
+    {
+      "nazwa": "Zasady dla exchangerów",
+      "emoji": "🤝",
+      "lista": [
+        "limity, warny, urlopy i norma zarobków"
+      ],
+      "pola": [
+        "Ile ticketów naraz",
+        "Ile dni urlopu w miesiącu (domyślnie 7)",
+        "Norma zarobków w tygodniu i kara",
+        "Ile sekund pierwszeństwa mają właściciele"
+      ]
+    },
+    {
+      "nazwa": "Teksty i reszta",
+      "emoji": "📝",
+      "lista": [
+        "regulamin serwera i regulamin exchangerów",
+        "ID właścicieli i ustalenia do statystyk"
+      ],
+      "pola": [
+        "Regulamin serwera (plik albo tekst)",
+        "Regulamin exchangerów (plik albo tekst)",
+        "Link do weryfikacji / Vaultcord (jeśli masz)",
+        "Liczniki od zera czy od obecnych liczb (jakich)",
+        "Discord ID właścicieli",
+        "Najwyższe limity i kto je ma"
+      ]
+    }
+  ],
+  "emotki": [
+    "hello: powitanie, klient",
+    "arrow: strzałka przed wierszami",
+    "alert: ważne",
+    "newspaper: regulamin, powód, lista",
+    "partnership: realizator, uczestnicy",
+    "discord: Discord",
+    "info: informacja",
+    "tak: reakcja TAK w „Czy legit”",
+    "nie: reakcja NIE w „Czy legit”",
+    "exchange: wymiana",
+    "wallet: portfel, kwota",
+    "folder: przejęty ticket",
+    "pen: wybierz z listy",
+    "pencil: edycja",
+    "brush: ozdoby",
+    "pin: przypięta wiadomość",
+    "menu: menu",
+    "marker: marker",
+    "money: kwota wymiany",
+    "dollar: zarobki",
+    "moneyRain: boost, event",
+    "boxOpen: ticket otwarty",
+    "boxClosed: ticket zamknięty",
+    "boxCart: wysyłka",
+    "trophy: ranking",
+    "puchar: wygrana, realizatorzy",
+    "star: ocena",
+    "gift: nagroda",
+    "confetti: dołącz do konkursu",
+    "calc: kalkulator",
+    "calendar: daty, urlopy",
+    "lamp: porady",
+    "bell: uwaga, dopiski",
+    "announce: ogłoszenia",
+    "announceS: kanały",
+    "link: linki",
+    "mail: zaproszenia",
+    "no: błąd",
+    "banHammer: ban, zamknięcie",
+    "lockOpen: odblokowane",
+    "lockClosed: zablokowane",
+    "trash: usuwanie",
+    "basket: nowa wymiana",
+    "like: gotowe",
+    "dislike: przeciw",
+    "timer: oczekiwanie",
+    "countdown: odliczanie",
+    "crypto: krypto",
+    "diamond: zniżki",
+    "fire: priorytet, rekordy",
+    "rules: regulamin",
+    "stake: Stake",
+    "stopwatch: czas",
+    "bag: torba",
+    "heart: podziękowania",
+    "rocket: 2. miejsce, tydzień",
+    "search: szukaj, pytanie",
+    "",
+    "blik: metoda płatności / waluta",
+    "kodblik: metoda płatności / waluta",
+    "paypal: metoda płatności / waluta",
+    "psc: metoda płatności / waluta",
+    "pscnp: metoda płatności / waluta",
+    "mypsc: metoda płatności / waluta",
+    "skrill: metoda płatności / waluta",
+    "neteller: metoda płatności / waluta",
+    "zen: metoda płatności / waluta",
+    "revolut: metoda płatności / waluta",
+    "vcc: metoda płatności / waluta",
+    "vinted: metoda płatności / waluta",
+    "bank: metoda płatności / waluta",
+    "express: metoda płatności / waluta",
+    "wplatomat: metoda płatności / waluta",
+    "ltc: metoda płatności / waluta",
+    "btc: metoda płatności / waluta",
+    "eth: metoda płatności / waluta",
+    "usdt: metoda płatności / waluta",
+    "usdc: metoda płatności / waluta",
+    "trx: metoda płatności / waluta",
+    "sol: metoda płatności / waluta",
+    "xmr: metoda płatności / waluta",
+    "pln: metoda płatności / waluta",
+    "usd: metoda płatności / waluta",
+    "eur: metoda płatności / waluta"
+  ],
+  "banery": [
+    "witamy",
+    "pozegnania",
+    "zaproszenia",
+    "tickety",
+    "wymiana",
+    "pomoc",
+    "middleman",
+    "rekrutacja",
+    "klient",
+    "legit-check",
+    "konkurs",
+    "blacklista",
+    "opinie",
+    "boosty",
+    "regulamin",
+    "weryfikacja",
+    "kadra",
+    "ogloszenia",
+    "ankieta",
+    "prowizje",
+    "kalkulator",
+    "znizka",
+    "ranking",
+    "exchanger",
+    "logi",
+    "czy-legit",
+    "backup",
+    "dzienne-lc",
+    "propozycja"
   ]
 }

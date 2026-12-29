@@ -19,6 +19,7 @@ import {
   Client,
   ContainerBuilder,
   Events,
+  FileBuilder,
   GatewayIntentBits,
   LabelBuilder,
   MessageFlags,
@@ -1465,6 +1466,7 @@ function ticketMessage(ticket, user) {
   text(b, [`### ${t.emoji} ${x} ${t.label}`, ...answers].join('\n'));
   sep(b);
   const buttons = [new ButtonBuilder().setCustomId('tk:close').setLabel('Zamknij (admin)').setEmoji('🔒').setStyle(ButtonStyle.Primary)];
+  if (ticket.guildId && ticketPackage(guild(ticket.guildId), ticket)) buttons.push(new ButtonBuilder().setCustomId('pk:prept').setLabel('Co przygotować').setEmoji('📦').setStyle(ButtonStyle.Secondary));
   // Zakup ręczny hostingu: staff potwierdza płatność, a bot sam tworzy (albo przedłuża) serwer.
   if (ticket.type === 'hosting' && ticket.form.lang && !ticket.hostingServerId && !hostingLanguages[ticket.form.lang]?.manualOnly) {
     buttons.unshift(
@@ -7490,6 +7492,12 @@ const packageDefaults = {
     emoji: '✏️',
     about: 'Masz inny pomysł? Zrobimy bota od zera pod Twój serwer.',
     features: ['Funkcje i wygląd dokładnie pod Ciebie', 'Wycena przed rozpoczęciem pracy', 'Pomoc przy uruchomieniu'],
+    prepare: [
+      { name: 'Pomysł', emoji: '💡', list: ['co bot ma robić, najlepiej w punktach', 'przykłady botów albo zrzuty ekranu, które Ci się podobają'], fields: ['Co bot ma robić', 'Przykłady i linki', 'Na kiedy bot jest potrzebny', 'Budżet'] },
+      { name: 'Marka', emoji: '🏷️', list: ['nazwa serwera, emoji i kolor przewodni w zapisie hex'], fields: ['Nazwa serwera', 'Emoji serwera', 'Kolor główny (hex)', 'Link do serwera Discord'] },
+      { name: 'Grafiki', emoji: '🖼️', list: ['logo bez tła, awatar bota i banery, wszystko w jednym .zip', 'nie masz grafik? Napisz, ustalimy to na tickecie'], fields: ['Awatar bota (nazwa pliku)', 'Banery (nazwy plików)'] },
+      { name: 'Serwer', emoji: '👥', list: ['kto ma mieć dostęp do komend i jakie role już masz'], fields: ['Discord ID właścicieli', 'Role administracji'] },
+    ],
     customOnly: true,
   },
 };
@@ -7497,6 +7505,14 @@ const PACKAGE_MEMORY = 384; // MB RAM dla serwera z paczką (instalacja bibliote
 
 const isPackageId = (id) => /^[a-z0-9_-]{1,30}$/.test(id);
 const packageZip = (id) => join(packagesDir, `${id}.zip`);
+
+const textList = (v, n, max) => (Array.isArray(v) ? v : []).slice(0, n).map((t) => String(t).slice(0, max));
+/** Sekcje z pliku paczki: „grupy” (wszystkie funkcje) i „przygotuj” (co ma wysłać klient, „pola” trafiają do formularza). */
+const packageSections = (v) =>
+  (Array.isArray(v) ? v : [])
+    .slice(0, 20)
+    .map((s) => ({ name: String(s?.nazwa ?? '').slice(0, 60), emoji: String(s?.emoji ?? '📌'), list: textList(s?.lista, 12, 240), fields: textList(s?.pola, 15, 100) }))
+    .filter((s) => s.name && s.list.length);
 
 /** Paczki: opisy z kodu + pliki paczki/<id>.json. */
 function packageCatalog() {
@@ -7517,6 +7533,10 @@ function packageCatalog() {
           memory: Number(d.ram) || PACKAGE_MEMORY,
           version: d.wersja ? String(d.wersja).slice(0, 20) : null,
           price: d.cena ?? null,
+          groups: packageSections(d.grupy),
+          prepare: packageSections(d.przygotuj),
+          banners: textList(d.banery, 100, 100),
+          emotes: textList(d.emotki, 200, 100),
         };
       } catch (err) {
         warnOnce(`paczka:${id}`, `⚠️ Paczka ${file}: ${err.message}`);
@@ -7906,6 +7926,7 @@ function botsPanel(g, logo) {
   );
   sep(b);
   text(b, [`### 📦 ${x} Oferta`, ...list.map((p) => row(`${p.emoji} ${p.name}`, `\`${priceLabel(p)}\``))].join('\n'));
+  text(b, `-# 💡 ${x} Boty mają więcej funkcji, niż widać w skrócie. Pytaj śmiało na tickecie!`);
   text(b, `-# 🖥️ ${x} Hosting bota od ${hostingPlans[0][1]} za ${hostingPlans[0][3]} dni. Start, restart i przedłużenie masz pod ręką w panelu klienta.`);
   banner(b, bannerUrl(g, 'boty'));
   sep(b);
@@ -7925,15 +7946,104 @@ function botsPanel(g, logo) {
   return b;
 }
 
+/** Wszystkie funkcje paczki podzielone na strony: sekcja zawsze w całości, strona do ok. 2400 znaków. */
+function featurePages(p) {
+  const pages = [];
+  for (const s of p.groups ?? []) {
+    const block = [`### ${s.emoji} ${x} ${s.name}`, ...s.list.map(point)].join('\n');
+    const last = pages.at(-1);
+    if (last && last.length + block.length < 2400) pages[pages.length - 1] = `${last}\n${block}`;
+    else pages.push(block);
+  }
+  return pages;
+}
+
 function packageView(p) {
   const b = box();
+  const pages = featurePages(p).length;
   text(b, [title(p.name, p.emoji), p.about ? `>>> ${p.about}` : null].filter(Boolean).join('\n'));
   sep(b);
   text(b, [`### 📋 ${x} Co potrafi`, ...p.features.map((f) => point(f)), '', row('💰 Cena', `\`${priceLabel(p)}\``), p.customOnly ? null : point('Bota stawiamy, uruchamiamy i trzymamy na naszym hostingu.')].filter((l) => l !== null).join('\n'));
   sep(b);
-  b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId(`pk:buy:${p.id}`).setLabel('Zamów').setEmoji('🛒').setStyle(ButtonStyle.Success)));
+  text(
+    b,
+    [
+      p.customOnly ? null : `-# ℹ️ ${x} Nie wszystko się tu zmieściło. Masz pytanie albo chcesz coś dodać? Otwórz ticket.`,
+      p.prepare?.length ? `-# 📦 ${x} Listę rzeczy do przygotowania masz pod przyciskiem, dostaniesz ją też na tickecie.` : null,
+    ].filter(Boolean).join('\n') || `-# ℹ️ ${x} Masz pytanie? Otwórz ticket.`,
+  );
+  const button = (id, label, emoji, look) => b.addActionRowComponents((r) => r.setComponents(new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(look)));
+  button(`pk:buy:${p.id}`, p.customOnly ? 'Kliknij, aby zamówić swojego bota!' : 'Kliknij, aby zakupić tego bota!', '🛒', ButtonStyle.Success);
+  if (pages) button(`pk:all:${p.id}:1`, `Wszystkie funkcje (${pages} str.)`, '📋', ButtonStyle.Secondary);
+  if (p.prepare?.length) button(`pk:prep:${p.id}`, 'Co przygotować', '📦', ButtonStyle.Secondary);
+  sep(b);
   footer(b);
   return b;
+}
+
+/** „Wszystkie funkcje”: jedna strona, strzałki i powrót do opisu bota. */
+function packageFeaturesView(p, page = 1) {
+  const pages = featurePages(p);
+  const n = Math.min(Math.max(Math.trunc(Number(page)) || 1, 1), pages.length || 1);
+  const b = box();
+  text(b, [title(p.name, p.emoji), `-# 📋 ${x} Wszystkie funkcje, strona ${n} z ${pages.length || 1}`].join('\n'));
+  sep(b);
+  text(b, pages[n - 1] ?? p.features.map(point).join('\n'));
+  sep(b);
+  if (pages.length > 1) {
+    b.addActionRowComponents((r) =>
+      r.setComponents(
+        new ButtonBuilder().setCustomId(`pk:all:${p.id}:${n - 1}`).setLabel('Poprzednia').setEmoji('⬅️').setStyle(ButtonStyle.Primary).setDisabled(n <= 1),
+        new ButtonBuilder().setCustomId(`pk:all:${p.id}:${n + 1}`).setLabel('Następna').setEmoji('➡️').setStyle(ButtonStyle.Primary).setDisabled(n >= pages.length),
+      ),
+    );
+  }
+  b.addActionRowComponents((r) =>
+    r.setComponents(
+      new ButtonBuilder().setCustomId(`pk:info:${p.id}`).setLabel('Wróć do opisu').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`pk:buy:${p.id}`).setLabel(p.customOnly ? 'Zamów' : 'Kup tego bota').setEmoji('🛒').setStyle(ButtonStyle.Success),
+    ),
+  );
+  footer(b);
+  return b;
+}
+
+/** Formularz .txt do wypełnienia: pola z każdej sekcji i nazwy plików z grafikami. */
+function packageForm(p) {
+  const plain = (t) => String(t).replace(/[*`]/g, '');
+  const line = '='.repeat(46);
+  const names = (label, info, list) => (list?.length ? ['', line, label, line, info, '', ...list.map((n) => `[ ] ${n}`)] : []);
+  return [
+    `FORMULARZ - ${p.name.toUpperCase()}`,
+    `${brand.name} - wypełnij to, co wiesz. Resztę ustalimy na tickecie.`,
+    'Nie wpisuj tu tokenów, haseł ani kluczy.',
+    ...p.prepare.flatMap((s, k) => ['', line, `${k + 1}. ${s.name.toUpperCase()}`, line, ...s.list.map((t) => `- ${plain(t)}`), '', ...s.fields.flatMap((f) => [`${f}:`, ''])]),
+    ...names('BANERY PANELI', 'Nazwij plik tak jak na liście, np. konkurs.png. Zaznacz [x], co wysyłasz.', p.banners),
+    ...names('EMOTKI', 'Nazwij plik tak jak na liście (przed dwukropkiem). Po dwukropku jest opis. Zaznacz [x], co wysyłasz.', p.emotes),
+    '',
+  ].join('\n');
+}
+
+/** „Co przygotować”: lista i formularz w pliku. Zwraca całą treść wiadomości (kontener + plik). */
+function packagePrepare(p, userId = null) {
+  const name = `formularz-${p.id}.txt`;
+  const b = box();
+  text(b, [title('Co przygotować', '📦'), `-# ${p.emoji} ${x} ${p.name}`, `>>> ${userId ? `<@${userId}>, poniżej` : 'Poniżej'} masz listę rzeczy, które przydadzą nam się do ustawienia bota. Im szybciej je dostaniemy, tym szybciej bot ruszy.\nWypełnij formularz z pliku na dole i wyślij go na tickecie razem z grafikami.`].join('\n'));
+  sep(b);
+  text(b, p.prepare.map((s) => [`### ${s.emoji} ${x} ${s.name}`, ...s.list.map(point)].join('\n')).join('\n'));
+  sep(b);
+  b.addFileComponents(new FileBuilder().setURL(`attachment://${name}`));
+  text(b, `-# 🔒 ${x} Nigdy nie wysyłaj nam tokenów ani haseł. Nie masz czegoś z listy? Napisz, pomożemy.`);
+  footer(b);
+  return { components: [b], files: [new AttachmentBuilder(Buffer.from(packageForm(p), 'utf8'), { name })], allowedMentions: { users: userId ? [userId] : [], parse: [] } };
+}
+
+/** Paczka zamówiona w tickecie: opis zaczyna się od nazwy bota (wpisuje ją przycisk zakupu). Inny opis = bot na zamówienie. */
+function ticketPackage(g, ticket) {
+  if (ticket?.type !== 'bot') return null;
+  const desc = String(ticket.form?.desc ?? '').trim().toLowerCase();
+  const list = packagesOf(g).filter((p) => p.prepare?.length);
+  return list.find((p) => !p.customOnly && desc.startsWith(p.name.toLowerCase())) ?? list.find((p) => p.customOnly) ?? null;
 }
 
 const clientOptions = [
@@ -8506,16 +8616,27 @@ async function routeClient(i, action) {
   if (action === 'keysubmit') return onMoveKeySubmit(i);
 }
 
-async function routePackages(i, action, id) {
+async function routePackages(i, action, id, page) {
   const g = guild(i.guildId);
   if (action === 'show') {
     const p = packageOf(g, i.values[0]);
     await replyV2(i, p && !p.hidden ? packageView(p) : fail('Tego bota nie ma już w ofercie.'));
     return resetPanel(i, 'boty');
   }
-  if (action === 'buy') {
+  // Przycisk w tickecie: administracja wysyła listę na kanał (klient dostaje ping), klient widzi ją tylko u siebie.
+  if (action === 'prept') {
+    const ticket = g.tickets[i.channelId];
+    const p = ticketPackage(g, ticket);
+    if (!p) return replyV2(i, fail('Ten przycisk działa tylko w tickecie z zamówieniem bota.'));
+    const staff = isStaff(i.member, g.settings) && i.user.id !== ticket.userId;
+    return i.reply({ ...packagePrepare(p, staff ? ticket.userId : null), flags: staff ? V2 : V2_EPHEMERAL });
+  }
+  if (['all', 'info', 'prep', 'buy'].includes(action)) {
     const p = packageOf(g, id);
     if (!p || p.hidden) return replyV2(i, fail('Tego bota nie ma już w ofercie.'));
+    if (action === 'info') return i.update({ components: [packageView(p)] });
+    if (action === 'all') return i.update({ components: [packageFeaturesView(p, page)] });
+    if (action === 'prep') return p.prepare?.length ? i.reply({ ...packagePrepare(p), flags: V2_EPHEMERAL }) : replyV2(i, fail('Listę dostaniesz na tickecie.'));
     return onTicketSelect(i, 'bot', p.customOnly ? {} : { desc: `${p.name} (${priceLabel(p)})\nCo jeszcze dodać: `, budget: p.price ? String(plnNumber(p.price)) : null });
   }
 }
@@ -8952,7 +9073,7 @@ async function route(i) {
   if (scope === 'li') return routeLicenses(i, action, arg, i.customId.split(':')[3]);
   if (!i.inGuild()) return;
   if (scope === 'kl') return routeClient(i, action);
-  if (scope === 'pk') return routePackages(i, action, arg);
+  if (scope === 'pk') return routePackages(i, action, arg, i.customId.split(':')[3]);
   if (scope === 'am') return routeAdmin(i, action, arg);
   if (scope === 'sh') return routeShop(i, action);
 
@@ -11686,11 +11807,11 @@ async function packagesTest() {
     channels: { fetch: async () => null },
     users: { fetch: async (id) => ({ id, username: `user${id}`, bot: id === '99', send: async (p) => (closedDm.has(id) ? Promise.reject(new Error('DM')) : (dms.push([id, J(p.components[0])]), {})) }) },
   };
-  const run = async (customId, { user = ADMIN, admin = user === ADMIN, values, fields = {}, selects = {}, kind = values ? 'select' : 'button', dm = false } = {}) => {
+  const run = async (customId, { user = ADMIN, admin = user === ADMIN, values, fields = {}, selects = {}, kind = values ? 'select' : 'button', dm = false, channelId = null } = {}) => {
     const out = { shown: [], modal: null };
-    const show = async (p) => void out.shown.push(J(p.components[0]));
+    const show = async (p) => void (out.shown.push(J(p.components[0])), (out.payload = p));
     const i = {
-      customId, values, client, user: { id: user, username: `user${user}` },
+      customId, values, client, channelId, user: { id: user, username: `user${user}` },
       guildId: dm ? null : GID, guild: dm ? null : { id: GID },
       member: dm ? null : { permissions: { has: () => admin }, roles: { cache: new Set() } },
       inGuild: () => !dm, inCachedGuild: () => !dm, isRepliable: () => true,
@@ -11934,6 +12055,42 @@ async function packagesTest() {
       const json = JSON.stringify(v.toJSON(), (k, x) => ((chars += k === 'content' ? x.length : 0), x));
       assert(chars <= 4000 && !/[—–]/.test(json), `${name}: ${chars} znaków, bez długich myślników`);
     }
+
+    // 16. Oferta: zakup, wszystkie funkcje ze stronami i „Co przygotować” z formularzem.
+    updateGuild(GID, (gg) => Object.assign(gg.settings, { packages: {}, categoryId: 'kategoria', maxOpen: 5 }));
+    const long = (n) => Array.from({ length: 9 }, (_, k) => `Funkcja ${n}.${k} ${'x'.repeat(100)}`);
+    put('exchange', ['index.js'], { grupy: [1, 2, 3, 4].map((n) => ({ nazwa: `Grupa ${n}`, emoji: '🎫', lista: long(n) })), przygotuj: [{ nazwa: 'Marka', emoji: '🏷️', lista: ['nazwa `serwera`'], pola: ['Nazwa serwera'] }], banery: ['konkurs'], emotki: ['arrow: strzałka'] });
+    put('prosty', ['index.js']);
+    const offer = await run('pk:show', { user: JAN, values: ['exchange'] });
+    const total = featurePages(packageOf(guild(GID), 'exchange')).length;
+    assert(total > 1 && ['Kliknij, aby zakupić tego bota!', `Wszystkie funkcje (${total} str.)`, 'Co przygotować', 'pk:buy:exchange', 'pk:all:exchange:1', 'pk:prep:exchange'].every((t) => offer.last.includes(t)) && !/portfolio/i.test(offer.last), 'przyciski pod opisem bota');
+    assert((await run('pk:buy:exchange', { user: JAN })).modal?.includes('Bot exchange'), 'zakup otwiera formularz z nazwą bota');
+    const all = [];
+    for (let n = 1; n <= total; n++) all.push((await run(`pk:all:exchange:${n}`, { user: JAN })).last);
+    assert([1, 2, 3, 4].every((n) => long(n).every((f) => all.join('').includes(f))) && all[0].includes(`strona 1 z ${total}`) && (await run('pk:all:exchange:99', { user: JAN })).last === all.at(-1) && (await run('pk:info:exchange', { user: JAN })).last === offer.last, 'wszystkie funkcje na stronach');
+    const prep = await run('pk:prep:exchange', { user: JAN });
+    const sheet = prep.payload.files[0];
+    const sheetText = String(sheet.attachment);
+    assert(sheet.name === 'formularz-exchange.txt' && prep.last.includes('attachment://formularz-exchange.txt') && prep.payload.flags === V2_EPHEMERAL && ['Nazwa serwera:', '[ ] konkurs', '[ ] arrow: strzałka', '- nazwa serwera\n', 'Nie wpisuj tu tokenów'].every((t) => sheetText.includes(t)), 'co przygotować: lista i formularz w pliku');
+    const simple = (await run('pk:show', { user: JAN, values: ['prosty'] })).last;
+    assert(!simple.includes('pk:all:') && !simple.includes('pk:prep:') && (await run('pk:prep:prosty', { user: JAN })).last.includes('na tickecie') && (await run('pk:prep:brak', { user: JAN })).last.includes('nie ma już w ofercie'), 'paczka bez list i nieistniejąca');
+    updateGuild(GID, (gg) => (gg.tickets.zakup = { channelId: 'zakup', guildId: GID, type: 'bot', userId: JAN, openedAt: Date.now(), form: { desc: 'Bot exchange (50 zł)\nCo jeszcze dodać: nic' } }));
+    const card = J(ticketMessage(guild(GID).tickets.zakup, { displayAvatarURL: () => 'https://x.pl/a.png' }));
+    const byStaff = await run('pk:prept', { channelId: 'zakup' });
+    const byClient = await run('pk:prept', { user: JAN, channelId: 'zakup' });
+    assert(card.includes('pk:prept') && byStaff.payload.flags === V2 && byStaff.payload.allowedMentions.users[0] === JAN && byStaff.last.includes(`<@${JAN}>`) && byStaff.payload.files[0].name === 'formularz-exchange.txt' && byClient.payload.flags === V2_EPHEMERAL && !byClient.payload.allowedMentions.users.length, 'przycisk w tickecie: administracja publicznie, klient u siebie');
+    assert((await run('pk:prept', { user: JAN, channelId: 'inny' })).last.includes('tylko w tickecie') && ticketPackage(guild(GID), { type: 'bot', form: { desc: 'własny pomysł' } }).id === 'custom' && !ticketPackage(guild(GID), { type: 'pytanie', form: {} }), 'dobór listy do ticketu');
+
+    // 17. Prawdziwe pliki paczek: treść po podmianie emoji mieści się w limitach Discorda.
+    packagesDir = saved.dir;
+    for (const [name, v] of Object.entries(packageViewsForTest(guild('emoji-skan'))).filter(([n]) => /^(paczka|funkcje|przygotuj) /.test(n))) {
+      let chars = 0;
+      let parts = 0;
+      JSON.stringify(swapEmojiPayload(JSON.parse(J(v))), (k, val) => ((chars += k === 'content' ? val.length : 0), (parts += val && typeof val === 'object' && typeof val.type === 'number' ? 1 : 0), val));
+      assert(chars <= 4000 && parts <= 40 && !/[—–]|undefined/.test(J(v)), `${name}: ${chars} znaków, ${parts} elementów`);
+    }
+    for (const p of packagesOf(guild(GID))) if (!p.customOnly && !(p.groups.length && p.prepare.length && p.banners.length && p.emotes.length && p.features.every((f) => f.length < 120))) throw new Error(`Test paczek: ${p.id}.json bez pełnej listy funkcji, rzeczy do przygotowania albo nazw plików`);
+    packagesDir = tmp;
   } finally {
     console.error = errorLog;
     console.warn = warnLog;
@@ -11969,7 +12126,11 @@ function packageViewsForTest(g) {
     ceny: pricesView(g), vouchery: vouchersView(g), sprzedaż: salesView(g), pliki: filesView(g),
     'form voucher': voucherModal([rec]), 'dopisanie licencji': licenseGrantView(), 'form dopisania': licenseGrantModal(g, '2'), 'form nowy voucher': voucherNewModal(), 'form generator': draftModal('p:exchange'), 'form generator hosting': draftModal('l:nodejs'), 'form token': tokenModal('1', rec), 'lista serwerów admina': adminServersView('emoji-skan'), 'form licencja': acceptModal('1', 'TB-AAAA-BBBB'),
   };
-  for (const p of packagesOf(g)) views[`paczka ${p.id}`] = packageView(p);
+  for (const p of packagesOf(g)) {
+    views[`paczka ${p.id}`] = packageView(p);
+    featurePages(p).forEach((_, n) => (views[`funkcje ${p.id} ${n + 1}`] = packageFeaturesView(p, n + 1)));
+    if (p.prepare?.length) views[`przygotuj ${p.id}`] = packagePrepare(p, '2').components[0];
+  }
   for (const state of [null, { state: 'running', memory: 90, uptime: 60_000 }, { state: 'offline', memory: 0, uptime: 0 }]) views[`sterowanie ${state?.state}`] = botControlView('emoji-skan', rec, state, 'Notatka');
   views['sterowanie admin'] = botControlView('emoji-skan', rec, null, null, true);
   views['sterowanie blokada'] = botControlView('emoji-skan', { ...rec, suspended: true }, null);

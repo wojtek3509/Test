@@ -329,7 +329,7 @@ const DEFAULT_AMOUNT_RANKS = idPairs(clientConfig.rangiKwoty);
     s = s.replace('46009', '12345').replace('46010', '12346').replace('**`46 009`**', '**`12 345`**')
     s = rep(s, '} ** MINIMALNA', '} **MINIMALNA')
     s = s.replace('PLN EXCHANGE', 'EXCHANGE').replace('PLN Exchange', 'Exchange').replace("?? 'plnexchange'", "?? 'serwer'").replace('plnexchange', 'twoj-link')
-    open(p, 'w').write(plain_dashes(s))
+    open(p, 'w').write(exchange_more(plain_dashes(s)))
     shutil.rmtree(os.path.join(d, 'banery'), ignore_errors=True)
     names = [f'{k}: {v[1]}' for k, v in EXCHANGE_EMOJI.items()]
     folder_list(d, 'emotki', 'Wrzuć tu własne emotki. Nazwa pliku = nazwa z listy, np. exchange.png albo arrow.gif (max 256 KB).\nBez pliku bot używa zwykłego emoji. Po wgraniu zrestartuj bota.',
@@ -341,7 +341,7 @@ const DEFAULT_AMOUNT_RANKS = idPairs(clientConfig.rangiKwoty);
 def exchange_extras(s):
     """Funkcje ponad oryginał: ochrona, QR, nasłuch wypłat, lista oszustów, wezwania, /nuke, captcha (narzedzia/exchange-dodatki.js)."""
     s = rep(s, "import { createHash } from 'node:crypto';\n", "import { createHash } from 'node:crypto';\nimport { deflateSync } from 'node:zlib';\nimport qrcode from 'qrcode-generator';\n")
-    s = rep(s, '// ═══ INTERAKCJE (przyciski, menu, modale) ═', snippet('exchange-dodatki.js') + '// ═══ INTERAKCJE (przyciski, menu, modale) ═')
+    s = rep(s, '// ═══ INTERAKCJE (przyciski, menu, modale) ═', snippet('exchange-dodatki.js') + snippet('exchange-funkcje.js') + '// ═══ INTERAKCJE (przyciski, menu, modale) ═')
     head = "  const [ns, action, ...rest] = i.customId.split(':');\n  const g = guild(i.guildId);\n"
     s = rep(s, "async function handleComponent(i) {\n" + head, "async function handleComponent(i) {\n" + head + "  if (EXTRA_NS.has(ns) || (ns === 'dane' && action === 'qr')) return extraComponent(i, g, ns, action, rest);\n")
     s = rep(s, "async function handleModal(i) {\n" + head, "async function handleModal(i) {\n" + head + "  if (ns === 'osz') return extraModal(i, g);\n")
@@ -362,16 +362,16 @@ def exchange_extras(s):
     s = rep(s, "  startDailyLcTimer(c);\n", "  setInterval(() => tickWatch(c).catch((e) => console.error('Nasłuch wypłat:', e.message)), 60_000);\n  startDailyLcTimer(c);\n")
     s = rep(s, "  if (g.settings.leaveChannelId) {", "  if (raidKicked.delete(member.id)) return;\n  if (g.settings.leaveChannelId) {")
     s = rep(s, "  await run(m, `${powod} • ${i.user.tag}`);\n", "  await run(m, `${powod} • ${i.user.tag}`);\n  if (kind === 'Ban' || kind === 'Kick') countAction(i, kind === 'Ban' ? AuditLogEvent.MemberBanAdd : AuditLogEvent.MemberKick, m.id);\n")
-    # Kto widzi nowe komendy: /wezwij i /qr wszyscy, /oszusci exchangerzy i administracja (klienci mają panel).
-    s = rep(s, "const PUBLIC_COMMANDS = new Set(['termchat']);", "const PUBLIC_COMMANDS = new Set(['termchat', 'wezwij', 'qr']);")
-    s = rep(s, "'odprzejmij', 'kyc']);", "'odprzejmij', 'kyc', 'oszusci']);")
+    # Kto widzi nowe komendy: /wezwij-moderatora i /qr wszyscy, komendy ticketów i /oszusci exchangerzy i administracja (klienci mają panel).
+    s = rep(s, "const PUBLIC_COMMANDS = new Set(['termchat']);", "const PUBLIC_COMMANDS = new Set(['termchat', 'wezwij-moderatora', 'qr']);")
+    s = rep(s, "'odprzejmij', 'kyc']);", "'odprzejmij', 'kyc', 'oszusci', 'przejmij', 'wezwij', 'dodaj-osobe', 'usun-osobe']);")
     # Panele, logi, ustawienia.
     s = rep(s, "  znizka: { name: 'Wylosuj zniżkę', view: (g) => znizkaPanelView(g) },\n", "  znizka: { name: 'Wylosuj zniżkę', view: (g) => znizkaPanelView(g) },\n  oszusci: { name: 'Sprawdź oszusta', view: (g) => oszusciPanelView(g) },\n")
     s = rep(s, "  ['fixy', 'Fixy'],", "  ['ochrona', 'Logi ochrony i moderacji'], ['fixy', 'Fixy'],")
     s = rep(s, "security: ['logisecurity']", "security: ['logisecurity'], ochrona: ['logiochron', 'logimoderac']")
     # „logi security” zostają wyciszone jak w oryginale - trafiają na kanał „ochrona”, dopiero gdy ktoś go ustawi.
     s = rep(s, "  if (MUTED_LOGS.has(kind)) return false;\n", "  if (kind === 'security') kind = 'ochrona';\n  if (MUTED_LOGS.has(kind)) return false;\n")
-    s = rep(s, "      .addChannelOption((o) => o.setName('upomnienia')", "      .addChannelOption((o) => o.setName('oszusci').setDescription('Karty z listy oszustów').addChannelTypes(ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('wezwania').setDescription('Wezwania moderatora (/wezwij)').addChannelTypes(ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('upomnienia')")
+    s = rep(s, "      .addChannelOption((o) => o.setName('upomnienia')", "      .addChannelOption((o) => o.setName('oszusci').setDescription('Karty z listy oszustów').addChannelTypes(ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('wezwania').setDescription('Wezwania moderatora (/wezwij-moderatora)').addChannelTypes(ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('upomnienia')")
     s = rep(s, "upomnienia: 'staffWarnChannelId',", "upomnienia: 'staffWarnChannelId', oszusci: 'scamChannelId', wezwania: 'wezwaniaChannelId',")
     s = rep(s, "    .addSubcommand((s) => s.setName('ping')", """    .addSubcommand((s) => s.setName('captcha').setDescription('Captcha przy przejmowaniu ticketów')
       .addBooleanOption((o) => o.setName('wlaczona').setDescription('Włączyć?').setRequired(true)))
@@ -383,9 +383,157 @@ def exchange_extras(s):
     s = rep(s, "      ['Ping nowych osób',", "      ['Lista oszustów', chRef(s.scamChannelId)], ['Wezwania moderatora', chRef(s.wezwaniaChannelId)],\n      ['Ping nowych osób',")
     s = rep(s, "      ['Limit przejętych ticketów', `", "      ['Captcha przejęcia', code(s.claimCaptcha ? 'włączona' : 'wyłączona')], ['Nasłuch LTC / SOL', code(watchOn(g) ? `włączony, potwierdzenia: ${watchConf(g)}` : 'wyłączony')],\n      ['Ochrona', `anty-nuke ${code(ochronaOf(g).nuke ? 'włączony' : 'wyłączony')} • anty-raid ${code(ochronaOf(g).raid ? 'włączony' : 'wyłączony')}`],\n      ['Limit przejętych ticketów', `")
     # Sprawdzenie offline.
-    s = rep(s, "if (process.argv.includes('--check')) { selfTest(); process.exit(0); }", "if (process.argv.includes('--check')) { selfTest(); await extraTest(); process.exit(0); }")
-    s = rep(s, "function selfTest() {\n", snippet('exchange-dodatki.test.js') + "\nfunction selfTest() {\n")
+    s = rep(s, "if (process.argv.includes('--check')) { selfTest(); process.exit(0); }", "if (process.argv.includes('--check')) { selfTest(); await extraTest(); await moreTest(); process.exit(0); }")
+    s = rep(s, "function selfTest() {\n", snippet('exchange-dodatki.test.js') + snippet('exchange-funkcje.test.js') + "\nfunction selfTest() {\n")
     return s
+
+
+def exchange_more(s):
+    """Tickety, kadra, rozliczenia i panele dodatkowe (narzedzia/exchange-funkcje.js)."""
+    s = rep(s, "import { createHash } from 'node:crypto';", "import { createHash, randomBytes } from 'node:crypto';")
+    m = re.search(r"import \{([^}]*)\} from 'discord\.js';", s)
+    have = set(re.findall(r'\w+', m[1]))
+    need = [n for n in ('ChannelSelectMenuBuilder', 'OverwriteType', 'UserSelectMenuBuilder') if n not in have]
+    s = s[:m.start()] + 'import {' + m[1].rstrip().rstrip(',') + ',\n  ' + ', '.join(need) + ",\n} from 'discord.js';" + s[m.end():]
+    for fn in ('handleComponent', 'handleModal'):
+        head = f"async function {fn}(i) {{\n  const [ns, action, ...rest] = i.customId.split(':');\n  const g = guild(i.guildId);\n"
+        s = rep(s, head, head + "  if (ns === 'dod') return moreAction(i, g, action, rest);\n")
+
+    # Zgłoszenie oszusta, middleman i rekrutacja w ogólnym panelu (pojawiają się po ustawieniu kategorii).
+    s = rep(s, "  // „Zgłoś oszusta\" wyłączone - typ zostaje tylko dla starych, jeszcze otwartych ticketów.\n", '')
+    s = rep(s, "    if (action === 'openoszust') return replyFail(i, 'Zgłaszanie oszustów zostało wyłączone - opisz sprawę w tickecie **pomocy.**');\n", "    if (action === 'openoszust') return openTicketModal(i, g, 'oszust');\n    if (action === 'openwymiana') return openTicketModal(i, g, 'wymiana');\n")
+    s = rep(s, "    if (type === 'oszust') return replyFail(i, 'Zgłaszanie oszustów zostało wyłączone - opisz sprawę w tickecie **pomocy.**');\n", '')
+    s = rep(s, "    } else if (type === 'rekrutacja') {\n      Object.assign(f, {", "    } else if (type === 'oszust') {\n      Object.assign(f, { scammer: tidyText(txt('scammer')), details: txt('details'), proofs: txt('proofs') || null });\n    } else if (type === 'rekrutacja') {\n      Object.assign(f, {")
+    s = rep(s, "middleman: middlemanModal, rekrutacja: recruitModal }[type];", "middleman: middlemanModal, rekrutacja: recruitModal, oszust: scamReportModal }[type];")
+    s = rep(s, "|| (type === 'zarzad' ? g.settings.helpCategoryId : null)", "|| (type === 'zarzad' || type === 'oszust' ? g.settings.helpCategoryId : null)")
+    s = rep(s, "          { label: 'Chciałbym skontaktować się z zarządem.', value: 'zarzad', emoji: emojis.diamond },\n        ]),", "          { label: 'Chciałbym skontaktować się z zarządem.', value: 'zarzad', emoji: emojis.diamond },\n          ...(g?.settings?.middlemanCategoryId ? [{ label: 'Potrzebuję middlemana.', value: 'middleman', emoji: emojis.partnership }] : []),\n          ...(g?.settings?.recruitCategoryId ? [{ label: 'Chcę dołączyć do zespołu.', value: 'rekrutacja', emoji: emojis.pencil }] : []),\n          ...(g?.settings?.scamCategoryId ? [{ label: 'Chciałbym zgłosić oszusta.', value: 'oszust', emoji: emojis.alert }] : []),\n        ]),")
+    s = rep(s, "    ticketHasPriority(ticket) ? new ButtonBuilder().setCustomId('ticket:priority')", "    ticket.type === 'odwolanie' && ticket.form?.scamList ? new ButtonBuilder().setCustomId(`dod:o:zdejmij:${ticket.userId}`).setLabel('ZDEJMIJ Z LISTY').setEmoji(emojis.like).setStyle(ButtonStyle.Success) : null,\n    ticket.type === 'oszust' ? new ButtonBuilder().setCustomId('dod:o:dodaj').setLabel('Dodaj do listy').setEmoji(emojis.banHammer).setStyle(ButtonStyle.Danger) : null,\n    ticketHasPriority(ticket) ? new ButtonBuilder().setCustomId('ticket:priority')")
+    s = rep(s, "      .addChannelOption((o) => o.setName('odwolania').setDescription('Odwołania od blacklisty i warnów').addChannelTypes(ChannelType.GuildCategory)))", "      .addChannelOption((o) => o.setName('odwolania').setDescription('Odwołania od blacklisty i warnów').addChannelTypes(ChannelType.GuildCategory))\n      .addChannelOption((o) => o.setName('oszusci').setDescription('Zgłoszenia oszustów (bez niej: kategoria pomocy)').addChannelTypes(ChannelType.GuildCategory)))")
+    s = rep(s, "zrealizowane: 'realizedCategoryId', odwolania: 'appealCategoryId',", "zrealizowane: 'realizedCategoryId', odwolania: 'appealCategoryId', oszusci: 'scamCategoryId',")
+    s = rep(s, "    if (sub === 'statystyki') updateStatChannels(i.guild).catch(() => {});\n", "    if (sub === 'statystyki') updateStatChannels(i.guild).catch(() => {});\n    if (sub === 'kategorie') await refreshPanel(i.guild, 'tickety');\n")
+
+    # Przejęcie: wspólny kod przycisku i /przejmij.
+    a = s.index("    if (action === 'claim') {")
+    b = s.index("    if (action === 'unclaim') {", a)
+    claim = s[a:b]
+    body = claim[claim.index('\n') + 1:claim.rindex('    }\n')]
+    body = re.sub(r'^    ', '', body, flags=re.M)
+    body = rep(body, "  if (ticket.claimedBy) return replyFail(i, `Ticket przejął już <@${ticket.claimedBy}>.`);\n", "  if (ticket.claimedBy) return replyFail(i, `Ticket przejął już <@${ticket.claimedBy}>.`);\n  if (ticket.releaseAt > Date.now() && !(await isOwnerMember(i.guild, g, i.user.id))) return replyFail(i, `Pierwszeństwo mają właściciele - ticket przejmiesz ${ts(ticket.releaseAt, 'R')}.`);\n")
+    body = rep(body, "ownerMode: false });\n", "ownerMode: false });\n    delete x.tickets[i.channel.id].releaseAt;\n")
+    s = s[:a] + "    if (action === 'claim') return claimTicket(i, g, ticket, rest);\n" + s[b:]
+    s = rep(s, "async function applyClaim(", "/** Przejęcie ticketu: przycisk na karcie albo /przejmij. */\nasync function claimTicket(i, g, ticket, rest) {\n" + body + "}\nasync function applyClaim(")
+    s = rep(s, "  const clientU = await client.users.fetch(tk.userId).catch(() => null);\n  await clientU?.send(v2(claimDmView(", "  await askForCode(channel, gg, tk);\n  const clientU = await client.users.fetch(tk.userId).catch(() => null);\n  await clientU?.send(v2(claimDmView(")
+    s = rep(s, "      if (!done) return i.update({ components: [fail('Nie udało się zmienić uprawnień - bot potrzebuje „Zarządzanie kanałami”.')], flags: V2 });\n", "      if (!done) return i.update({ components: [fail('Nie udało się zmienić uprawnień - bot potrzebuje „Zarządzanie kanałami”.')], flags: V2 });\n      updateGuild(i.guildId, (x) => noteAdded(x.tickets[i.channel.id], uid, add));\n")
+
+    # Nowa wymiana: pierwszeństwo właścicieli, limity i powiadomienia.
+    s = rep(s, "  if (g.settings.exchangerRoleId && (type === 'wymiana' || type === 'middleman') && !ownerId) overwrites.push(", "  const first = ownerId ? 0 : ownerFirstFor(i.guild, g, type, i.user.id);\n  if (first) overwrites.push({ id: ownerRoleId(i.guild, g), allow: TICKET_VIEW });\n  const hidden = ownerId || first ? [] : tooLowFor(i.guild, g, { type, form, userId: i.user.id });\n  for (const id of hidden) overwrites.push({ id, type: OverwriteType.Member, deny: [P.ViewChannel] });\n  if (g.settings.exchangerRoleId && (type === 'wymiana' || type === 'middleman') && !ownerId && !first) overwrites.push(")
+    s = rep(s, "form, status: 'open', claimedBy: null, priority };\n", "form, status: 'open', claimedBy: null, priority, ...(hidden.length ? { hidden } : {}), ...(first ? { releaseAt: Date.now() + first * 1000 } : {}) };\n")
+    s = rep(s, "  return i.editReply({ components: [ok(`Ticket utworzony: <#${channel.id}>`)], flags: V2 });\n", "  if (type === 'wymiana' && !ownerId && flag(g, 'safeCodes') && CODE_KINDS[form.from]) await channel.send(v2(codeWaitView(g, form.from))).catch(() => {});\n  if (first) setTimeout(() => releaseTicket(i.guild, channel.id).catch((e) => console.error('Pierwszeństwo właścicieli:', e.message)), first * 1000);\n  else if (!ownerId) notifyExchangers(i.guild, ticket).catch((e) => console.error('Powiadomienia:', e.message));\n  return i.editReply({ components: [ok(`Ticket utworzony: <#${channel.id}>`)], flags: V2 });\n")
+    s = rep(s, "        .addChoices({ name: 'Włącz', value: 'on' }, { name: 'Wyłącz', value: 'off' }))),\n  async (i) => {\n    const g = guild(i.guildId);\n    if (!(await canCloseAll(i, g))) return replyFail(i, 'Tylko właściciele.');\n", """        .addChoices({ name: 'Włącz', value: 'on' }, { name: 'Wyłącz', value: 'off' })))
+    .addSubcommand((s) => s.setName('pierwszenstwo').setDescription('Nową wymianę najpierw widzą tylko właściciele, potem bot pinguje exchangerów')
+      .addIntegerOption((o) => o.setName('seconds').setDescription('Ile sekund (np. 15, 0 = wyłącz)').setRequired(true).setMinValue(0).setMaxValue(300))),
+  async (i) => {
+    const g = guild(i.guildId);
+    if (!(await canCloseAll(i, g))) return replyFail(i, 'Tylko właściciele.');
+    if (i.options.getSubcommand() === 'pierwszenstwo') {
+      const seconds = i.options.getInteger('seconds');
+      if (seconds && !ownerRoleId(i.guild, g)) return replyFail(i, 'Najpierw ustaw rangę właściciela: `/setup role wlasciciel:@rola`.');
+      updateGuild(i.guildId, (x) => { x.settings.ownerFirst = seconds; });
+      return replyOk(i, seconds ? `Nową wymianę przez **${seconds} s** widzą tylko właściciele, a potem bot dodaje i pinguje exchangerów.` : 'Pierwszeństwo właścicieli **wyłączone** - nową wymianę od razu widzą wszyscy exchangerzy.');
+    }
+""")
+
+    # Kody i adresy krypto na czacie ticketu.
+    s = rep(s, "  if (await onBlacklistMessage(msg)) return;\n", "  if (await onBlacklistMessage(msg)) return;\n\n  // Ticket: kod wklejony za wcześnie znika, a adres krypto dostaje kod QR.\n  const tk = g.tickets[msg.channel.id];\n  if (tk && (await guardCode(msg, g, tk))) return;\n  if (tk) await autoQr(msg, g, tk);\n")
+
+    # Nicki: [LIMIT …], [NO LIMIT], [URLOP], [ZAWIESZONY].
+    s = rep(s, "member.setNickname(nickWithLimit(member, null), 'Zawieszenie - limit zabrany')", "member.setNickname(nickFor(guild(dg.id), member, null, 'ZAWIESZONY'), 'Zawieszenie - limit zabrany')")
+    s = rep(s, "    if (state.limit != null) await member.setNickname(nickWithLimit(member, state.limit), 'Odwieszenie - limit przywrócony').catch(() => {});\n", "    await setNick(member, nickFor(g, member, state.limit ?? null, onVacation(g, userId) ? 'URLOP' : null), 'Odwieszenie - limit przywrócony');\n")
+    s = rep(s, "member.setNickname(nickWithLimit(member, null), 'Lota - limit zabrany')", "member.setNickname(nickFor(guild(i.guildId), member, null), 'Lota - limit zabrany')")
+    s = rep(s, "toMember.setNickname(nickWithLimit(toMember, ex.limit), 'Przeniesienie", "toMember.setNickname(nickFor(gg, toMember, ex.limit, onVacation(gg, toUser.id) ? 'URLOP' : null), 'Przeniesienie")
+    s = rep(s, "  if (fromMember && LIMIT_IN_NICK.test(fromMember.displayName ?? '')) await fromMember.setNickname(nickWithLimit(fromMember, null), 'Przeniesienie exchangera - limit zabrany').catch(() => {});", "  if (fromMember) await setNick(fromMember, nickFor(gg, fromMember, null), 'Przeniesienie exchangera - limit zabrany');")
+    s = rep(s, "    const nick = nickWithLimit(member, newLimit);\n", "    const nick = nickFor(gg, member, newLimit, onVacation(gg, member.id) ? 'URLOP' : null);\n")
+    s = rep(s, "vacation: { from, to }, lastVacationStart: from });\n  });\n", "vacation: { from, to }, lastVacationStart: from });\n  });\n  await vacationNick(i.guild, i.member, true);\n")
+    s = rep(s, "  const left = vacationBudget(gg, userId, now).left;\n", "  await vacationNick(discordGuild, member, false);\n  const left = vacationBudget(gg, userId, now).left;\n")
+    s = rep(s, "ticketBypassRoleId: 'Bypass ticketów' };", "ticketBypassRoleId: 'Bypass ticketów', captchaBypassRoleId: 'Bypass captchy' };")
+
+    # Prowizje: minimum dla jednej metody, zmiana wielu stawek naraz, ustawienia.
+    s = rep(s, "      .addNumberOption((o) => o.setName('amount').setDescription('Kwota').setRequired(true).setMinValue(0))),\n  async (i) => {\n    const sub = i.options.getSubcommand();", """      .addNumberOption((o) => o.setName('amount').setDescription('Kwota').setRequired(true).setMinValue(0))
+      .addStringOption((o) => o.setName('method').setDescription('Tylko dla tej metody (puste = domyślna dla wszystkich)').addChoices(...methodChoices())))
+    .addSubcommand((s) => s.setName('masowo').setDescription('Zmień wiele prowizji naraz, np. wszystkie z BLIK na 8%')
+      .addNumberOption((o) => o.setName('percent').setDescription('Ustaw wszystkie na tyle %').setMinValue(0).setMaxValue(50))
+      .addNumberOption((o) => o.setName('change').setDescription('Albo zmień o tyle, np. 1 albo -0.5').setMinValue(-50).setMaxValue(50))
+      .addStringOption((o) => o.setName('from').setDescription('Tylko z tej metody').addChoices(...methodChoices()))
+      .addStringOption((o) => o.setName('to').setDescription('Tylko na tę metodę').addChoices(...methodChoices())))
+    .addSubcommand((s) => s.setName('ustawienia').setDescription('Wszystkie prowizje i minimalne kwoty w jednym panelu')),
+  async (i) => {
+    const sub = i.options.getSubcommand();""")
+    s = rep(s, "    if (!isAdmin(i.member)) return replyFail(i, 'Tylko administratorzy.');\n    if (sub === 'ustaw') {\n", """    if (!isAdmin(i.member)) return replyFail(i, 'Tylko administratorzy.');
+    if (sub === 'ustawienia') return replyV2(i, feeSettingsView(g));
+    if (sub === 'masowo') {
+      const [set, change] = [i.options.getNumber('percent'), i.options.getNumber('change')];
+      if ((set == null) === (change == null)) return replyFail(i, 'Podaj **percent** (nowa stawka) albo **change** (o ile zmienić).');
+      const [from, to] = ['from', 'to'].map((o) => i.options.getString(o)).map((m) => (m ? rateKey(m) : null));
+      return applyBulkRates(i, { from, to, set, change: change ?? 0 });
+    }
+    if (sub === 'ustaw') {
+""")
+    s = rep(s, "      const gg = updateGuild(i.guildId, (x) => { x.settings.minFee = k; });\n", "      const only = i.options.getString('method');\n      const gg = updateGuild(i.guildId, (x) => { if (only) (x.settings.minFees ??= {})[rateKey(only)] = k; else x.settings.minFee = k; });\n      if (only) { await refreshPanel(i.guild, 'prowizje'); return replyV2(i, feeSettingsView(gg, `**Minimalna prowizja** dla **${methodName(rateKey(only))}:** ${code(`${money(k)} PLN`)}`)); }\n")
+
+    # Rozliczenia: własny procent osoby, minimalna kwota, sprawdzanie TXID w sieci.
+    s = rep(s, "const toSettle = (g, ex) => Math.round((ex?.unsettled ?? 0) * serverShare(g)) / 100;", "const toSettle = (g, ex) => Math.round((ex?.unsettled ?? 0) * shareOf(g, ex)) / 100;")
+    s = rep(s, "  const share = owner ? 0 : serverShare(g); // włodarz nie oddaje prowizji", "  const share = owner ? 0 : shareOf(g, g.exchangers?.[entry.exchangerId]); // włodarz nie oddaje prowizji")
+    s = rep(s, "        [`Do oddania (${pct(serverShare(g))})`, code(`${money(toSettle(g, ex))} PLN`)],\n", "        [`Do oddania (${pct(shareOf(g, ex))})`, code(`${money(toSettle(g, ex))} PLN`)],\n        ['Limit', code(limitText(ex.limit ?? null))], ['Ticketów naraz', code(slotsText(maxClaimedOf(g, user.id)))],\n        normaOf(g) ? ['Norma', `${code(`${money(ex.unsettled ?? 0)} PLN`)} z ${code(`${money(normaOf(g))} PLN`)}`] : null, ['Urlop w tym miesiącu', `${code(dniTxt(vacationBudget(g, user.id).left))} do wykorzystania`],\n")
+    s = rep(s, "      new ButtonBuilder().setCustomId('exch:dane').setLabel('Moje dane').setEmoji(emojis.wallet).setStyle(ButtonStyle.Secondary),\n", "      new ButtonBuilder().setCustomId('exch:dane').setLabel('Moje dane').setEmoji(emojis.wallet).setStyle(ButtonStyle.Secondary),\n      new ButtonBuilder().setCustomId('dod:n:pokaz').setLabel('Powiadomienia').setEmoji(emojis.bell).setStyle(ButtonStyle.Secondary),\n", 2)
+    s = rep(s, "e.status !== 'wyrzucony' && toSettle(g, e) > 0)", "e.status !== 'wyrzucony' && settleReady(g, e))")
+    s = rep(s, "commission: e.unsettled ?? 0, share, address", "commission: e.unsettled ?? 0, share: shareOf(g, e), address")
+    s = rep(s, "    updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'sent', txid, sentAt: Date.now() }));\n", "    await i.deferReply({ flags: V2_EPHEMERAL });\n    const check = await verifyPayment(g, r, txid);\n    const late = guild(guildId).rozliczenia ?? {}; // w czasie sprawdzania mogło się coś zmienić\n    if (late[id]?.status === 'paid') return editV2(i, ok('Twoje rozliczenie jest już **zaakceptowane.**'));\n    if (check.stop || !late[id] || Object.values(late).some((o) => o.id !== id && o.txid === txid)) return editV2(i, fail(check.stop ?? 'Ten **TXID** był już użyty w innym rozliczeniu.'));\n    updateGuild(guildId, (x) => Object.assign(x.rozliczenia[id], { status: 'sent', txid, sentAt: Date.now(), check: { ok: Boolean(check.ok), note: check.note, at: Date.now() } }));\n")
+    s = rep(s, "    return replyOk(i, `Zgłoszone! TXID ${code(`${txid.slice(0, 16)}…`)} - czeka na **akceptację włodarzy.**${logged ? '' : ' (Brak kanału logów rozliczeń - daj znać administracji.)'}`);", "    return editV2(i, ok(`Zgłoszone! TXID ${code(`${txid.slice(0, 16)}…`)} - czeka na **akceptację włodarzy.**${logged ? '' : ' (Brak kanału logów rozliczeń - daj znać administracji.)'}`));")
+    s = rep(s, "      ['TXID', code(r.txid)],\n      ['Zgłoszono', ts(r.sentAt, 'f')],\n", "      ['TXID', code(r.txid)],\n      r.check ? ['Sieć LTC', `${r.check.ok ? emojis.like : emojis.alert} ${r.check.note}`] : null,\n      ['Zgłoszono', ts(r.sentAt, 'f')],\n")
+    s = rep(s, "setCustomId(`rozl:accept:${r.guildId}:${r.id}`).setLabel('Akceptuj').setEmoji(emojis.like).setStyle(ButtonStyle.Success)],", "setCustomId(`rozl:accept:${r.guildId}:${r.id}`).setLabel('Akceptuj').setEmoji(emojis.like).setStyle(ButtonStyle.Success),\n      new ButtonBuilder().setCustomId(`dod:r:sprawdz:${r.id}`).setLabel('Sprawdź w sieci').setEmoji(emojis.search).setStyle(ButtonStyle.Secondary)],")
+
+    # Klienci: klucz do przeniesienia rangi i priorytet od kwoty.
+    s = rep(s, "const hasPriority = (g, userId) => (g.priorytety?.[userId]?.until ?? 0) > Date.now();", "const hasPriority = (g, userId) => (g.priorytety?.[userId]?.until ?? 0) > Date.now() || isVip(g, userId);")
+    s = rep(s, "          selects: [new UserSelectMenuBuilder().setCustomId('klient:transfer:pick').setPlaceholder('Wybierz osobę z serwera.')],\n", "          selects: [new UserSelectMenuBuilder().setCustomId('klient:transfer:pick').setPlaceholder('Wybierz osobę z serwera.')],\n          buttons: [btn('dod:k:nowy', 'WYGENERUJ KLUCZ', emojis.lockClosed), btn('dod:k:mam', 'MAM KLUCZ', emojis.lockOpen)],\n")
+    s = rep(s, "    .addSubcommand((s) => s.setName('captcha').setDescription('Captcha przy przejmowaniu ticketów')\n      .addBooleanOption((o) => o.setName('wlaczona')", "    .addSubcommand((s) => s.setName('vip').setDescription('Najlepsi klienci dostają priorytet w ticketach sami')\n      .addNumberOption((o) => o.setName('kwota').setDescription('Od jakiej sumy wymian w PLN (0 = wyłącz)').setRequired(true).setMinValue(0)))\n    .addSubcommand((s) => s.setName('captcha').setDescription('Captcha przy przejmowaniu ticketów')\n      .addBooleanOption((o) => o.setName('wlaczona')")
+    s = rep(s, "      if (sub === 'captcha') gg.settings.claimCaptcha", "      if (sub === 'vip') gg.settings.vipAmount = i.options.getNumber('kwota');\n      if (sub === 'captcha') gg.settings.claimCaptcha")
+
+    # Kanały z liczbami: kwota wymian, opinie, legit checki.
+    s = rep(s, "      .addChannelOption((o) => o.setName('wymiany').setDescription('Kanał z liczbą wymian').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildText)))", "      .addChannelOption((o) => o.setName('wymiany').setDescription('Kanał z liczbą wymian').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('kwota').setDescription('Kanał z sumą wymian w PLN').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('opinie').setDescription('Kanał z liczbą opinii').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildText))\n      .addChannelOption((o) => o.setName('legitchecki').setDescription('Kanał z liczbą legit checków').addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildText)))")
+    s = rep(s, "['wymiany', 'exchanges']]) {", "['wymiany', 'exchanges'], ['kwota', 'amount'], ['opinie', 'reviews'], ['legitchecki', 'legits']]) {")
+    s = rep(s, "    exchanges: g.counters.lc,\n  };", "    exchanges: g.counters.lc,\n    amount: Math.floor(totalVolume(g)), reviews: allOpinions(g).length, legits: g.counters.lc,\n  };")
+    s = rep(s, "['Wymiany', chRef(s.statChannels?.exchanges)]]),", "['Wymiany', chRef(s.statChannels?.exchanges)],\n      ['Kwota wymian', chRef(s.statChannels?.amount)], ['Opinie', chRef(s.statChannels?.reviews)], ['Legit checki', chRef(s.statChannels?.legits)]]),")
+
+    # /autolc w zrealizowanym tickecie dotyczy tylko jego; wszystkie naraz: /autolc-all.
+    s = rep(s, "    const list = autoLcPending(g);\n", "    const here = i.commandName === 'autolc' ? ticketHere(i, g) : null;\n    const one = here?.vouchTemplate && !here.lcCountedAt ? here : null;\n    const list = one ? [one] : autoLcPending(g);\n")
+    s = rep(s, "        line(emojis.timer, `**Tickety zrealizowane** ponad ${code('30 min')} temu, bez LC od klienta - zamknięte.`),", "        one ? line(emojis.folder, 'Ten ticket został **zamknięty.**') : line(emojis.timer, `**Tickety zrealizowane** ponad ${code('30 min')} temu, bez LC od klienta - zamknięte.`),")
+
+    # Panele i odświeżanie.
+    s = rep(s, "  exchanger: { name: 'Panel exchangera', view: (g) => panelExchangeraView(g) },\n};", """  exchanger: { name: 'Panel exchangera', view: (g) => panelExchangeraView(g) },
+  zglos: { name: 'Zgłoś oszusta', view: (g) => reportPanelView(g) },
+  admin: { name: 'Panel Admina', view: (g) => adminPanelView(g) },
+  rozliczenia: { name: 'Rozliczenia', view: (g) => settlePanelView(g) },
+  statystyki: { name: 'Statystyki na żywo', view: (g) => liveStatsView(g) },
+  wymiany: { name: 'Wymiana', view: (g) => exchangePanelView(g) },
+  dane: { name: 'Dodaj dane', view: (g) => dataPanelView(g) },
+  propozycje: { name: 'Propozycje', view: (g) => suggestPanelView(g) },
+  zaproszenia: { name: 'Zaproszenia', view: (g) => invitesPanelView(g) },
+  powitania: { name: 'Witaj', view: (g) => textPanelView(g, 'powitania') },
+  informacja: { name: 'Informacja', view: (g) => textPanelView(g, 'informacja') },
+  regulaminex: { name: 'Regulamin exchangerów', view: (g) => textPanelView(g, 'regulaminex') },
+};""")
+    s = rep(s, "setName('type').setDescription('Typ panelu').setRequired(true)\n      .addChoices(...Object.entries(PANEL_TYPES).map(", "setName('type').setDescription('Typ panelu (wszystkie: /wyslij-panel)').setRequired(true)\n      .addChoices(...Object.entries(PANEL_TYPES).slice(0, 25).map(")
+    s = rep(s, "  startDailyLcTimer(c);\n  refreshAllPanels", "  setInterval(() => tickTickets(c).catch((e) => console.error('Tickety:', e.message)), 30_000);\n  setInterval(() => tickLiveStats(c).catch((e) => console.error('Statystyki na żywo:', e.message)), 30_000);\n  startDailyLcTimer(c);\n  refreshAllPanels")
+
+    s = rep(s, "roles.create({ name, color, hoist: true, reason: name })", "roles.create({ name, colors: { primaryColor: color }, hoist: true, reason: name })")
+
+    # Testy oryginału: nowe przyciski i /blacklista.
+    s = rep(s, "assert(['pomoc', 'oszust'].every((t) => btnIds(t).join() === 'ticket:close,ticket:priority,ticket:settings'), 'pomoc/oszust: bez Przejmij (Zamknij + Priorytet + Ustawienia)');", "assert(btnIds('pomoc').join() === 'ticket:close,ticket:priority,ticket:settings' && btnIds('oszust').join() === 'ticket:close,dod:o:dodaj,ticket:priority,ticket:settings', 'pomoc/oszust: bez Przejmij (Zamknij + Priorytet + Ustawienia)');")
+    s = rep(s, "assert(['rozliczenie', 'blacklista', 'react',", "assert(['rozliczenie', 'react',")
+    return s
+
+
+NAMES = {}  # paczka -> folder -> nazwy plików (trafiają też do paczki/<nazwa>.json, do formularza „Co przygotować”)
 
 
 def folder_list(d, folder, info, names):
@@ -394,6 +542,7 @@ def folder_list(d, folder, info, names):
     shutil.rmtree(path, ignore_errors=True)
     os.makedirs(path)
     open(os.path.join(path, 'LISTA-NAZW.txt'), 'w').write(f'{info}\n\n' + '\n'.join(names) + '\n')
+    NAMES.setdefault(os.path.basename(d), {})[folder] = [re.sub(r' {2,}', ' ', n) for n in names]
 
 
 BANNERS_INFO = 'Wrzuć tu własne banery. Nazwa pliku = nazwa z listy, np. konkurs.png (też .jpg, .gif, .webp).\nBez pliku panel wysyła się bez obrazka. Po wgraniu zrestartuj bota.'
@@ -509,22 +658,29 @@ Bot potrzebuje roli z **Administratorem**, ustawionej nad rolami administracji. 
 ## Pierwsze kroki na serwerze
 
 1. `/setup role` - administracja, exchanger, zarząd, właściciel, klient, zweryfikowany, blacklista, urlop, zawieszony.
-2. `/setup kategorie` - pomoc, zarząd, middleman, rekrutacja, odwołania, kategorie kwot (poniżej 50, od 50, 100, 200, 500), przejęte i zrealizowane.
+2. `/setup kategorie` - pomoc, zarząd, middleman, rekrutacja, zgłoszenia oszustów, odwołania, kategorie kwot (poniżej 50, od 50, 100, 200, 500), przejęte i zrealizowane.
 3. `/setup kanaly` - legit checki, opinie, blacklista, boosty, zaproszenia, rozliczenia, urlopy, zmiany, upomnienia, daily, dzienne LC, propozycje, oszuści, wezwania.
-4. `/setup logi` i `/setup statystyki` - kanały logów i liczniki w nazwach kanałów.
+4. `/setup logi` i `/setup statystyki` - kanały logów i liczniki w nazwach kanałów (osoby, klienci, wymiany, kwota, opinie, legit checki).
 5. `/powitania ustaw` - powitania i pożegnania.
-6. `/prowizje ustaw`, `/prowizje minimum`, `/prowizje-zmien` - Twoje prowizje. Startowe stawki są przykładowe.
+6. `/prowizje ustawienia` - wszystkie stawki i minima w jednym panelu. Pojedynczo: `/prowizje ustaw`, `/prowizje minimum`, `/prowizje-zmien`, wiele naraz: `/prowizje masowo`. Startowe stawki są przykładowe.
 7. `/rangi-kwoty dodaj` albo `/rangi-kwoty wklej` - rangi klientów za wymienioną kwotę.
-8. `/panel` - wysyła wybrany panel: tickety, rekrutacja, panel klienta, legit check, regulamin, weryfikacja, kadra, rankingi, prowizje, kalkulator, opinie, zniżki, czy legit, sprawdź oszusta, backup.
+8. `/wyslij-panel` - wszystkie panele do wyboru z listy, od razu na wybrany kanał. Treść paneli Witaj, Informacja i Regulamin exchangerów zmienisz tam bez kodu. `/panel` działa tak samo dla 25 najczęstszych.
 9. `/setup pokaz` - podgląd całej konfiguracji.
 
 Dodatkowo:
 
 - `/ochrona anty-nuke`, `/ochrona anty-raid`, `/ochrona wiek-konta` - ochrona serwera, na start wyłączona. Ustawia ją właściciel, a zaufane osoby i boty dodaje przez `/ochrona zaufany`. Alarmy: `/setup logi typ:ochrona` i DM do właściciela.
-- `/setup captcha` - krótka captcha przed przejęciem ticketu.
+- `/ustawienia` - ochrona i funkcje ticketów włączane jednym kliknięciem.
+- `/captcha` - krótka captcha przed przejęciem ticketu, `/captcha-bypass` zwalnia z niej wybraną osobę.
+- `/ustaw-limit` i `/zarzadzaj` - limit, procent rozliczenia, warny i zawieszenie jednej osoby. Tickety ponad limit exchanger widzi dopiero po podniesieniu limitu.
+- `/owner pierwszenstwo` - przez podane sekundy nową wymianę widzą tylko właściciele, potem bot woła exchangerów.
+- Kod BLIK i PSC klient wpisuje w okienku, widzi go tylko exchanger z tego ticketu. Bot nie zapisuje kodów na dysku.
+- `/auto-rozliczenia`, `/min-rozliczenia`, `/ustaw-rozliczenia-osoby` - rozliczenia co tydzień. Wpłatę LTC z TXID bot sprawdza w sieci, a zatwierdza ją właściciel.
+- `/setup vip` - od jakiej kwoty klient ma priorytet.
+- `/zweryfikuj-all` - rola po weryfikacji dla wszystkich, którzy jej nie mają.
 - `/setup nasluch` - bot sprawdza co minutę adresy LTC i SOL z „Moich danych” klienta i exchangera i pisze w tickecie o wpłacie i wypłacie. Na start włączony.
-- `/oszusci dodaj`, `/oszusci sprawdz` i panel „Sprawdź oszusta” - lista oszustów. Karty trafiają na kanał z `/setup kanaly oszusci`.
-- `/wezwij` - każdy może wezwać moderatora, raz na 5 minut. Kanał ustawia `/setup kanaly wezwania`.
+- `/oszusci dodaj`, `/oszusci sprawdz`, `/dodaj-dowod` i panel „Sprawdź oszusta” - lista oszustów. Karty trafiają na kanał z `/setup kanaly oszusci`. Zgłoszenia przez ticket włącza `/setup kategorie oszusci`.
+- `/wezwij` - woła klienta na ticket. `/wezwij-moderatora` - każdy może wezwać moderatora, raz na 5 minut. Kanał ustawia `/setup kanaly wezwania`.
 - `/qr` (dla wszystkich) i przycisk „Kod QR” przy danych do płatności.
 - `/nuke` - czyści cały kanał, ustawienia i panele bota zostają.
 - `/setup backup` - link do Vaultcorda klienta. Bez niego panel Backup się nie wyśle.
@@ -599,6 +755,15 @@ for name, folder, fn in [('exchange', 'plnexchange', exchange), ('mcshop', 'wate
                 ids = {x for x in re.findall(r'(?<!\d)\d{17,20}(?![\dn])', text) if not TEST_IDS.fullmatch(x)}
                 if bad or ids:
                     sys.exit(f'{os.path.basename(f)}: zostało {bad and bad[0]} {ids}')
+        # Opis paczki: komendy z listy funkcji muszą istnieć w bocie, a nazwy grafik idą do formularza dla klienta.
+        meta_path = os.path.join(OUT, f'{name}.json')
+        meta = json.load(open(meta_path))
+        code = open(os.path.join(d, 'index.js')).read()
+        missing = {c for c in re.findall(r'`/([\w-]+)', json.dumps(meta['grupy'], ensure_ascii=False)) if f"'{c}'" not in code}
+        if missing:
+            sys.exit(f'{name}.json: tych komend nie ma w bocie: {missing}')
+        meta.update(NAMES[name])
+        open(meta_path, 'w').write(json.dumps(meta, indent=2, ensure_ascii=False) + '\n')
         target = os.path.join(OUT, f'{name}.zip')
         with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
             for f in files:
