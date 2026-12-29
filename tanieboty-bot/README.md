@@ -148,11 +148,17 @@ Paczka to gotowy bot, którego stawiasz klientowi jednym formularzem. Obok `inde
 
 Nowa paczka pojawia się po wrzuceniu obu plików. Bot odmówi sprzedaży paczki, w której jest czyjś `config.json`, `.env` albo baza.
 
-**Generowanie:** panel admina → **Wygeneruj bota** → klient, bot, okres → e-mail. Bot zakłada konto i serwer w panelu, wgrywa pliki, tworzy licencję i wysyła klientowi DM z instrukcją. Klient sam wpisuje token w `config.json` na swoim serwerze, więc jego token nie przechodzi przez Twojego bota. Potrzebny jest `clientApiKey` w `config.json → hosting`.
+**Generowanie:** panel admina → **Wygeneruj bota** → klient, bot, okres. Serwer z plikami staje na **Twoim koncie w panelu** (konto, z którego jest `clientApiKey`), a bot tworzy licencję. Klient nie ma wglądu w hosting i nie dostaje wiadomości.
+
+**Pusty serwer** w tym samym menu to zwykły hosting: staje na koncie klienta (e-mail) i dane do panelu idą do niego na DM. Tak samo działa zakup hostingu w tickecie i za krypto.
+
+**Token:** przycisk **Wpisz token** (panel admina → Serwery klientów albo panel klienta). Bot sprawdza token w Discordzie, mówi, których intentów brakuje, zapisuje go prosto do `config.json` na serwerze bota i uruchamia bota. Token nie trafia do bazy ani do logów.
+
+**Wiadomości do klienta gotowego bota:** tylko przypomnienia przed końcem hostingu i informacja o blokadzie. Wyjątki, które klient uruchamia sam: płatność krypto za przedłużenie, przeniesienie licencji i klucz przenoszenia.
 
 **Aktualizacja:** podmień ZIP, zwiększ `wersja` w pliku JSON i wybierz **Pliki paczek → Zaktualizuj boty klientów**. Token i baza klienta zostają, ręczne zmiany w `index.js` przepadają.
 
-**Licencja:** przenosi się w panelu klienta razem z hostingiem. Nowa osoba musi ją przyjąć w DM w ciągu 24 godzin, a stary token i dodani współużytkownicy są usuwani.
+**Licencja:** przenosi się w panelu klienta razem z hostingiem. Nowa osoba musi ją przyjąć w DM w ciągu 24 godzin. Gotowy bot zostaje na Twoim koncie i działa dalej. Zwykły hosting przechodzi na konto nowej osoby, a dodani współużytkownicy tracą dostęp.
 
 Pliki ZIP nie są w repozytorium (jest publiczne). Budowanie: `python3 narzedzia/zbuduj-paczki.py <folder z exchange-bot i watershop-bot>`.
 
