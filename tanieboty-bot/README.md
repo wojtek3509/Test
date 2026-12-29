@@ -24,7 +24,7 @@ Bot dla serwera sprzedającego boty Discord i hosting. Cały interfejs jest zbud
 | 🔒 Weryfikacja | `/weryfikacja tryb:Włącz` (albo `/generuj`) | Nowa osoba widzi tylko **witamy**, **zaproszenia** i **regulamin**. Reszta kanałów pojawia się po kliknięciu **Akceptuję regulamin** (rola ✅ Zweryfikowany). Kanały prywatne (tickety, administracja) zostają bez zmian. Opcja `nadaj-obecnym:True` daje rolę osobom, które już są na serwerze. |
 | 📜 Logi serwera | `/setup logi-utworz` albo `/setup logi rodzaj:… kanal:#…` (lub `/generuj`) | Sześć rodzajów, każdy na swoim kanale: **💬 wiadomości** (usunięte z treścią, edytowane przed/po, masowe usunięcia z plikiem .txt i informacją, kto użył `/clear`), **🚪 wejścia i wyjścia** (wiek konta, zaproszenie, role i czas na serwerze), **👤 członkowie** (nicki, role, avatary), **🔨 moderacja** (bany, odbany, wyrzucenia, mute, wyciszenia na głosowych), **⚙️ serwer** (kanały, role, uprawnienia jako ➕/➖, ustawienia, emoji, zaproszenia, webhooki, nowe boty) i **🔊 głosowe**. Przy zdarzeniach z dziennika zdarzeń jest **kto** to zrobił i **powód**. Zmiany robione przez samego bota (tickety, liczniki w nazwach) i wiadomości usuwane przez antyspam nie trafiają do logów. `/setup logi wylacz:True` wyłącza rodzaj. |
 | ⚙️ Konfiguracja | `/setup pokaz` | Wszystkie ustawienia w jednym miejscu: `podstawowe` (kategoria, rola admina, logi ticketów, regulamin, ranga Klient, liczniki, limit), `kanaly` (opinie, legit check, boosty, powitania, zaproszenia, zakupy hostingu), `ticket` (kategoria i logi dla rodzaju ticketu), `logi`, `logi-utworz`. Po każdej zmianie bot pokazuje całą konfigurację. |
-| 😀 Własne emoji | `tbEmoji` i `emojiSwap` na początku `index.js` | Bot przed wysłaniem każdej wiadomości zamienia zwykłe emoji (✅ ❌ ⚠️ 🎫 🔒 👋 🎁 📜 …) na własne emoji serwera: w tekście, przyciskach i menu. Bloki kodu, nazwy kanałów, tytuły formularzy i reakcje zostają bez zmian. Emoji płatności są w `payEmoji`. |
+| 😀 Własne emoji | `tbEmoji` i `emojiSwap` na początku `index.js` | Bot przed wysłaniem każdej wiadomości zamienia zwykłe emoji (✅ ❌ ⚠️ 🎫 🔒 👋 🎁 📜 …) na własne emoji serwera: w tekście, przyciskach i menu. Bloki kodu, nazwy kanałów, tytuły formularzy i reakcje zostają bez zmian. Emoji płatności są w `payEmoji`. Emotki z folderu `emotki/` bot wgrywa sobie sam. |
 | 🛡️ Antyspam | automatycznie (karta na kanale z `/setup podstawowe logi:#kanał`) | Kto wyśle **7 wiadomości w 15 sekund** (liczone razem ze wszystkich kanałów), dostaje mute na **7 dni**, a te wiadomości są usuwane. Admini i kanały ticketów są pomijani. Na kanale logów pojawia się karta z osobą, kanałami i przyciskiem **Zdejmij mute (admin)**. Bot potrzebuje uprawnienia „Wycisz członków” i roli wyżej niż spamer. |
 | 🧹 Czyszczenie | `/clear ilosc:1-100` | Usuwa ostatnie wiadomości na kanale (dla osób z uprawnieniem „Zarządzanie wiadomościami”). Discord nie pozwala usuwać hurtem wiadomości starszych niż 14 dni - bot je pomija i o tym informuje. |
 | 🤖 Boty Discord | `/panel typ:boty` | Oferta gotowych botów z cenami. Bot w kilku rodzajach (np. Bot Shop: Mc / Nitro) to jeden wpis, a rodzaj wybiera się po kliknięciu. Menu pokazuje cenę, hosting, skrót funkcji i trzy przyciski: „Kliknij, aby zakupić tego bota!” (formularz z wpisanym botem), „Wszystkie funkcje” (strony i skok do modułu) i „Co przygotować” (lista dla klienta z formularzem .txt). W tickecie z zamówieniem bota jest też przycisk „Co przygotować”: kliknięty przez administrację wysyła listę na kanał i woła klienta. „Wyceń swojego bota” to zamówienie od zera. |
@@ -174,7 +174,17 @@ Na początku `index.js`, w sekcji **KONFIGURACJA**:
 - `counterNames`: format nazw kanałów z licznikiem.
 - `serverLayout`: role, kategorie i kanały tworzone przez `/generuj`.
 
-Własne emoji wgrywasz w Developer Portal → Emojis. Kod w formacie `<:nazwa:id>` wklejasz zamiast zwykłego emoji.
+## Emotki (emotki/)
+
+Bot przy starcie sam wgrywa obrazki z folderu `emotki/` (obok `index.js`) do swojej aplikacji (Developer Portal → Emojis). Nie zajmują miejsc na serwerze, działają na każdym serwerze i nie trzeba kopiować kodów. Po pierwszym wgraniu bot sam odświeża wysłane panele.
+
+- Nazwa pliku = nazwa z listy `botEmotes` w `index.js`, np. `plus.png`. PNG, GIF, WEBP albo JPG do 256 KB.
+- Zmiana obrazka: podmień plik, usuń starą emotkę w Developer Portal → Emojis i zrób Restart.
+- Brakujący plik = zwykłe emoji w tym miejscu. Konsola pokazuje, czego brakuje.
+- Linie w wiadomościach zaczynają się od emotki `rowMark` (dwie strzałki). W kodzie to dalej `» ×`.
+- Gdy wiadomość z emotkami przekracza limit Discorda (4000 znaków), bot sam skraca kody emotek.
+
+Możesz też użyć własnej emotki z serwera: kod `<:nazwa:id>` wklejasz zamiast zwykłego emoji.
 
 `node index.js --check` sprawdza wszystkie widoki offline.
 

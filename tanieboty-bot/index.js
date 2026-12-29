@@ -282,6 +282,48 @@ const emojiSwap = {
   '⏩': tbEmoji.dwieStrzalki,
 };
 
+// Znacznik na początku linii: w kodzie piszemy „» ×”, a w wiadomości widać tę emotkę. Bez dostępu do niej zostaje „» ×”.
+const rowMark = tbEmoji.dwieStrzalki;
+
+// Emotki z folderu emotki/ (obok index.js). Bot przy starcie sam wgrywa je do swojej aplikacji (Developer Portal → Emojis),
+// więc nie zajmują miejsc na serwerze i nie trzeba kopiować kodów. Nazwa pliku = nazwa z listy, np. plus.png.
+// Żeby zmienić obrazek: podmień plik, usuń starą emotkę w Developer Portal → Emojis i zrób Restart.
+const botEmotes = {
+  plus: ['➕'],
+  minus: ['➖'],
+  paleta: ['🎨'],
+  zarowka: ['💡'],
+  kosz: ['🗑️'],
+  strzalkawlewo: ['⬅️', '↩️'],
+  dom: ['🏠'],
+  swiat: ['🌍'],
+  antena: ['📡'],
+  flaga: ['🏳️'],
+  spi: ['💤'],
+  aktywny: ['🟢'],
+  czeka: ['🟡'],
+  wylaczony: ['🔴'],
+  nieznany: ['⚪'],
+  nodejs: ['🟩'],
+  python: ['🐍'],
+  java: ['☕'],
+  puzzle: ['🧩'],
+  obrazek: ['🖼️'],
+  mlotek: ['🔨'],
+  moneta: ['🪙'],
+  glosnik: ['🔊'],
+  buzka: ['😀'],
+  narzedzia: ['🛠️'],
+  kluczfrancuski: ['🔧'],
+  budowa: ['🏗️'],
+  maski: ['🎭'],
+  drzwi: ['🚪'],
+  licznik: ['🔢'],
+  oczy: ['👀'],
+  smutek: ['😢'],
+  fioletoweserce: ['💜'],
+};
+
 const cryptoCoins = {
   ltc: { label: 'LTC', network: 'Litecoin', emoji: payEmoji.ltc, chain: 'ltc', decimals: 8, shown: 8, step: 0.00001, gecko: 'litecoin', rep: 'ltc' },
   eth: { label: 'ETH', network: 'Ethereum', emoji: payEmoji.eth, chain: 'eth', decimals: 18, shown: 8, step: 0.00001, gecko: 'ethereum', rep: 'eth' },
@@ -5151,9 +5193,9 @@ function guardUploads(rest) {
 // ─── Własne emoji w wysyłanych wiadomościach ───────────────────────────
 // Podmiana dzieje się tuż przed wysłaniem do Discorda: w tekście (poza blokami kodu), w przyciskach i w opcjach menu.
 // Tytuły w ramce (## ```🎫 TanieBoty × X```) zostają ze zwykłymi emoji, nagłówki ### dostają własne.
-const swapKeys = Object.keys(emojiSwap).sort((a, b) => b.length - a.length);
+const swapKeys = [...Object.keys(emojiSwap), ...Object.values(botEmotes).flat()].sort((a, b) => b.length - a.length);
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const swapRe = swapKeys.length ? new RegExp(swapKeys.map((k) => `${escapeRe(k.replace(/️/g, ''))}\\uFE0F?`).join('|'), 'gu') : null;
+const swapRe = swapKeys.length ? new RegExp(swapKeys.map((k) => `${escapeRe(k.replace(/️/g, ''))}\\uFE0F?(?!\\uFE0F?\\u200D)`).join('|'), 'gu') : null;
 const swapLookup = Object.fromEntries(swapKeys.map((k) => [k.replace(/️/g, ''), emojiSwap[k]]));
 const swapOne = (m) => {
   const custom = swapLookup[m.replace(/️/g, '')];
@@ -5166,12 +5208,72 @@ let availableEmojiIds = new Set();
 const emojiUsable = (id) => !availableEmojiIds.size || availableEmojiIds.has(id);
 const customIdOf = (text) => /^<a?:\w+:(\d+)>$/.exec(text ?? '')?.[1] ?? null;
 
+// Emotki aplikacji bota: nazwa → kod. Dopóki bot ich nie wgra, w wiadomościach są zwykłe emoji.
+const appEmoteIds = new Set();
+const refreshEmojiIds = (client) => (availableEmojiIds = new Set([...client.emojis.cache.keys(), ...appEmoteIds]));
+function useBotEmote(name, id, animated = false) {
+  appEmoteIds.add(id);
+  for (const e of botEmotes[name] ?? []) swapLookup[e.replace(/️/g, '')] = `<${animated ? 'a' : ''}:${name}:${id}>`;
+}
+
+const emoteDir = join(dirname(fileURLToPath(import.meta.url)), 'emotki');
+const emoteFile = (name, dir = emoteDir) => ['png', 'gif', 'webp', 'jpg'].map((ext) => join(dir, `${name}.${ext}`)).find((f) => existsSync(f)) ?? null;
+
+/** Podłącza emotki aplikacji i wgrywa z folderu emotki/ te, których jeszcze tam nie ma. Zwraca { added, missing, failed }. */
+async function syncBotEmotes(client, dir = emoteDir) {
+  const out = { added: [], missing: [], failed: [] };
+  const manager = client.application.emojis;
+  const have = new Map();
+  for (const e of (await manager.fetch()).values()) {
+    have.set(e.name, e);
+    appEmoteIds.add(e.id);
+  }
+  for (const name of Object.keys(botEmotes)) {
+    let emote = have.get(name);
+    if (!emote) {
+      const file = emoteFile(name, dir);
+      if (!file) {
+        out.missing.push(name);
+        continue;
+      }
+      try {
+        emote = await manager.create({ attachment: readFileSync(file), name });
+        out.added.push(name);
+      } catch (err) {
+        out.failed.push(`${name} (${err.message.split('\n').pop()})`);
+        continue;
+      }
+    }
+    useBotEmote(name, emote.id, emote.animated);
+  }
+  refreshEmojiIds(client);
+  return out;
+}
+
+/** Start: emotki w tle. Po wgraniu nowych odświeża wysłane panele, a gdy Discord odmówi, próbuje jeszcze raz za 10 minut. */
+async function startBotEmotes(client, tries = 6) {
+  const total = Object.keys(botEmotes).length;
+  const r = await syncBotEmotes(client).catch((err) => ({ added: [], missing: [], failed: [err.message] }));
+  if (r.missing.length) console.warn(`⚠️ Brakuje plików w folderze emotki (${emoteDir}): ${r.missing.join(', ')} - w tych miejscach są zwykłe emoji.`);
+  if (r.failed.length) {
+    console.warn(`⚠️ Nie wgrałem emotek: ${r.failed.join(', ')}${tries > 1 ? ' - spróbuję jeszcze raz za 10 minut.' : ''}`);
+    if (tries > 1) setTimeout(() => startBotEmotes(client, tries - 1).catch(console.error), 10 * 60_000).unref();
+  } else if (!r.missing.length) console.log(`😀 Emotki bota: wszystkie ${total} działają${r.added.length ? ` (wgrane teraz: ${r.added.length})` : ''}`);
+  if (!r.added.length) return r;
+  for (const discordGuild of client.guilds.cache.values()) {
+    for (const type of Object.keys(guild(discordGuild.id).panels)) {
+      if (panelBuilders[type]) await refreshPanel(client, discordGuild.id, type).catch((err) => console.error(`Panel ${type}:`, err.message));
+    }
+  }
+  return r;
+}
+
 function swapEmojiText(text) {
   if (!swapRe || typeof text !== 'string') return text;
   // Bez zmian zostają: tytuły w ramce (## ```…```), bloki kodu i `kod`. Nagłówki ### dostają własne emoji.
   return text
     .split(/(```[\s\S]*?```|`[^`\n]*`)/)
-    .map((part, i) => (i % 2 ? part : part.replace(swapRe, swapOne)))
+    .map((part, i) => (i % 2 ? part : part.replace(swapRe, swapOne).replaceAll(`${c} ${x}`, emojiUsable(customIdOf(rowMark)) ? rowMark : `${c} ${x}`)))
     .join('')
     .replace(/<a?:\w+:(\d+)> ?/g, (all, id) => (emojiUsable(id) ? all : ''));
 }
@@ -5238,6 +5340,29 @@ function swapEmojiPayload(node) {
   return out;
 }
 
+// Discord liczy własne emoji jako cały kod (<:nazwa:id>), więc długa wiadomość mogłaby przez nie przekroczyć limit znaków.
+const textLimits = { components: 4000, content: 2000 };
+function textSize(node, inside = false) {
+  if (Array.isArray(node)) return node.reduce((n, v) => n + textSize(v, inside), 0);
+  if (!node || typeof node !== 'object') return 0;
+  return Object.entries(node).reduce((n, [key, v]) => n + (typeof v === 'string' ? (inside && key === 'content' ? v.length : 0) : textSize(v, inside || key === 'components')), 0);
+}
+const fitsDiscord = (body) => textSize(body) <= textLimits.components && String((body.data ?? body).content ?? '').length <= textLimits.content;
+/** Skraca nazwy w kodach emoji (liczy się tylko id), np. <:dwiestrzalkiwprawo:1> → <:tb:1>. */
+function shortEmojiNames(node, key = '') {
+  if (typeof node === 'string') return key === 'content' ? node.replace(/<(a?):\w+:(\d+)>/g, '<$1:tb:$2>') : node;
+  if (Array.isArray(node)) return node.map((v) => shortEmojiNames(v));
+  if (!node || typeof node !== 'object') return node;
+  return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, shortEmojiNames(v, k)]));
+}
+/** Wiadomość z własnymi emoji, która na pewno mieści się w limicie: pełna, ze skróconymi kodami albo (ostatecznie) ze zwykłymi emoji. */
+function swapToFit(body) {
+  const full = swapEmojiPayload(body);
+  if (fitsDiscord(full)) return full;
+  const short = shortEmojiNames(full);
+  return fitsDiscord(short) ? short : body;
+}
+
 /** Nakładka na zapytania do Discorda: wiadomości (nowe i edytowane) dostają własne emoji serwera. */
 function customEmojiRequests(rest) {
   const original = rest.request.bind(rest);
@@ -5245,7 +5370,7 @@ function customEmojiRequests(rest) {
     const route = options?.fullRoute ?? '';
     const isMessage = /\/messages(\/\d+)?$|\/interactions\/\d+\/[^/]+\/callback$|\/webhooks\/\d+\/[^/]+(\/messages\/[^/]+)?$/.test(route);
     if (!isMessage || !options.body || options.method === 'GET') return original(options);
-    const body = swapEmojiPayload(options.body);
+    const body = swapToFit(options.body);
     return original({ ...options, body }).catch((err) => {
       // Discord nie przyjął któregoś własnego emoji (np. usuniętego) - ta sama wiadomość jeszcze raz, bez własnych emoji w menu i przyciskach.
       if (err?.code !== 50035 || !/EMOJI/i.test(String(err?.message))) throw err;
@@ -10308,9 +10433,9 @@ function verifyNewView(section = null) {
       verifyShared ? point('**Nasz bot:** nic nie ustawiasz. Dodajesz go na serwer przyciskiem i podajesz ID serwera.') : point('**Nasz bot:** jeszcze niedostępny, użyj własnego.'),
       point('**Własny bot:** Twoja nazwa i awatar. Potrzebujesz tokena i Client Secret z Developer Portal.'),
       `### ⚙️ ${x} Własny bot krok po kroku`,
-      `${c} **1.** Developer Portal → OAuth2 → Redirects → dodaj:\n\`${verifyRedirect()}\`\nGeneral Information → Privacy Policy URL:\n\`${verifyPrivacy()}\``,
-      `${c} **2.** OAuth2 → **Reset Secret** (Client Secret) i Bot → **Reset Token** (token).`,
-      `${c} **3.** Dodaj bota na serwer z prawami: **Tworzenie zaproszeń**, **Zarządzanie rolami**, **Wyświetlanie kanałów**, **Wysyłanie wiadomości**, **Osadzanie linków**. Bez administratora.`,
+      `${c} ${x} **1.** Developer Portal → OAuth2 → Redirects → dodaj:\n\`${verifyRedirect()}\`\nGeneral Information → Privacy Policy URL:\n\`${verifyPrivacy()}\``,
+      `${c} ${x} **2.** OAuth2 → **Reset Secret** (Client Secret) i Bot → **Reset Token** (token).`,
+      `${c} ${x} **3.** Dodaj bota na serwer z prawami: **Tworzenie zaproszeń**, **Zarządzanie rolami**, **Wyświetlanie kanałów**, **Wysyłanie wiadomości**, **Osadzanie linków**. Bez administratora.`,
     ].join('\n'),
   );
   text(b, `-# 🔒 ${x} Token i Client Secret zapisujemy zaszyfrowane i nigdzie ich nie pokazujemy. Wpisuj je tylko w okienku, nigdy na czacie.`);
@@ -11381,7 +11506,11 @@ async function flowTest() {
   const texts = (j) => (j.components ?? []).flatMap((cmp) => (cmp.content ? [cmp.content] : texts(cmp)));
   const rulesMsgs = rules.map((_, idx) => rulesMessages(idx).map((m) => m.toJSON()));
   assert(!JSON.stringify(rulesMsgs).includes('§') && !JSON.stringify(rulesPanel(g, null).toJSON()).includes('§'), 'regulamin bez §');
-  for (const msgs of rulesMsgs) for (const m of msgs) assert(texts(m).join('').length <= 4000, 'każda wiadomość regulaminu w limicie 4000 znaków');
+  for (const msgs of rulesMsgs) for (const m of msgs) {
+    assert(texts(m).join('').length <= 4000, 'każda wiadomość regulaminu w limicie 4000 znaków');
+    const out = JSON.stringify(swapToFit({ components: [JSON.parse(JSON.stringify(m))] }));
+    assert(!out.includes(`${c} ${x}`), 'regulamin z emotką na początku linii');
+  }
   const ch1 = texts(rulesMsgs[0][0]).join('\n');
   assert(ch1.includes('`1.1`') && ch1.includes('`1.15`') && ch1.includes('ROZDZIAŁ 1. POSTANOWIENIA OGÓLNE'), 'rozdział 1: punkty 1.1-1.15');
   const ch3 = rulesMsgs[2].map((m) => texts(m).join('\n')).join('\n');
@@ -12747,6 +12876,7 @@ async function botPaymentTest() {
   const sj = JSON.stringify(swapped);
   assert(sj.includes('## ```🎫 TanieBoty × TICKETY```'), 'tytuł ze zwykłym emoji');
   assert(swapEmojiText('### 📊 × Nasze oceny\n✅ ok') === '### <:wykres:1562879059036217344> × Nasze oceny\n<a:TAK:1554504948211785778> ok', 'nagłówek ### i tekst z własnymi emoji');
+  assert(sj.includes(`\\n${rowMark} <a:TAK:`) && row('Cena', '`» × 5 zł`') === '» × **Cena:** `» × 5 zł`' && swapEmojiText(row('Cena', '`» × 5 zł`')) === `${rowMark} **Cena:** \`» × 5 zł\``, 'znacznik linii: emotka zamiast „» ×”, w kodzie bez zmian');
   assert(swapEmojiText('## ```🎫 TanieBoty × X```') === '## ```🎫 TanieBoty × X```', 'tytuł w ramce bez zmian');
   assert(sj.includes('<a:TAK:1554504948211785778> Gotowe <:zagroenie:1572529172734148649> uwaga') && sj.includes('```+rep ✅```'), 'emoji w tekście podmienione, w bloku kodu nie');
   assert(sj.includes('"emoji":{"id":"1572561074778017853","name":"klodka"') && sj.includes('"emoji":{"id":"1562879421893968062","name":"bilet"'), 'przyciski i menu z własnymi emoji');
@@ -12782,6 +12912,7 @@ async function botPaymentTest() {
   // Niedostępne emoji (usunięte albo z innego serwera) - bot je pomija zamiast wysyłać tekst <:nazwa:id>.
   availableEmojiIds = new Set(['1554504948211785778']); // tylko „TAK”
   const partial = JSON.stringify(swapEmojiPayload({ components: [{ type: 10, content: '✅ ok ⚠️ uwaga <:blik:1572559823323791572> BLIK' }, { type: 3, options: [{ label: 'BLIK', value: 'b', emoji: { id: '1557667222867157052', name: 'blik' } }] }] }));
+  assert(swapEmojiText(point('tekst')) === '» × tekst', 'bez dostępu do emotki zostaje „» ×”');
   availableEmojiIds = new Set();
   assert(partial.includes('<a:TAK:1554504948211785778> ok') && partial.includes('⚠️ uwaga') && partial.includes('BLIK') && !partial.includes('<:blik:') && !partial.includes('"emoji"'), 'niedostępne emoji pomijane');
   const swapCalls = [];
@@ -14177,7 +14308,7 @@ async function packagesTest() {
     for (const [name, v] of Object.entries(packageViewsForTest(guild('emoji-skan'))).filter(([n]) => /^(paczka|funkcje|przygotuj) /.test(n))) {
       let chars = 0;
       let parts = 0;
-      JSON.stringify(swapEmojiPayload(JSON.parse(J(v))), (k, val) => ((chars += k === 'content' ? val.length : 0), (parts += val && typeof val === 'object' && typeof val.type === 'number' ? 1 : 0), val));
+      JSON.stringify(swapToFit({ components: [JSON.parse(J(v))] }), (k, val) => ((chars += k === 'content' ? val.length : 0), (parts += val && typeof val === 'object' && typeof val.type === 'number' ? 1 : 0), val));
       assert(chars <= 4000 && parts <= 40 && !/[—–]|undefined/.test(J(v)), `${name}: ${chars} znaków, ${parts} elementów`);
     }
     for (const p of packagesOf(guild(GID))) if (!p.customOnly && !(p.groups.length && p.prepare.length && (p.onOrder || (p.banners.length && p.emotes.length)) && p.groups.every((s) => s.tags.length) && p.features.every((f) => f.length < 120))) throw new Error(`Test paczek: ${p.id}.json bez pełnej listy funkcji, rzeczy do przygotowania albo nazw plików`);
@@ -14256,14 +14387,17 @@ function emojiCoverageTest() {
   views['formularz inna płatność'] = otherPaymentModal('bot');
   // Tylko miejsca, w których Discord pokazuje własne emoji (treść, przyciski, opcje menu) - tytuły formularzy, etykiety i podpowiedzi zostają.
   const shown = new Set(['content', 'name']);
-  const swappable = new Set(Object.keys(emojiSwap).map((k) => k.replace(/️/g, '')));
+  Object.keys(botEmotes).forEach((name, n) => useBotEmote(name, `9${String(n).padStart(17, '0')}`));
   const left = [];
+  const oldMarks = [];
+  const tooLong = [];
   const walk = (node, name, key = '') => {
     if (Array.isArray(node)) return node.forEach((n) => walk(n, name, key));
     if (!node || typeof node !== 'object') {
       if (typeof node !== 'string' || !shown.has(key)) return;
       const text = node.replace(/```[\s\S]*?```|`[^`\n]*`/g, '');
-      for (const [e] of text.matchAll(/\p{Extended_Pictographic}/gu)) if (swappable.has(e)) left.push(`${name}: ${e}`);
+      for (const [e] of text.matchAll(/\p{Extended_Pictographic}/gu)) left.push(`${name}: ${e}`);
+      if (text.includes('»')) oldMarks.push(name);
       return;
     }
     for (const [k, v] of Object.entries(node)) walk(v, name, node.type === 2 && k === 'label' ? 'label' : k);
@@ -14271,17 +14405,94 @@ function emojiCoverageTest() {
   for (const [name, view] of Object.entries(views)) {
     const json = typeof view.toJSON === 'function' ? view.toJSON() : view;
     // Formularze idą do Discorda jako odpowiedź { type: 9, data }.
-    walk(swapEmojiPayload(json.title !== undefined && json.custom_id ? { type: 9, data: json } : json), name);
+    const sent = swapEmojiPayload(json.title !== undefined && json.custom_id ? { type: 9, data: json } : json);
+    walk(sent, name);
+    if (!fitsDiscord(shortEmojiNames({ components: [sent] }))) tooLong.push(`${name} (${textSize({ components: [sent] })})`);
   }
+  for (const key of Object.values(botEmotes).flat()) delete swapLookup[key.replace(/️/g, '')];
+  appEmoteIds.clear();
   delete store.guilds['emoji-skan'];
   hostingConfig = savedConfig;
   verifyConfig = savedVerify;
   if (left.length) throw new Error(`Zwykłe emoji zamiast własnych: ${[...new Set(left)].join(', ')}`);
+  if (oldMarks.length) throw new Error(`Został znacznik „»”: ${[...new Set(oldMarks)].join(', ')}`);
+  if (tooLong.length) throw new Error(`Z własnymi emoji za długie dla Discorda: ${tooLong.join(', ')}`);
   const rev = JSON.stringify(swapEmojiPayload({ type: 9, data: reviewModal('1').toJSON() }));
   if (!rev.includes('"name":"gwiazda"') || !rev.includes(`"id":"${customIdOf(emojiSwap['💻'] ?? '')}"`)) throw new Error('Formularz opinii bez własnych emoji');
   console.log(`✅ Test emoji: ${Object.keys(views).length} paneli, widoków i formularzy z własnymi emoji OK`);
 }
 
+async function botEmotesTest() {
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(`Emotki bota: ${msg}`);
+  };
+  const names = Object.keys(botEmotes);
+  // Każda emotka ma plik w emotki/, który Discord przyjmie, i żadne emoji nie jest na dwóch listach.
+  const noFile = names.filter((n) => !emoteFile(n));
+  assert(!noFile.length, `brak plików: ${noFile.join(', ')}`);
+  assert(names.every((n) => /^\w{2,32}$/.test(n) && readFileSync(emoteFile(n)).length <= 256 * 1024), 'nazwa i rozmiar do 256 KB');
+  const all = [...Object.keys(emojiSwap), ...Object.values(botEmotes).flat()];
+  assert(new Set(all).size === all.length, 'emoji na dwóch listach');
+  // Aplikacja ma już „plus”, Discord odrzuca „dom”, reszta jest wgrywana.
+  const sent = [];
+  let broken = true;
+  const list = new Map([['100', { id: '100', name: 'plus' }], ['101', { id: '101', name: 'moja' }]]);
+  const manager = {
+    fetch: async () => new Map(list),
+    create: async ({ attachment, name }) => {
+      if (broken && name === 'dom') throw new Error('Invalid Form Body\nimage: za dużo');
+      assert(Buffer.isBuffer(attachment) && attachment.length > 500, `obrazek ${name}`);
+      sent.push(name);
+      const e = { id: String(200 + sent.length), name, animated: name === 'swiat' };
+      list.set(e.id, e);
+      return e;
+    },
+  };
+  const edits = [];
+  const message = { edit: async (payload) => edits.push(payload) };
+  const channel = { guild: { iconURL: () => null }, messages: { fetch: async () => message } };
+  const client = { application: { emojis: manager }, emojis: { cache: new Map([['1562879541993672764', {}]]) }, guilds: { cache: new Map([['emotki-test', { id: 'emotki-test' }]]) }, channels: { fetch: async () => channel }, user: { displayAvatarURL: () => null } };
+  guild('emotki-test').panels = { regulamin: { channelId: '1', messageId: '2' }, tickety: { channelId: '1', messageId: '3' } };
+  const quiet = [console.log, console.warn];
+  const lines = [];
+  console.log = console.warn = (...a) => lines.push(a.join(' '));
+  const timer = globalThis.setTimeout;
+  const waits = [];
+  globalThis.setTimeout = (fn, ms) => (waits.push([fn, ms]), { unref() {} });
+  try {
+    assert(swapEmojiText('➕ nowy') === '➕ nowy', 'przed wgraniem zwykłe emoji');
+    const first = await startBotEmotes(client);
+    assert(first.added.length === names.length - 2 && first.failed.length === 1 && !sent.includes('plus') && !sent.includes('dom'), 'wgrane tylko brakujące');
+    assert(swapEmojiText('➕ 🏠 🌍 ↩️ 🏳️ 🏳️‍🌈') === `<:plus:100> 🏠 <a:swiat:${[...list.values()].find((e) => e.name === 'swiat').id}> <:strzalkawlewo:${[...list.values()].find((e) => e.name === 'strzalkawlewo').id}> <:flaga:${[...list.values()].find((e) => e.name === 'flaga').id}> 🏳️‍🌈`, 'podłączone emotki, bez psucia złożonych emoji');
+    assert(availableEmojiIds.has('100') && availableEmojiIds.has('101') && availableEmojiIds.has('1562879541993672764') && edits.length === 2, 'dostępne emotki i odświeżone panele');
+    refreshEmojiIds(client);
+    assert(availableEmojiIds.has('100'), 'zmiana emoji na serwerze nie gubi emotek bota');
+    assert(waits.length === 1 && waits[0][1] === 600_000 && lines.some((l) => l.includes('dom (image: za dużo)')), 'ponowienie za 10 minut');
+    broken = false;
+    await waits[0][0]();
+    assert(swapEmojiText('🏠').startsWith('<:dom:') && edits.length === 4 && lines.at(-1).includes(`wszystkie ${names.length} działają (wgrane teraz: 1)`), 'druga próba');
+    const count = sent.length;
+    await startBotEmotes(client);
+    assert(sent.length === count && edits.length === 4 && waits.length === 1, 'kolejny start niczego nie wgrywa');
+    list.clear();
+    const none = await syncBotEmotes(client, join(emoteDir, 'nie-ma'));
+    assert(none.missing.length === names.length && !none.added.length, 'brak folderu zgłoszony');
+    // Długa wiadomość: najpierw krótsze kody, potem zwykły tekst. Limit Discorda nigdy nie jest przekroczony.
+    const long = (n) => ({ data: { components: [{ type: 17, components: [{ type: 10, content: Array.from({ length: n }, () => point('x'.repeat(20))).join('\n') }] }] } });
+    const size = (n) => textSize(swapToFit(long(n)));
+    assert(size(10) === textSize(swapEmojiPayload(long(10))) && size(70) <= 4000 && JSON.stringify(swapToFit(long(70))).includes('<:tb:1562879541993672764> x'), 'skrócone kody w długiej wiadomości');
+    assert(textSize(long(140)) <= 4000 && JSON.stringify(swapToFit(long(140))).includes('» × x'), 'bardzo długa wiadomość bez własnych emoji');
+    assert(swapToFit({ content: `${point('a\n').repeat(60)}` }).content.includes('<:tb:') && swapToFit({ content: point('a') }).content.startsWith(rowMark), 'limit zwykłej wiadomości');
+  } finally {
+    [console.log, console.warn] = quiet;
+    globalThis.setTimeout = timer;
+    delete store.guilds['emotki-test'];
+    for (const key of Object.values(botEmotes).flat()) delete swapLookup[key.replace(/️/g, '')];
+    appEmoteIds.clear();
+    availableEmojiIds = new Set();
+  }
+  console.log(`✅ Test emotek bota: ${names.length} plików, wgrywanie, ponowienie, znacznik linii i limit znaków OK`);
+}
 
 async function nameStyleTest() {
   const assert = (cond, msg) => {
@@ -14931,6 +15142,7 @@ if (process.argv.includes('--check')) {
   await botPaymentTest();
   await shopTest();
   emojiCoverageTest();
+  await botEmotesTest();
   await nameStyleTest();
   await restoreTest();
   await summonTest();
@@ -14962,7 +15174,7 @@ function configuredEmojis() {
 }
 
 function refreshAvailableEmojis(client) {
-  availableEmojiIds = new Set(client.emojis.cache.keys());
+  refreshEmojiIds(client);
   const missing = configuredEmojis().filter(([, e]) => !availableEmojiIds.has(customIdOf(e)));
   if (missing.length) {
     console.warn(`⚠️ Emoji niedostępne dla bota (usunięte albo z serwera, na którym bota nie ma) - bot je pomija: ${missing.map(([n, e]) => `${n} ${e}`).join(', ')}`);
@@ -14973,6 +15185,8 @@ function refreshAvailableEmojis(client) {
 async function onReady(ready) {
   console.log(`✅ Zalogowano jako ${ready.user.tag}`);
   refreshAvailableEmojis(ready);
+  // W tle: pierwsze wgranie 33 emotek może chwilę potrwać.
+  startBotEmotes(ready).catch((err) => console.error('⚠️ Emotki bota:', err.message));
   const missingBanners = Object.entries(bannerFiles).filter(([key]) => key !== 'sklep').map(([, f]) => f).filter((f) => !existsSync(join(bannerDir, f)) && !existsSync(join(bannerDir, f.replace(/\.jpg$/, '.png'))));
   if (missingBanners.length) {
     console.warn(`⚠️ Brak banerów w folderze grafiki (${bannerDir}): ${missingBanners.join(', ')} - panele będą bez zdjęć. Wgraj pliki baner-*.jpg do folderu „grafiki” obok index.js.`);
@@ -15116,7 +15330,7 @@ function start(attempt = 0) {
   botClient.on(Events.InviteDelete, (inv) => inviteCache.get(inv.guild?.id)?.delete(inv.code));
   botClient.on(Events.GuildCreate, (g) => cacheInvites(g));
   // Dodane albo usunięte emoji na serwerze - odświeżamy listę dostępnych.
-  for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiDelete, Events.GuildEmojiUpdate]) botClient.on(ev, () => (availableEmojiIds = new Set(botClient.emojis.cache.keys())));
+  for (const ev of [Events.GuildEmojiCreate, Events.GuildEmojiDelete, Events.GuildEmojiUpdate]) botClient.on(ev, () => refreshEmojiIds(botClient));
   if (members) {
     botClient.on(Events.GuildMemberAdd, (m) => onMemberAdd(m).catch(console.error));
     botClient.on(Events.GuildMemberRemove, (m) => {
