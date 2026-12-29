@@ -87,7 +87,7 @@ To osobna funkcja od `/panel typ:weryfikacja` (tam jest tylko przycisk z linkiem
 ### Instalacja
 
 1. **DNS:** dodaj rekord `A` dla `weryfikacja.tanieboty.xyz` na adres VPS-a. W Cloudflare ustaw szarą chmurkę (DNS only), inaczej wszyscy będą mieć adres Cloudflare i blokady adresów nie zadziałają.
-2. **Wspólny bot („nasz bot”):** załóż w Developer Portal **nową** aplikację (nie TanieBoty). Bot → Reset Token, OAuth2 → Reset Secret, a w OAuth2 → Redirects dodaj `https://weryfikacja.tanieboty.xyz/oauth/callback`. Włącz **Public Bot**. Bez tego kroku działa tylko opcja „Własny bot”.
+2. **Wspólny bot („nasz bot”):** załóż w Developer Portal **nową** aplikację (nie TanieBoty). Bot → Reset Token, OAuth2 → Reset Secret, a w OAuth2 → Redirects dodaj `https://weryfikacja.tanieboty.xyz/oauth/callback`. W General Information → Privacy Policy URL wpisz `https://weryfikacja.tanieboty.xyz/prywatnosc` (Discord pokaże go w oknie autoryzacji). Włącz **Public Bot**. Bez tego kroku działa tylko opcja „Własny bot”.
 3. **Skrypt:** wgraj `narzedzia/weryfikacja-https.sh` na VPS z nginx i uruchom `sudo bash weryfikacja-https.sh weryfikacja.tanieboty.xyz PORT`, gdzie `PORT` to port serwera TanieBoty z zakładki Network. Skrypt wypisze gotową część `weryfikacja` do `config.json`, poczeka na restart bota, założy certyfikat i sprawdzi stronę.
 4. **config.json → `weryfikacja`:** wklej to, co wypisał skrypt, i dopisz `token` oraz `clientSecret` wspólnego bota.
 5. W konsoli bota powinna być linia `🔐 Weryfikacja: https://…`. Wyślij panel: `/panel typ:weryfikacje`.
@@ -101,14 +101,18 @@ To osobna funkcja od `/panel typ:weryfikacja` (tam jest tylko przycisk z linkiem
 | `proxycheckKey` | Klucz z proxycheck.io (kraj i VPN). Bez klucza limit sprawdzeń na dobę jest mniejszy |
 | `tylkoKlienci` | `true` = bota założy tylko ktoś, kto coś u Ciebie kupił |
 
+### Link do weryfikacji
+
+Właściciel bota kopiuje z panelu link prosto do autoryzacji Discorda (`https://discord.com/oauth2/authorize?…&state=<ID bota>`) i wstawia go, gdzie chce, także pod przycisk w swoim bocie. Po zgodzie Discord odsyła osobę na `/oauth/callback`, gdzie bot sprawdza zabezpieczenia i nadaje rolę. Wszystko działa na serwerze TanieBoty, klient nie potrzebuje hostingu.
+
 ### Zabezpieczenia
 
 - Tokeny, Client Secret, webhooki i adresy IP są zaszyfrowane (AES-256-GCM). Klucz leży w `klucz-weryfikacji.json` obok `index.js`, poza bazą i kopiami. **Zrób jego kopię i nikomu go nie wysyłaj.** Bez niego osoby muszą zweryfikować się od nowa.
-- Adres IP osoby widzi tylko właściciel bota: na liście i karcie osoby, w historii i na blackliście. W bazie jest zaszyfrowany. Na kanał logów trafia dopiero po włączeniu **IP w logach**. Strona pisze osobie przed logowaniem, że zapisuje adres IP i kto go widzi. Nie usuwaj tej informacji, bo adres IP to dane osobowe.
-- Link logowania jest podpisany, jednorazowy, ważny 10 minut i działa tylko w tej samej przeglądarce. Strona ma limity zapytań.
+- Adres IP osoby widzi tylko właściciel bota: na liście i karcie osoby, w historii i na blackliście. W bazie jest zaszyfrowany. Na kanał logów trafia dopiero po włączeniu **IP w logach**. Informacja o tym jest w zasadach prywatności (link w oknie autoryzacji Discorda) i na stronie po zalogowaniu. Nie usuwaj jej, bo adres IP to dane osobowe.
+- Kod z Discorda działa raz i tylko z Client Secret bota. Usuwanie danych wymaga podpisanego, jednorazowego linku w tej samej przeglądarce. Strona ma limity zapytań.
 - Bota założy i Pull zrobi tylko administrator danego serwera. Najwyżej 3 nowe serwery w tygodniu na bota.
 - Rola po weryfikacji nie może mieć uprawnień administracji.
-- Każda osoba widzi na stronie, na co się zgadza, i sama usunie swoje dane („Usuń moje dane”).
+- Każda osoba widzi zgodę w oknie Discorda, a po zalogowaniu to, co zapisaliśmy, i sama usunie swoje dane („Usuń moje dane”).
 - Panel admina → **Boty weryfikacji**: lista botów z Twojego serwera i wyłącznik. Danych osób tam nie widać.
 
 Dane botów są w `data/weryfikacja/` (jeden plik na bota) i w kopiach zapasowych.

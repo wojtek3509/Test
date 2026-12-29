@@ -6536,9 +6536,9 @@ command(
           { name: '💰 Cennik', value: 'cennik' },
           { name: '✅ Jak napisać legit checka (kanał legit checków)', value: 'vouch' },
           { name: '🛒 Sklep (ekran laptopa)', value: 'sklep' },
-          { name: '🔐 Weryfikacja (przycisk z linkiem)', value: 'weryfikacja' },
+          { name: '🔐 Weryfikacja na tym serwerze (przycisk z linkiem)', value: 'weryfikacja' },
           { name: '🤖 Boty Discord (oferta i ceny)', value: 'boty' },
-          { name: '🔐 Boty weryfikacji (każdy zakłada swojego)', value: 'weryfikacje' },
+          { name: '🔐 Boty weryfikacji (tu klienci biorą swój link)', value: 'weryfikacje' },
           { name: '👤 Panel klienta (boty, hosting, licencje, vouchery)', value: 'klient' },
           { name: '🛡️ Panel admina (generowanie botów, tylko na prywatny kanał)', value: 'admin' },
         ),
@@ -9481,7 +9481,8 @@ async function routeAdmin(i, action, id) {
 // Zabezpieczenia:
 // - tokeny i klucze są szyfrowane (AES-256-GCM), a klucz leży poza folderem data/ (klucz-weryfikacji.json),
 // - adresy IP są zaszyfrowane i widzi je tylko właściciel bota, a do porównań służy skrót (HMAC) osobny dla każdego bota,
-// - logowanie chronione podpisanym i jednorazowym `state` oraz ciasteczkiem (__Host-, HttpOnly, SameSite),
+// - link do kopiowania prowadzi prosto do autoryzacji Discorda, a jego kod działa raz i tylko z Client Secret bota,
+// - usuwanie danych chronione podpisanym i jednorazowym `state` oraz ciasteczkiem (__Host-, HttpOnly, SameSite),
 // - strona odpowiada tylko nginxowi, który zna klucz z config.json, i ma limity zapytań,
 // - Pull idzie tylko na serwer, na którym właściciel jest administratorem, najwyżej na 3 różne serwery w tygodniu,
 // - bot nigdy nie pokazuje tokenów i nie da się ich pobrać z panelu.
@@ -9499,7 +9500,11 @@ let verifyTimer = null;
 
 const verifySite = () => String(verifyConfig.adres ?? '').trim().replace(/\/+$/, '');
 const verifyRedirect = () => `${verifySite()}/oauth/callback`;
-const verifyLink = (bot) => `${verifySite()}/w/${bot.id}`;
+/** Link, który właściciel kopiuje: od razu autoryzacja Discorda. `state` mówi, do którego bota wraca osoba. */
+const verifyLink = (bot) => `https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: verifyApp(bot).appId ?? '0', response_type: 'code', redirect_uri: verifyRedirect(), scope: 'identify guilds.join', state: bot.id })}`;
+/** Strona z informacjami i usuwaniem danych. */
+const verifyInfoLink = (bot) => `${verifySite()}/w/${bot.id}`;
+const verifyPrivacy = () => `${verifySite()}/prywatnosc`;
 /** Czego brakuje w config.json → weryfikacja (null = strona może działać). */
 function verifyProblem() {
   if (!verifySite()) return 'brak `adres` w config.json → weryfikacja';
@@ -9698,7 +9703,7 @@ async function checkVerifyApp(token, secret) {
     if (err.oauth === 'invalid_client' || err.status === 401) throw userError('Client Secret nie pasuje do tego bota. Skopiuj go z Developer Portal → OAuth2 → **Reset Secret**.');
     if (!err.status || err.status >= 500) throw err;
   }
-  return { appId: app.id, userId: me.id, name: String(me.username ?? app.name ?? 'Bot').slice(0, 32), redirects: app.redirect_uris ?? [] };
+  return { appId: app.id, userId: me.id, name: String(me.username ?? app.name ?? 'Bot').slice(0, 32), redirects: app.redirect_uris ?? [], privacy: Boolean(app.privacy_policy_url) };
 }
 
 const permsOf = (g, member) => {
@@ -9969,8 +9974,8 @@ async function verifyHttp(req, res) {
     });
     res.end(req.method === 'HEAD' ? undefined : html);
   };
-  const page = (status, heading, message, { bot = null, tone = 'no', button = null, foot = '', headers } = {}) =>
-    send(status, verifyPage({ bot, heading, main: `<p>${esc(message)}</p>`, button, foot, nonce, status: tone }), headers);
+  const page = (status, heading, message, { bot = null, tone = 'no', button = null, note = '', foot = '', headers } = {}) =>
+    send(status, verifyPage({ bot, heading, main: `<p>${esc(message)}</p>${note}`, button, foot, nonce, status: tone }), headers);
 
   if (!['GET', 'HEAD'].includes(req.method)) return page(405, 'Tego tu nie ma', 'Ta strona służy tylko do weryfikacji.');
   // Sprawdzenie dla skryptu instalacyjnego: bez żadnych danych.
@@ -10016,14 +10021,19 @@ async function verifyHttp(req, res) {
   if (url.pathname === '/oauth/callback') {
     if (tooMany(`c|${ipScope(ip)}`, 60, 600_000)) return page(429, 'Za dużo prób', 'Poczekaj kilka minut i spróbuj jeszcze raz.', wait);
     const clear = { 'Set-Cookie': `${VERIFY_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax` };
-    const state = readState(url.searchParams.get('state'), cookieOf(req));
+    // Skopiowany link ma w `state` samo ID bota i pozwala tylko na weryfikację. Usuwanie danych wymaga podpisu i ciasteczka.
+    const raw = url.searchParams.get('state') ?? '';
+    const state = /^[a-z0-9]{6,20}$/.test(raw) ? { botId: raw, mode: 'wejdz' } : readState(raw, cookieOf(req));
     const bot = state && verifyBots.get(state.botId);
     if (!bot || bot.suspended) return page(400, 'Link stracił ważność', 'Wróć na Discorda i kliknij przycisk weryfikacji jeszcze raz.', { headers: clear });
-    const again = ['Spróbuj jeszcze raz', `/w/${bot.id}`];
+    const again = ['Spróbuj jeszcze raz', verifyLink(bot)];
     const code = url.searchParams.get('code');
     if (!code || url.searchParams.get('error')) return page(400, 'Weryfikacja przerwana', 'Bez zgody w Discordzie nie możemy Cię zweryfikować.', { bot, button: again, headers: clear });
     const r = await finishVerify(bot, state.mode, code, ip);
-    return page(r.ok ? 200 : 403, r.heading, r.message, { bot, tone: r.ok ? 'ok' : 'no', button: r.ok ? r.button : r.retry ? again : null, foot: r.ok && state.mode === 'wejdz' ? `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>` : '', headers: clear });
+    // Osoba od razu widzi, co zapisaliśmy i jak to usunąć (także po odmowie, bo zostaje w historii).
+    const note = r.saved ? '<ul><li><b>Zapisaliśmy</b> nazwę i ID konta, adres IP, kraj i dostawcę internetu. Widzi je właściciel serwera.</li></ul>' : '';
+    const foot = r.saved ? `<a href="/prywatnosc">Prywatność</a><a href="/w/${bot.id}/usun">Usuń moje dane</a>` : '';
+    return page(r.ok ? 200 : 403, r.heading, r.message, { bot, tone: r.ok ? 'ok' : 'no', button: r.ok ? r.button : r.retry ? again : null, note, foot, headers: clear });
   }
   return page(404, 'Tego tu nie ma', 'Sprawdź, czy link jest cały.');
 }
@@ -10065,7 +10075,7 @@ async function finishVerify(bot, mode, code, ip) {
     if (!bot.members[user.id]) await revokeVerify(bot, user.id, tokens.access_token);
     verifyEvent(bot, 'no', { userId: user.id, name, reason: refusal[0], addr: sealIp(bot, ip), country: info.country, vpn: Boolean(info.vpn) });
     sendVerifyLog(bot, '❌ Odmowa', [person, `Powód: **${refusal[0]}**`, place], colors.danger).catch(() => {});
-    return { ok: false, heading: 'Nie możemy Cię wpuścić', message: refusal[1], retry: refusal[0] === 'VPN lub proxy' };
+    return { ok: false, saved: true, heading: 'Nie możemy Cię wpuścić', message: refusal[1], retry: refusal[0] === 'VPN lub proxy' };
   }
   const old = bot.members[user.id];
   const member = (bot.members[user.id] = { name, at: Date.now(), first: old?.first ?? Date.now(), ip: mark, addr: sealIp(bot, ip), country: info.country, net: info.net, vpn: info.vpn, note: old?.note ?? null });
@@ -10078,6 +10088,7 @@ async function finishVerify(bot, mode, code, ip) {
   sendVerifyLog(bot, '✅ Zweryfikowano', [person, `Konto założone: <t:${Math.floor((Date.now() - accountAge(user.id)) / 1000)}:R>`, place, twins.length ? `⚠️ Ten sam adres: ${twins.slice(0, 5).map((id) => `<@${id}>`).join(', ')}` : null, bot.roleId && !role ? '⚠️ Nie nadałem roli. Sprawdź, czy rola bota jest wyżej i czy ma prawo **Zarządzanie rolami**.' : null, extra ? `Serwer zapasowy: ${pullWords[extra]}` : null], role ? colors.success : colors.warning).catch(() => {});
   return {
     ok: true,
+    saved: true,
     heading: 'Gotowe, witaj!',
     message: role ? `Konto ${name} jest zweryfikowane. Możesz wrócić na serwer.` : `Konto ${name} jest zweryfikowane, ale nie udało się nadać roli. Napisz do administracji serwera.`,
     button: bot.rules.redirect ? ['Wróć na serwer', bot.rules.redirect] : ['Otwórz Discorda', `https://discord.com/channels/${bot.guildId}`],
@@ -10109,6 +10120,7 @@ async function connectSharedVerify() {
     const app = await checkVerifyApp(verifyConfig.token, verifyConfig.clientSecret);
     verifyShared = { appId: app.appId, userId: app.userId };
     if (!app.redirects.includes(verifyRedirect())) console.warn(`⚠️ Weryfikacja: dodaj w Developer Portal → OAuth2 → Redirects adres ${verifyRedirect()} (bot ${app.name}).`);
+    if (!app.privacy) console.warn(`⚠️ Weryfikacja: wpisz w Developer Portal → General Information → Privacy Policy URL adres ${verifyPrivacy()} (bot ${app.name}). Discord pokaże go w oknie autoryzacji.`);
   } catch (err) {
     console.warn(`⚠️ Weryfikacja: wspólny bot nie działa (${err.message}).`);
     if (!err.userFacing) setTimeout(connectSharedVerify, 5 * 60_000).unref();
@@ -10195,7 +10207,6 @@ const verifySections = {
   black: ['Blacklista', '🚫', 'Osoby, adresy, kraje i dostawcy'],
   logs: ['Logi', '📜', 'Historia, kanał logów albo webhook'],
   page: ['Wygląd strony', '🎨', 'Tytuł, opis, kolor, logo i baner'],
-  msg: ['Wiadomość na serwerze', '📨', 'Panel z przyciskiem „Zweryfikuj się”'],
   rules: ['Zabezpieczenia', '🛡️', 'VPN, drugie konta, wiek konta'],
   bot: ['Ustawienia bota', '⚙️', 'Serwer, rola, token, usunięcie'],
   links: ['Linki', '🔗', 'Link weryfikacji i dodania bota'],
@@ -10231,7 +10242,7 @@ function verifyOwnersPanel(g, logo) {
       point('**Pull:** wszyscy, wybrany kraj albo tylko najnowsi. Do tego auto-dodawanie na serwer zapasowy.'),
       point('**Blacklista:** osoby, adresy, kraje i dostawcy internetu.'),
       point('**Zabezpieczenia:** blokada VPN, drugich kont i zbyt młodych kont.'),
-      point('**Wygląd i logi:** strona, wiadomość na serwerze, kanał logów albo webhook.'),
+      point('**Wygląd i logi:** strona po zalogowaniu, kanał logów albo webhook.'),
     ].join('\n'),
   );
   text(b, `-# 🔒 ${x} Tokeny i adresy IP są zaszyfrowane, a listę osób widzisz tylko Ty. Do ${verifyRules.botsPerUser} botów na osobę.`);
@@ -10273,7 +10284,7 @@ const verifyHelpView = () => {
         [
           '**1.** Utwórz bota: nasz (dodajesz go przyciskiem na serwer) albo własny, z Twoją nazwą i awatarem.',
           '**2.** Podaj ID serwera i rolę dla zweryfikowanych. Rola bota musi być wyżej niż ta rola.',
-          '**3.** Skopiuj swój link i wstaw go, gdzie chcesz, albo wyślij na kanał gotową wiadomość z przyciskiem. Osoby logują się przez Discorda i dostają rolę.',
+          '**3.** Skopiuj swój link i wstaw go, gdzie chcesz, np. pod przycisk w swoim bocie. Osoby logują się przez Discorda i dostają rolę.',
           '**4.** Gdy stracisz serwer, zrób nowy, dodaj na niego bota i użyj **Pull**.',
         ].join('\n'),
     ].join('\n'),
@@ -10296,7 +10307,7 @@ function verifyNewView(section = null) {
       verifyShared ? point('**Nasz bot:** nic nie ustawiasz. Dodajesz go na serwer przyciskiem i podajesz ID serwera.') : point('**Nasz bot:** jeszcze niedostępny, użyj własnego.'),
       point('**Własny bot:** Twoja nazwa i awatar. Potrzebujesz tokena i Client Secret z Developer Portal.'),
       `### ⚙️ ${x} Własny bot krok po kroku`,
-      `${c} **1.** Developer Portal → OAuth2 → Redirects → dodaj:\n\`${verifyRedirect()}\``,
+      `${c} **1.** Developer Portal → OAuth2 → Redirects → dodaj:\n\`${verifyRedirect()}\`\nGeneral Information → Privacy Policy URL:\n\`${verifyPrivacy()}\``,
       `${c} **2.** OAuth2 → **Reset Secret** (Client Secret) i Bot → **Reset Token** (token).`,
       `${c} **3.** Dodaj bota na serwer z prawami: **Tworzenie zaproszeń**, **Zarządzanie rolami**, **Wyświetlanie kanałów**, **Wysyłanie wiadomości**, **Osadzanie linków**. Bez administratora.`,
     ].join('\n'),
@@ -10557,8 +10568,8 @@ function verifyLogsView(bot) {
 function verifyLookView(bot) {
   const d = bot.design;
   const b = verifyBoxOf('page', bot);
-  text(b, ['>>> ' + [row('Tytuł', `**${cleanName(d.title)}**`), row('Opis', String(d.text).replace(/[`*]/g, '')), row('Kolor', `\`${d.color}\``), row('Logo', d.logo ? 'ustawione' : 'brak'), row('Baner', d.banner ? 'ustawiony' : 'brak')].join('\n'), `-# 🎨 ${x} Zmiany widać od razu po odświeżeniu strony. Logo i baner wysyłasz prosto z telefonu.`].join('\n'));
-  addRow(b, verifyButton(`wf:lookm:${bot.id}`, 'Zmień wygląd', '🎨', ButtonStyle.Primary), linkButton('Zobacz stronę', '🔗', verifyLink(bot)), ...(d.logo || d.banner ? [verifyButton(`wf:lookclear:${bot.id}`, 'Usuń obrazki', '🗑️')] : []));
+  text(b, ['>>> ' + [row('Tytuł', `**${cleanName(d.title)}**`), row('Opis', String(d.text).replace(/[`*]/g, '')), row('Kolor', `\`${d.color}\``), row('Logo', d.logo ? 'ustawione' : 'brak'), row('Baner', d.banner ? 'ustawiony' : 'brak')].join('\n'), `-# 🎨 ${x} Logo, baner i kolor widać po zalogowaniu, tytuł i opis na stronie z informacjami. Obrazki wysyłasz prosto z telefonu.`].join('\n'));
+  addRow(b, verifyButton(`wf:lookm:${bot.id}`, 'Zmień wygląd', '🎨', ButtonStyle.Primary), linkButton('Zobacz stronę', '🔗', verifyInfoLink(bot)), ...(d.logo || d.banner ? [verifyButton(`wf:lookclear:${bot.id}`, 'Usuń obrazki', '🗑️')] : []));
   return verifyNav(b, bot);
 }
 const verifyLookModal = (bot) =>
@@ -10571,34 +10582,6 @@ const verifyLookModal = (bot) =>
     ...[['logo', 'Logo', 'Kwadratowe. Puste = zostaje obecne.'], ['banner', 'Baner', 'Szeroki obrazek na górze strony. Puste = zostaje obecny.']].map(([id, label, hint]) =>
       new LabelBuilder().setLabel(label).setDescription(hint).setFileUploadComponent(new FileUploadBuilder().setCustomId(id).setMinValues(0).setMaxValues(1).setRequired(false)),
     ),
-  );
-
-/** Wiadomość z przyciskiem, którą bot weryfikacji wysyła na serwer właściciela. */
-function verifyMessage(bot) {
-  const m = bot.message;
-  const b = new ContainerBuilder().setAccentColor(parseInt(hexOf(m.color).slice(1), 16));
-  text(b, `## ${m.title}\n${m.text}`);
-  banner(b, m.image);
-  sep(b);
-  addRow(b, linkButton(m.button, '✅', verifyLink(bot)));
-  text(b, '-# Logujesz się przez Discorda. Nie widzimy hasła, e-maila ani wiadomości.');
-  return b;
-}
-function verifyMsgView(bot) {
-  const b = verifyBoxOf('msg', bot);
-  text(b, [`### 👀 ${x} Podgląd`, `**${bot.message.title}**`, bot.message.text, row('Przycisk', `\`${bot.message.button}\``), row('Obrazek', bot.message.image ? `[otwórz](${bot.message.image})` : 'brak'), row('Wysłana', bot.panel ? `<#${bot.panel.channelId}>` : 'jeszcze nie')].join('\n'));
-  addRow(b, verifyButton(`wf:msgm:${bot.id}`, 'Zmień treść', '✏️', ButtonStyle.Primary), verifyButton(`wf:sendm:${bot.id}`, 'Wyślij na kanał', '📨', ButtonStyle.Success));
-  return verifyNav(b, bot);
-}
-const verifyMsgModal = (bot) =>
-  verifyModal(
-    `wf:msgsubmit:${bot.id}`,
-    '✏️ Wiadomość na serwerze',
-    verifyField('title', 'Tytuł', 'np. Weryfikacja', { max: 100, value: bot.message.title }),
-    verifyField('text', 'Treść', 'Co ma zrobić osoba na serwerze', { max: 1000, value: bot.message.text, long: true }),
-    verifyField('button', 'Napis na przycisku', 'np. Zweryfikuj się', { max: 40, value: bot.message.button }),
-    verifyField('color', 'Kolor (hex)', 'np. #00B0F4', { max: 7, value: bot.message.color }),
-    verifyField('image', 'Link do obrazka', 'https://…', { max: 500, required: false, value: bot.message.image }),
   );
 
 function verifyRulesView(bot) {
@@ -10632,9 +10615,9 @@ function verifyBotView(bot) {
 }
 function verifyLinksView(bot) {
   const b = verifyBoxOf('links', bot);
-  text(b, [row('Link do weryfikacji', ''), codeBlock(verifyLink(bot)), row('Link do dodania bota', ''), codeBlock(verifyInvite(verifyApp(bot).appId ?? '0')), ...(bot.kind === 'own' ? [row('Redirect w Developer Portal', ''), codeBlock(verifyRedirect())] : [])].join('\n'));
-  text(b, `-# 🔗 ${x} Link wstaw, gdzie chcesz, także w swoim bocie. Hostingu nie potrzebujesz.`);
-  addRow(b, verifyButton(`wf:copy:${bot.id}`, 'Skopiuj link', '🔗', ButtonStyle.Success), linkButton('Zobacz stronę', '🌐', verifyLink(bot)));
+  text(b, [row('Link do weryfikacji (autoryzacja Discorda)', ''), codeBlock(verifyLink(bot)), row('Link do dodania bota', ''), codeBlock(verifyInvite(verifyApp(bot).appId ?? '0')), ...(bot.kind === 'own' ? [row('Redirect w Developer Portal', ''), codeBlock(verifyRedirect())] : [])].join('\n'));
+  text(b, `-# 🔗 ${x} Link wstaw, gdzie chcesz, także w swoim bocie. Hostingu nie potrzebujesz. Dopisz obok, że weryfikacja zapisuje adres IP.`);
+  addRow(b, verifyButton(`wf:copy:${bot.id}`, 'Skopiuj link', '🔗', ButtonStyle.Success), linkButton('Otwórz link', '🌐', verifyLink(bot)));
   return verifyNav(b, bot);
 }
 function verifyDeleteView(bot) {
@@ -10646,7 +10629,7 @@ function verifyDeleteView(bot) {
 
 const verifyViews = {
   dash: (bot) => verifyDashView(bot), people: (bot) => verifyPeopleView(bot), pull: verifyPullView, black: verifyBlackView, logs: verifyLogsView, page: verifyLookView,
-  msg: verifyMsgView, rules: verifyRulesView, bot: verifyBotView, links: verifyLinksView,
+  rules: verifyRulesView, bot: verifyBotView, links: verifyLinksView,
 };
 /** Który bot jest teraz otwarty u danej osoby. */
 const verifyChoice = new Map();
@@ -10713,7 +10696,7 @@ async function createVerifyBot(i, kind) {
     if (!/^[\w-]{20,80}$/.test(secret)) throw userError('To nie wygląda na Client Secret. Skopiuj go z Developer Portal → OAuth2 → **Reset Secret**.');
     if (token === i.client.token || token === verifyConfig.token) throw userError('To token naszego bota. Wpisz token swojego bota.');
     const app = await checkVerifyApp(token, secret);
-    Object.assign(bot, { name: cleanName(app.name).slice(0, 32), appId: app.appId, userId: app.userId, token: seal(token, `${id}:token`), secret: seal(secret, `${id}:secret`), redirectOk: app.redirects.includes(verifyRedirect()) });
+    Object.assign(bot, { name: cleanName(app.name).slice(0, 32), appId: app.appId, userId: app.userId, token: seal(token, `${id}:token`), secret: seal(secret, `${id}:secret`), redirectOk: app.redirects.includes(verifyRedirect()), privacyOk: app.privacy });
   } else if (!verifyShared) throw userError('Nasz bot jest chwilowo niedostępny. Użyj własnego.');
   const access = await verifyGuildAccess(bot, guildId, i.user.id);
   const wrong = checkVerifyRole(access, roleId);
@@ -10722,7 +10705,6 @@ async function createVerifyBot(i, kind) {
     guildId, guildName: access.name, roleId, roleName: roleId ? cleanName(access.guild.roles.find((r) => r.id === roleId).name) : null,
     backupGuildId: null, backupName: null, autoAdd: false, createdAt: Date.now(), suspended: false,
     design: { title: `Weryfikacja: ${access.name}`.slice(0, 60), text: 'Zaloguj się przez Discorda, żeby wejść na serwer. Trwa to kilka sekund.', color: '#00b0f4', logo: access.guild.icon ? `https://cdn.discordapp.com/icons/${guildId}/${access.guild.icon}.png?size=256` : null, banner: null },
-    message: { title: 'Weryfikacja', text: 'Kliknij przycisk i zaloguj się przez Discorda. Po chwili dostaniesz dostęp do serwera.', button: 'Zweryfikuj się', color: '#00b0f4', image: null },
     rules: { vpn: false, alts: false, minAge: 0, redirect: null },
     blacklist: { users: {}, ips: {}, countries: [], networks: [] },
     logs: { channelId: null, webhook: null }, targets: [], members: {}, events: [], daily: {},
@@ -10735,16 +10717,16 @@ async function createVerifyBot(i, kind) {
   text(
     b,
     [
-      '✅ **Bot weryfikacji gotowy.** To Twój link, skopiuj go i wstaw, gdzie chcesz: na kanał, do ogłoszenia albo pod przycisk w swoim bocie.',
+      '✅ **Bot weryfikacji gotowy.** To Twój link do autoryzacji Discorda. Skopiuj go i wstaw, gdzie chcesz: na kanał, do ogłoszenia albo pod przycisk w swoim bocie.',
       codeBlock(verifyLink(bot)),
       point('Hostingu nie potrzebujesz. Strona i bot działają u nas.'),
       kind === 'own' && !bot.redirectOk ? `⚠️ Dodaj jeszcze w Developer Portal → OAuth2 → Redirects ten adres, bez niego logowanie nie zadziała:\n\`${verifyRedirect()}\`` : null,
+      kind === 'own' && !bot.privacyOk ? `⚠️ W General Information → Privacy Policy URL wpisz \`${verifyPrivacy()}\`. Discord pokaże go osobom w oknie autoryzacji.` : null,
       access.canInvite ? null : '⚠️ Bot nie ma prawa **Tworzenie zaproszeń**, więc Pull na ten serwer nie zadziała.',
-      point('Wolisz gotową wiadomość z przyciskiem? Kliknij **Wyślij na kanał**.'),
       point('Potem ustaw kanał logów i zabezpieczenia.'),
     ].filter(Boolean).join('\n'),
   );
-  addRow(b, verifyButton(`wf:copy:${bot.id}`, 'Skopiuj link', '🔗', ButtonStyle.Success), verifyButton(`wf:sendm:${bot.id}`, 'Wyślij na kanał', '📨', ButtonStyle.Primary), linkButton('Zobacz stronę', '🌐', verifyLink(bot)));
+  addRow(b, verifyButton(`wf:copy:${bot.id}`, 'Skopiuj link', '🔗', ButtonStyle.Success), linkButton('Otwórz link', '🌐', verifyLink(bot)));
   return verifyNav(b, bot);
 }
 
@@ -10774,8 +10756,6 @@ const verifyModals = {
   blrem: (bot) => verifyBlackModal(bot, true),
   logm: (bot) => verifyModal(`wf:logsubmit:${bot.id}`, '📜 Gdzie wysyłać logi', verifyField('channel', 'ID kanału', 'puste = bez kanału', { max: 20, required: false, value: bot.logs.channelId }), verifyField('webhook', 'Albo link webhooka', 'https://discord.com/api/webhooks/…', { max: 300, required: false, description: 'Webhook ma pierwszeństwo przed kanałem. Zapisujemy go zaszyfrowany.' })),
   lookm: verifyLookModal,
-  msgm: verifyMsgModal,
-  sendm: (bot) => verifyModal(`wf:sendsubmit:${bot.id}`, '📨 Wyślij na kanał', verifyField('channel', 'ID kanału', 'np. 123456789012345678', { max: 20, value: bot.panel?.channelId, description: 'Przytrzymaj kanał → Kopiuj ID kanału.' })),
   rulesm: (bot) => verifyModal(`wf:rulessubmit:${bot.id}`, '🛡️ Wiek konta i link', verifyField('age', 'Najmłodsze konto (dni)', 'np. 14, puste = bez limitu', { max: 4, required: false, value: bot.rules.minAge || null }), verifyField('redirect', 'Link po weryfikacji', 'https://discord.gg/…', { max: 200, required: false, value: bot.rules.redirect })),
   botm: (bot) => verifyModal(`wf:botsubmit:${bot.id}`, '⚙️ Serwer i rola', guildField(bot.guildId), roleField(bot.roleId), verifyField('name', 'Nazwa (widzisz ją tylko Ty)', 'np. Weryfikacja mój serwer', { max: 32, value: bot.name })),
   tokenm: (bot) => verifyModal(`wf:tokensubmit:${bot.id}`, '🔑 Nowy token', verifyField('token', 'Token bota', 'Developer Portal → Bot → Reset Token', { max: 120 }), verifyField('secret', 'Client Secret', 'Developer Portal → OAuth2 → Reset Secret', { max: 80 })),
@@ -10952,29 +10932,6 @@ const verifyActions = {
     verifyEvent(bot, 'set', { name: 'wygląd strony' });
     return verifyLookView(bot);
   },
-  msgsubmit(i, bot) {
-    const v = (id) => i.fields.getTextInputValue(id)?.trim() || '';
-    bot.message = { title: v('title').replace(/\n/g, ' ').slice(0, 100) || bot.message.title, text: v('text').slice(0, 1000) || bot.message.text, button: v('button').slice(0, 40) || bot.message.button, color: hexValue(v('color')), image: httpsLink(v('image')) };
-    verifyEvent(bot, 'set', { name: 'wiadomość na serwerze' });
-    return verifyMsgView(bot);
-  },
-  async sendsubmit(i, bot) {
-    const channelId = idValue(i.fields.getTextInputValue('channel'), 'ID kanału');
-    // Wspólny bot pisze tylko u kogoś, kto dalej jest administratorem serwera.
-    await verifyGuildAccess(bot, bot.guildId, i.user.id);
-    await verifyChannel(bot, channelId);
-    let sent;
-    try {
-      sent = await verifyBotRest(bot, 'POST', `/channels/${channelId}/messages`, { json: { flags: V2, components: [verifyMessage(bot).toJSON()], allowed_mentions: { parse: [] } } });
-    } catch (err) {
-      if (err.status === 403) throw userError('Bot weryfikacji nie może pisać na tym kanale. Daj mu **Wyświetlanie kanału**, **Wysyłanie wiadomości** i **Osadzanie linków**.');
-      if (err.status === 400) throw userError('Discord odrzucił wiadomość. Najczęściej winny jest link do obrazka, usuń go albo podaj inny.');
-      throw err;
-    }
-    bot.panel = { channelId, messageId: sent?.id ?? null };
-    saveVerify(bot);
-    return verifyMsgView(bot);
-  },
   flip(i, bot, key) {
     if (['vpn', 'alts'].includes(key)) bot.rules[key] = !bot.rules[key];
     verifyEvent(bot, 'set', { name: key === 'vpn' ? 'blokada VPN' : 'blokada drugich kont' });
@@ -10995,7 +10952,7 @@ const verifyActions = {
     if (wrong) throw userError(wrong);
     // Przejście na inny serwer też liczy się do tygodniowego limitu, żeby nie dało się go obejść tędy.
     if (guildId !== bot.guildId && !pullTargetAllowed(bot, guildId)) throw userError(`W tym tygodniu masz już ${verifyRules.targetsPerWeek} różne serwery. Następny dodasz za kilka dni.`);
-    if (guildId !== bot.guildId) Object.assign(bot, { panel: null, logs: { ...bot.logs, channelId: null, ip: false } });
+    if (guildId !== bot.guildId) Object.assign(bot, { logs: { ...bot.logs, channelId: null, ip: false } });
     if (guildId === bot.backupGuildId) Object.assign(bot, { backupGuildId: null, backupName: null, autoAdd: false });
     Object.assign(bot, { guildId, guildName: access.name, roleId, roleName: roleId ? cleanName(access.guild.roles.find((r) => r.id === roleId).name) : null, name: cleanName(i.fields.getTextInputValue('name') || bot.name).slice(0, 32) });
     verifyEvent(bot, 'set', { name: 'serwer i rola' });
@@ -14278,8 +14235,8 @@ function emojiCoverageTest() {
   views['powiadomienie DM'] = summonView('1', '2', 'klient', '🎫 Ticket', 'tekst');
   Object.assign(views, packageViewsForTest(g));
   const member = { name: 'Jan', at: 2, first: 1, ip: 'a', country: 'PL', net: 'Orange', vpn: true, note: 'x', dead: false };
-  const vf = { id: 'abc123', ownerId: '1', home: 'emoji-skan', kind: 'own', appId: '1', name: 'Bot', guildId: '1', guildName: 'Serwer', roleId: '1', roleName: 'Rola', backupGuildId: '2', backupName: 'Zapas', autoAdd: true, createdAt: 1, design: { title: 'T', text: 'O', color: '#00b0f4', logo: 'png', banner: null }, message: { title: 'T', text: 'O', button: 'P', color: '#00b0f4', image: null }, rules: { vpn: true, alts: false, minAge: 7, redirect: null }, blacklist: { users: { 175928847299117063: { at: 1 } }, ips: { abcdefgh: { at: 1, userId: '1' } }, countries: ['DE'], networks: ['Nord'] }, logs: { channelId: '1', webhook: null }, members: { 175928847299117063: member, 175928847299117064: { ...member, dead: true } }, events: Object.keys(eventWords).map((type) => ({ type, at: 1, userId: '1' })), daily: {} };
-  for (const [k, v] of Object.entries(verifyViewsForTest(vf))) if (k !== 'wiadomość') views[`weryfikacja ${k}`] = v; // wiadomość wysyła inny bot, bez naszych emoji
+  const vf = { id: 'abc123', ownerId: '1', home: 'emoji-skan', kind: 'own', appId: '1', name: 'Bot', guildId: '1', guildName: 'Serwer', roleId: '1', roleName: 'Rola', backupGuildId: '2', backupName: 'Zapas', autoAdd: true, createdAt: 1, design: { title: 'T', text: 'O', color: '#00b0f4', logo: 'png', banner: null }, rules: { vpn: true, alts: false, minAge: 7, redirect: null }, blacklist: { users: { 175928847299117063: { at: 1 } }, ips: { abcdefgh: { at: 1, userId: '1' } }, countries: ['DE'], networks: ['Nord'] }, logs: { channelId: '1', webhook: null }, members: { 175928847299117063: member, 175928847299117064: { ...member, dead: true } }, events: Object.keys(eventWords).map((type) => ({ type, at: 1, userId: '1' })), daily: {} };
+  for (const [k, v] of Object.entries(verifyViewsForTest(vf))) views[`weryfikacja ${k}`] = v;
   views['weryfikacja admin'] = verifyAdminView('emoji-skan');
   views['formularz opinii'] = reviewModal('1');
   for (const type of Object.keys(ticketTypes)) views[`formularz ${type}`] = ticketModal(type);
@@ -14625,8 +14582,10 @@ async function verifyBotsTest() {
     assert(verifyBots.size === 0, 'nieudane próby nic nie zapisują');
     const created = (await act(ANNA, 'wf:newsubmit:shared', form(G1))).shown;
     const bot = [...verifyBots.values()][0];
-    assert(created.includes('Bot weryfikacji gotowy') && created.includes(`https://weryfikacja.test/w/${bot.id}`), 'bot utworzony, link do skopiowania od razu');
-    assert((await act(ANNA, `wf:copy:${bot.id}`)).content === `https://weryfikacja.test/w/${bot.id}` && !(await act(OBCA, `wf:copy:${bot.id}`)).content, 'sam link do skopiowania');
+    assert(created.includes('Bot weryfikacji gotowy') && created.includes('discord.com/oauth2/authorize') && created.includes(`state=${bot.id}`), 'bot utworzony, link do autoryzacji od razu');
+    const copied = new URL((await act(ANNA, `wf:copy:${bot.id}`)).content);
+    assert(copied.origin + copied.pathname === 'https://discord.com/oauth2/authorize' && copied.searchParams.get('client_id') === verifyShared.appId && copied.searchParams.get('scope') === 'identify guilds.join' && copied.searchParams.get('redirect_uri') === 'https://weryfikacja.test/oauth/callback' && copied.searchParams.get('state') === bot.id && copied.href.length < 512, 'skopiowany link to autoryzacja Discorda');
+    assert(!(await act(OBCA, `wf:copy:${bot.id}`)).content, 'cudzego linku nie da się skopiować z panelu');
     assert(bot.guildName === 'Serwer 1' && bot.ownerId === ANNA && bot.home === HOME, 'dane bota');
 
     // 3. Własny bot: token sprawdzony w Discordzie i zapisany tylko zaszyfrowany.
@@ -14669,6 +14628,11 @@ async function verifyBotsTest() {
     assert(l.to.searchParams.get('client_id') === verifyShared.appId && l.to.searchParams.get('scope') === 'identify guilds.join' && l.to.searchParams.get('redirect_uri') === 'https://weryfikacja.test/oauth/callback', 'adres logowania');
     assert(/^__Host-tbw=.*; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/.test(l.setCookie), 'ciasteczko');
     assert(bot.members[JAN] && calls.some((q) => q.path === `/guilds/${G1}/members/${JAN}/roles/${ROLE}`), 'osoba zapisana, rola nadana');
+    // Skopiowany link: powrót z Discorda bez ciasteczka i bez podpisu działa, ale tylko do weryfikacji.
+    delete bot.members[JAN];
+    const direct = await (await get(`/oauth/callback?code=abc&state=${bot.id}`)).text();
+    assert(direct.includes('Gotowe') && direct.includes('adres IP') && direct.includes(`/w/${bot.id}/usun`) && bot.members[JAN], 'weryfikacja ze skopiowanego linku i informacja o danych');
+    assert((await get('/oauth/callback?code=abc&state=niematakiego')).status === 400 && (await get(`/oauth/callback?state=${bot.id}&error=access_denied`)).status === 400, 'nieznany bot i brak zgody');
     // Ten sam state drugi raz, cudze ciasteczko, podrobiony i przeterminowany state.
     const used = l.to.searchParams.get('state');
     assert((await get(`/oauth/callback?code=abc&state=${used}`, { cookie: l.jar })).status === 400, 'state jest jednorazowy');
@@ -14787,7 +14751,7 @@ async function verifyBotsTest() {
     assert(away.errors.join().includes('PULL ZAKOŃCZONY') && !away.shown.includes('PULL ZAKOŃCZONY'), 'wynik Pulla osobno');
 
     // 8. Panel: tylko właściciel, kanały i webhook, obrazki, wiadomość na serwerze.
-    for (const action of ['dash', 'people', 'pull', 'black', 'logs', 'page', 'msg', 'rules', 'bot', 'links', 'del', 'delyes', 'logm', 'tokenm']) {
+    for (const action of ['dash', 'people', 'pull', 'black', 'logs', 'page', 'rules', 'bot', 'links', 'del', 'delyes', 'logm', 'tokenm']) {
       const res = await act(OBCA, `wf:${action}:${bot.id}`, { admin: true });
       assert(res.error.includes('nie należy do Ciebie') && !res.shown && !res.modal, `obca osoba nie otworzy: ${action}`);
     }
@@ -14798,9 +14762,6 @@ async function verifyBotsTest() {
     calls.length = 0;
     await act(ANNA, `wf:logsubmit:${bot.id}`, { fields: { webhook: `https://discord.com/api/webhooks/${hook}` } });
     assert(calls.some((q) => q.path === `/webhooks/${hook}` && q.body.allowed_mentions.parse.length === 0) && !JSON.stringify(bot).includes('w'.repeat(68)), 'webhook działa i jest zaszyfrowany');
-    await act(ANNA, `wf:sendsubmit:${bot.id}`, { fields: { channel: '900000000000000001' } });
-    const posted = calls.find((q) => q.path === '/channels/900000000000000001/messages');
-    assert(JSON.stringify(posted.body).includes(`https://weryfikacja.test/w/${bot.id}`) && posted.auth === `Bot ${SHARED}`, 'wiadomość z przyciskiem wysłana');
     const look = { fields: { title: 'Mój serwer', text: 'Opis', color: '#ff8800' } };
     await act(ANNA, `wf:looksubmit:${bot.id}`, { ...look, files: { logo: { size: 100, url: 'https://cdn.discordapp.com/attachments/1/2/logo.png' } } });
     r = await get(`/w/${bot.id}/logo`);
@@ -14877,7 +14838,7 @@ async function verifyBotsTest() {
 
     // 11. Wyłącznik administracji, limit zapytań, kopia zapasowa, usunięcie bota.
     bot.suspended = true;
-    assert((await get(`/w/${bot.id}`)).status === 404 && (await act(ANNA, `wf:people:${bot.id}`)).error.includes('Administracja wyłączyła'), 'wyłączony bot');
+    assert((await get(`/w/${bot.id}`)).status === 404 && (await get(`/oauth/callback?code=abc&state=${bot.id}`)).status === 400 && (await act(ANNA, `wf:people:${bot.id}`)).error.includes('Administracja wyłączyła'), 'wyłączony bot');
     bot.suspended = false;
     verifyHits.clear();
     let blocked = 0;
@@ -14927,7 +14888,7 @@ function verifyViewsForTest(bot) {
   const views = {};
   for (const [name, build] of Object.entries(verifyViews)) if (name !== 'dash') views[name] = build(bot);
   for (const [name, build] of Object.entries(verifyModals)) views[`formularz ${name}`] = build(bot, id);
-  return Object.assign(views, { person: verifyPersonView(bot, id), delete: verifyDeleteView(bot), mine: verifyMineView([bot], 'x'), new: verifyNewView('pull'), help: verifyHelpView(), 'formularz own': verifyNewModal('own'), 'formularz shared': verifyNewModal('shared'), wiadomość: verifyMessage(bot) });
+  return Object.assign(views, { person: verifyPersonView(bot, id), delete: verifyDeleteView(bot), mine: verifyMineView([bot], 'x'), new: verifyNewView('pull'), help: verifyHelpView(), 'formularz own': verifyNewModal('own'), 'formularz shared': verifyNewModal('shared') });
 }
 
 // ═══ START ═════════════════════════════════════════════════════════════

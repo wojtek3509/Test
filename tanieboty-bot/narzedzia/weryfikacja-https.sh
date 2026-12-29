@@ -138,6 +138,7 @@ sleep 1
 if [ "$(curl -fsS --noproxy '*' --max-time 10 --resolve "$DOMENA:443:127.0.0.1" ${CURL_OPCJE:-} "https://$DOMENA/zdrowie" 2>/dev/null || true)" = ok ]; then
   echo; echo "✅ Gotowe: https://$DOMENA działa."
   echo "   Redirect do Developer Portal → OAuth2 → Redirects: https://$DOMENA/oauth/callback"
+  echo "   General Information → Privacy Policy URL: https://$DOMENA/prywatnosc"
 else
   stop "nginx działa, ale strona nie odpowiada przez https. Sprawdź: curl -I https://$DOMENA/zdrowie"
 fi
