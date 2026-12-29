@@ -10568,8 +10568,8 @@ function verifyPeopleView(bot, page = 1, query = '') {
     b,
     [
       `-# ${q ? `Szukasz: ${cleanName(query)} • znaleziono: ${all.length}` : `Osób: ${all.length}`} • strona ${n} z ${pages}`,
-      list.map(([id, m]) => `${bot.blacklist.users[id] ? '🚫' : m.dead ? '💤' : '🟢'} <@${id}> **${m.name}** • ${flagOf(m.country)}${showIp(bot, m.addr) ? ` \`${showIp(bot, m.addr)}\`` : ''} • ${ts(m.at, 'd')}${m.vpn ? ' • VPN' : ''}${m.note ? ' • 📝' : ''}`).join('\n') || (q ? 'Nikogo nie znaleziono.' : 'Nikt się jeszcze nie zweryfikował.'),
-      list.length ? '-# 🟢 aktywny • 💤 cofnięta zgoda • 🚫 zablokowany' : null,
+      // Stan słowem przy każdej osobie, bez wspólnej legendy (wyglądała jak opis jednej osoby).
+      list.map(([id, m]) => `${bot.blacklist.users[id] ? '🚫' : m.dead ? '💤' : '🟢'} <@${id}> **${m.name}** • ${bot.blacklist.users[id] ? 'zablokowany' : m.dead ? 'cofnięta zgoda' : 'aktywny'} • ${flagOf(m.country)}${showIp(bot, m.addr) ? ` \`${showIp(bot, m.addr)}\`` : ''} • ${ts(m.at, 'd')}${m.vpn ? ' • VPN' : ''}${m.note ? ' • 📝' : ''}`).join('\n') || (q ? 'Nikogo nie znaleziono.' : 'Nikt się jeszcze nie zweryfikował.'),
     ].filter(Boolean).join('\n'),
   );
   if (list.length) addRow(b, new StringSelectMenuBuilder().setCustomId(`wf:person:${bot.id}`).setPlaceholder('Zarządzaj osobą').addOptions(list.map(([id, m]) => ({ label: m.name.slice(0, 100), value: id, description: id }))));
@@ -14941,6 +14941,8 @@ async function verifyBotsTest() {
     await pull(G2);
     await finished();
     assert(bot.members[JAN].dead && bot.events[0].type === 'pull' && bot.events[0].count === 0, 'cofnięta zgoda, limit serwerów i osoba już dodana');
+    const people = JSON.stringify(verifyPeopleView(bot).toJSON());
+    assert(people.includes(`💤 <@${JAN}>`) && people.split(`<@${JAN}>`)[1].split('\\n')[0].includes('• cofnięta zgoda •') && !people.includes('cofnięta zgoda • 🚫'), 'stan przy osobie, bez legendy');
     pullErrors.clear();
     bot.members[OLA].until = 0;
     codeUser = OLA;
