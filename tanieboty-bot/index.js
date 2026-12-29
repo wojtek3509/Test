@@ -9694,6 +9694,8 @@ const ipMark = (bot, ip) => createHmac('sha256', verifySecrets().ip).update(`${b
 // ─── Zapis ─────────────────────────────────────────────────────────────
 
 const verifyDir = () => join(dataDir, VERIFY_FOLDER);
+/** Ktoś wpisał ID zamiast nazwy: pokazujemy nazwę serwera. */
+const fixBotName = (bot) => (/^\d{15,}$/.test(bot.name) ? Object.assign(bot, { name: `Weryfikacja ${bot.guildName}`.slice(0, 32) }) : bot);
 function loadVerifyBots() {
   verifyBots.clear();
   if (!existsSync(verifyDir())) return;
@@ -9706,7 +9708,7 @@ function loadVerifyBots() {
       if (err.code) throw err;
       bot = recoverFile(VERIFY_FOLDER, file, err);
     }
-    if (bot.id === file.slice(0, -5)) verifyBots.set(bot.id, bot);
+    if (bot.id === file.slice(0, -5)) verifyBots.set(bot.id, fixBotName(bot));
   }
 }
 function saveVerify(bot) {
@@ -10014,13 +10016,68 @@ async function verifyRole(bot, userId) {
   }
 }
 
+// Wspólny bot weryfikacji to osobna aplikacja, więc emotki z logów muszą być także u niego. Bot kopiuje je sam przy starcie.
+// Własne boty klientów i webhooki dostają zwykłe emoji i „» ×”.
+const logEmotes = ['✅', '👥', '💤', '📦', '🚫', '⚠️', '🔐'];
+const bareEmoji = (e) => e.replace(/\uFE0F/g, '');
+const logEmoteRe = new RegExp([`${c} ${x}`, ...logEmotes.map((e) => `${bareEmoji(e)}\\uFE0F?`)].join('|'), 'gu');
+const sharedEmotes = new Map();
+async function syncSharedEmotes() {
+  const path = `/applications/${verifyShared.appId}/emojis`;
+  const auth = `Bot ${verifyConfig.token}`;
+  const have = new Map(((await verifyRest('GET', path, { auth }))?.items ?? []).map((e) => [e.name, e]));
+  for (const plain of [`${c} ${x}`, ...logEmotes]) {
+    const own = Object.keys(botEmotes).find((name) => botEmotes[name].includes(plain));
+    const [, animated = '', name = own, id = null] = /^<(a?):(\w+):(\d+)>$/.exec(plain === `${c} ${x}` ? rowMark : (emojiSwap[plain] ?? '')) ?? [];
+    let emote = have.get(name);
+    if (!emote) {
+      let image;
+      if (id) {
+        const res = await httpFetch(`https://cdn.discordapp.com/emojis/${id}.${animated ? 'gif' : 'png'}`, { signal: AbortSignal.timeout(15_000) });
+        if (!res.ok) throw new Error(`emotka ${name}: HTTP ${res.status}`);
+        image = Buffer.from(await res.arrayBuffer());
+      } else image = emoteFile(name) && readFileSync(emoteFile(name));
+      if (!image) continue;
+      emote = await verifyRest('POST', path, { auth, json: { name, image: `data:image/${animated ? 'gif' : 'png'};base64,${image.toString('base64')}` } });
+    }
+    sharedEmotes.set(bareEmoji(plain), `<${animated}:${name}:${emote.id}>`);
+  }
+}
+const swapLogText = (content) =>
+  content
+    .split(/(```[\s\S]*?```|`[^`\n]*`)/)
+    .map((part, i) => (i % 2 ? part : part.replace(logEmoteRe, (m) => sharedEmotes.get(bareEmoji(m)) ?? m)))
+    .join('');
+
+/** Osoba w logach jako link do profilu. Oznaczenie <@id> kogoś spoza serwera wyświetla się jako same cyfry. */
+const profileLink = (userId, name) => `[${cleanName(name)}](https://discord.com/users/${userId})`;
+const userAvatar = (user) =>
+  /^(a_)?[0-9a-f]{32}$/.test(user.avatar ?? '')
+    ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.${user.avatar.startsWith('a_') ? 'gif' : 'png'}?size=128`
+    : `https://cdn.discordapp.com/embed/avatars/${(BigInt(user.id) >> 22n) % 6n}.png`;
+
+/** Karta logu weryfikacji: tytuł w ramce, grupy linii oddzielone separatorem, avatar po prawej i stopka. */
+function verifyLogCard(bot, { emoji, heading, groups, color = colors.brand, thumb = null }) {
+  const b = box(color);
+  const [first = [], ...rest] = groups.map((g) => g.filter(Boolean)).filter((g) => g.length);
+  header(b, `## \`\`\`${emoji} Weryfikacja ${x} ${upper(heading)}\`\`\`\n>>> ${first.join('\n')}`, thumb);
+  for (const group of rest) {
+    sep(b);
+    text(b, `>>> ${group.join('\n')}`);
+  }
+  sep(b);
+  text(b, `-# 🔐 ${cleanName(bot.name)} • ${ts(Date.now(), 'f')}`);
+  return b;
+}
+
 /** Wpis na kanał logów albo webhook właściciela. */
-async function sendVerifyLog(bot, heading, lines, color = colors.brand) {
-  const embed = { title: heading.slice(0, 200), description: lines.filter(Boolean).join('\n').slice(0, 3500), color, timestamp: new Date().toISOString(), footer: { text: bot.name } };
-  const body = { embeds: [embed], allowed_mentions: { parse: [] } };
+async function sendVerifyLog(bot, card) {
+  const hook = bot.logs.webhook ? unseal(bot.logs.webhook, `${bot.id}:webhook`) : null;
+  const content = (key, value) => (key === 'content' && !hook && bot.kind === 'shared' ? swapLogText(value) : value);
+  const body = { flags: V2, components: [JSON.parse(JSON.stringify(verifyLogCard(bot, card).toJSON(), content))], allowed_mentions: { parse: [] } };
   try {
-    const hook = bot.logs.webhook ? unseal(bot.logs.webhook, `${bot.id}:webhook`) : null;
-    if (hook) await verifyRest('POST', `/webhooks/${hook}`, { json: body });
+    // Bez with_components Discord pomija komponenty w webhookach i wiadomość jest pusta.
+    if (hook) await verifyRest('POST', `/webhooks/${hook}?with_components=true`, { json: body });
     else if (bot.logs.channelId) await verifyBotRest(bot, 'POST', `/channels/${bot.logs.channelId}/messages`, { json: body });
   } catch (err) {
     bot.logs.problem = `${err.message}, ${dayKey()}`;
@@ -10193,14 +10250,22 @@ async function finishVerify(bot, mode, code, ip) {
   if (!scopes.includes('guilds.join') || !tokens.refresh_token) return { ok: false, retry: true, heading: 'Brakuje zgody', message: 'Do weryfikacji potrzebna jest zgoda na dodanie do serwera. Spróbuj jeszcze raz.' };
   const info = await ipInfo(ip);
   const mark = ipMark(bot, ip);
-  const place = `${flagOf(info.country)} ${countryName(info.country)}${info.net ? ` • ${cleanName(info.net)}` : ''} • VPN: ${info.vpn === null ? 'nie sprawdzono' : info.vpn ? 'tak' : 'nie'}`;
-  const person = `<@${user.id}> (${name}, \`${user.id}\`)${bot.logs.ip ? `\nAdres IP: ||\`${ip}\`||` : ''}`;
+  const nick = cleanName(user.username);
+  const created = Date.now() - accountAge(user.id);
+  const logCardOf = (emoji, heading, color, ...more) => ({
+    emoji, heading, color, thumb: userAvatar(user),
+    groups: [
+      [row('Osoba', `${profileLink(user.id, name)}${nick && nick !== name ? ` • ${nick}` : ''}`), row('ID', `\`${user.id}\``), row('Konto założone', `${ts(created, 'd')} (${ts(created)})`)],
+      [row('Kraj', `${flagOf(info.country)} ${countryName(info.country)}`), info.net ? row('Internet', cleanName(info.net)) : null, row('VPN', info.vpn === null ? 'nie sprawdzono' : info.vpn ? 'tak' : 'nie'), bot.logs.ip ? row('Adres IP', `||\`${ip}\`||`) : null],
+      ...more,
+    ],
+  });
   const refusal = verifyRefusal(bot, user.id, mark, info);
   if (refusal) {
     // Osoba zweryfikowana wcześniej zachowuje wpis (np. dziś wchodzi z VPN), nowa nie zostawia żadnego tokena.
     if (!bot.members[user.id]) await revokeVerify(bot, user.id, tokens.access_token);
     verifyEvent(bot, 'no', { userId: user.id, name, reason: refusal[0], addr: sealIp(bot, ip), country: info.country, vpn: Boolean(info.vpn) });
-    sendVerifyLog(bot, '❌ Odmowa', [person, `Powód: **${refusal[0]}**`, place], colors.danger).catch(() => {});
+    sendVerifyLog(bot, logCardOf('❌', 'Odmowa', colors.danger, [row('Powód', `**${refusal[0]}**`)])).catch(() => {});
     return { ok: false, saved: true, heading: 'Nie możemy Cię wpuścić', message: refusal[1], retry: refusal[0] === 'VPN lub proxy' };
   }
   const old = bot.members[user.id];
@@ -10211,7 +10276,15 @@ async function finishVerify(bot, mode, code, ip) {
   let extra = null;
   if (bot.autoAdd && bot.backupGuildId) extra = await pullMember(bot, bot.backupGuildId, user.id).catch(() => 'error');
   const twins = twinsOf(bot, user.id, mark);
-  sendVerifyLog(bot, '✅ Zweryfikowano', [person, `Konto założone: <t:${Math.floor((Date.now() - accountAge(user.id)) / 1000)}:R>`, place, twins.length ? `⚠️ Ten sam adres: ${twins.slice(0, 5).map((id) => `<@${id}>`).join(', ')}` : null, bot.roleId && !role ? '⚠️ Nie nadałem roli. Sprawdź, czy rola bota jest wyżej i czy ma prawo **Zarządzanie rolami**.' : null, extra ? `Serwer zapasowy: ${pullWords[extra]}` : null], role ? colors.success : colors.warning).catch(() => {});
+  sendVerifyLog(
+    bot,
+    logCardOf('✅', old ? 'Ponowna weryfikacja' : 'Nowa osoba', role ? colors.success : colors.warning, [
+      bot.roleId && role ? row('Rola', `**${bot.roleName}**`) : null,
+      extra ? row('Serwer zapasowy', pullWords[extra]) : null,
+      twins.length ? `⚠️ **Ten sam adres:** ${twins.slice(0, 5).map((id) => profileLink(id, bot.members[id].name)).join(', ')}${twins.length > 5 ? ` i ${twins.length - 5} więcej` : ''}` : null,
+      bot.roleId && !role ? '⚠️ **Nie nadałem roli.** Sprawdź, czy rola bota jest wyżej i czy ma prawo **Zarządzanie rolami**.' : null,
+    ]),
+  ).catch(() => {});
   return {
     ok: true,
     saved: true,
@@ -10246,6 +10319,8 @@ async function connectSharedVerify() {
     const app = await checkVerifyApp(verifyConfig.token, verifyConfig.clientSecret);
     verifyShared = { appId: app.appId, userId: app.userId };
     if (!app.redirects.includes(verifyRedirect())) console.warn(`⚠️ Weryfikacja: dodaj w Developer Portal → OAuth2 → Redirects adres ${verifyRedirect()} (bot ${app.name}).`);
+    // W tle: do tego czasu logi mają zwykłe emoji.
+    syncSharedEmotes().catch((err) => console.warn(`⚠️ Weryfikacja: emotki w logach wspólnego bota niegotowe (${err.message}).`));
     if (!app.privacy) console.warn(`⚠️ Weryfikacja: wpisz w Developer Portal → General Information → Privacy Policy URL adres ${verifyPrivacy()} (bot ${app.name}). Discord pokaże go w oknie autoryzacji.`);
   } catch (err) {
     console.warn(`⚠️ Weryfikacja: wspólny bot nie działa (${err.message}).`);
@@ -10321,7 +10396,7 @@ async function runPull(bot, job, onProgress) {
   }
   job.finished = true;
   verifyEvent(bot, 'pull', { name: job.guildName, count: job.added });
-  sendVerifyLog(bot, '🚀 Pull zakończony', [...pullSummary(job), job.failed ? `⚠️ ${job.failed}` : null], job.failed ? colors.warning : colors.success).catch(() => {});
+  sendVerifyLog(bot, { emoji: '🚀', heading: job.stop ? 'Pull zatrzymany' : 'Pull zakończony', color: job.failed ? colors.warning : colors.success, groups: [pullSummary(job), [job.failed ? `⚠️ ${job.failed}` : null]] }).catch(() => {});
 }
 
 // ─── Panel na Discordzie ───────────────────────────────────────────────
@@ -10836,7 +10911,7 @@ async function createVerifyBot(i, kind) {
     blacklist: { users: {}, ips: {}, countries: [], networks: [] },
     logs: { channelId: null, webhook: null }, targets: [], members: {}, events: [], daily: {},
   });
-  verifyBots.set(id, bot);
+  verifyBots.set(id, fixBotName(bot));
   saveVerify(bot);
   verifyChoice.set(i.user.id, id);
   await hostingLog(i.client, i.guildId, [`### 🔐 ${x} Nowy bot weryfikacji`, row('Właściciel', `<@${i.user.id}>`), row('Serwer', bot.guildName), row('Rodzaj', kind === 'own' ? 'własny bot' : 'nasz bot')].join('\n'));
@@ -11034,7 +11109,7 @@ const verifyActions = {
     // Nowe miejsce logów może widzieć ktoś inny, więc adresy IP trzeba tam włączyć jeszcze raz.
     bot.logs = { channelId, webhook: parts ? seal(parts[1], `${bot.id}:webhook`) : null, ip: false };
     verifyEvent(bot, 'set', { name: 'logi' });
-    if (channelId || hook) await sendVerifyLog(bot, '📜 Logi włączone', ['Tu będą weryfikacje, odmowy i Pull.']);
+    if (channelId || hook) await sendVerifyLog(bot, { emoji: '📜', heading: 'Logi włączone', groups: [[point('Tu pojawią się nowe osoby, odmowy i wyniki Pulla.'), point('Adres IP zobaczysz w logach dopiero po włączeniu w panelu: **Logi**.')]] });
     return verifyLogsView(bot);
   },
   logip(i, bot) {
@@ -11090,6 +11165,7 @@ const verifyActions = {
     if (guildId !== bot.guildId) Object.assign(bot, { logs: { ...bot.logs, channelId: null, ip: false } });
     if (guildId === bot.backupGuildId) Object.assign(bot, { backupGuildId: null, backupName: null, autoAdd: false });
     Object.assign(bot, { guildId, guildName: access.name, roleId, roleName: roleId ? cleanName(access.guild.roles.find((r) => r.id === roleId).name) : null, name: cleanName(i.fields.getTextInputValue('name') || bot.name).slice(0, 32) });
+    fixBotName(bot);
     verifyEvent(bot, 'set', { name: 'serwer i rola' });
     return verifyBotView(bot);
   },
@@ -14692,6 +14768,7 @@ async function verifyBotsTest() {
   const inGuild = new Map([[JAN, new Set([G1])]]);
   const pullErrors = new Map();
   const deadRefresh = new Set();
+  const appEmojis = [{ id: '910000000000000099', name: 'zakaz' }];
   let codeUser = JAN;
   let scope = 'identify guilds.join';
   let serial = 0;
@@ -14719,7 +14796,7 @@ async function verifyBotsTest() {
     assert(u.origin === 'https://discord.com', `nieznany host ${u.hostname}`);
     const path = u.pathname.replace('/api/v10', '');
     const body = init.body && init.headers['Content-Type'] === 'application/json' ? JSON.parse(init.body) : Object.fromEntries(new URLSearchParams(init.body ?? ''));
-    calls.push({ method: init.method, path, body, auth: init.headers.Authorization });
+    calls.push({ method: init.method, path, body, auth: init.headers.Authorization, query: u.search });
     const auth = init.headers.Authorization ?? '';
     if (path === '/oauth2/token') {
       if (auth.endsWith(Buffer.from(':zly-sekret-1234567890').toString('base64').slice(-12))) return reply(401, { error: 'invalid_client' });
@@ -14730,8 +14807,13 @@ async function verifyBotsTest() {
       return reply(200, { access_token: `dostep-${codeUser}-${serial}`, refresh_token: `odswiez-${codeUser}-${serial}`, expires_in: 604800, scope });
     }
     if (path === '/oauth2/token/revoke') return reply(200, {});
-    if (path === '/users/@me') return auth.startsWith('Bearer') ? reply(200, { id: codeUser, username: `osoba${codeUser.slice(-2)}`, global_name: '<b>Ktoś</b> [x](y)' }) : reply(200, { id: auth.includes(OWN) ? '700000000000000002' : '700000000000000009', username: 'MojBot' });
+    if (path === '/users/@me') return auth.startsWith('Bearer') ? reply(200, { id: codeUser, username: `osoba${codeUser.slice(-2)}`, global_name: '<b>Ktoś</b> [x](y)', avatar: codeUser === EWA ? 'a'.repeat(32) : null }) : reply(200, { id: auth.includes(OWN) ? '700000000000000002' : '700000000000000009', username: 'MojBot' });
     if (path === '/applications/@me') return auth.includes('Z'.repeat(26)) ? reply(401, {}) : reply(200, { id: auth.includes(OWN) ? '700000000000000002' : '700000000000000009', name: 'MojBot', redirect_uris: [] });
+    if (/^\/applications\/\d+\/emojis$/.test(path)) {
+      if (init.method === 'GET') return reply(200, { items: appEmojis });
+      appEmojis.push({ id: String(910000000000000000n + BigInt(appEmojis.length)), name: body.name });
+      return reply(201, appEmojis.at(-1));
+    }
     let m = /^\/guilds\/(\d+)$/.exec(path);
     if (m) return m[1] === G5 ? reply(403, { code: 50001 }) : reply(200, guildOf(m[1]));
     m = /^\/guilds\/(\d+)\/members\/(\d+)$/.exec(path);
@@ -15037,6 +15119,12 @@ async function verifyBotsTest() {
     await act(ANNA, `wf:logip:${bot.id}`);
     assert(quiet.includes(EWA) && !quiet.includes('198.51.100.30') && (await logText(EWA, '198.51.100.30')).includes('||`198.51.100.30`||'), 'adres IP w logach dopiero po włączeniu');
     assert((await act(ANNA, `wf:logs:${bot.id}`)).shown.includes('`198.51.100.30`'), 'adres IP w historii');
+    // Karta logu: styl TanieBoty, link do profilu zamiast surowego <@id>, avatar, a webhook z with_components.
+    const card = calls.find((q) => q.path.startsWith('/webhooks/'));
+    const cardText = JSON.stringify(card.body);
+    assert(card.query === '?with_components=true' && card.body.flags === V2 && !card.body.embeds && !card.body.content && card.body.components[0].type === 17, 'log jako karta, także przez webhook');
+    assert(cardText.includes(`Weryfikacja ${x} PONOWNA WERYFIKACJA`) && cardText.includes(`(https://discord.com/users/${EWA})`) && !cardText.includes(`<@${EWA}>`) && cardText.includes(`avatars/${EWA}/${'a'.repeat(32)}.png`), 'osoba jako link z avatarem');
+    assert(cardText.includes('» × **Kraj:**') && !/<a?:\w+:\d+>/.test(cardText) && textSize(card.body) < 2000, 'webhook ze zwykłymi znakami');
     assert(!JSON.stringify(bot).includes('198.51.100') && !JSON.stringify(verifyAdminView(HOME).toJSON()).includes('198.51.100'), 'adres IP w bazie zaszyfrowany, administracja go nie widzi');
     html = await (await get(`/w/${bot.id}`)).text();
     assert(html.includes('adres IP') && html.includes('Widzi je właściciel serwera'), 'strona mówi, że zapisuje adres IP');
@@ -15063,7 +15151,28 @@ async function verifyBotsTest() {
     // Osoba zweryfikowana u dwóch właścicieli na wspólnym bocie: usunięcie u jednego nie psuje drugiego.
     await act(ANNA, 'wf:newsubmit:shared', form(G2, '', 'Drugi'));
     const second = [...verifyBots.values()].find((o) => o.name === 'Drugi');
+    // Wspólny bot ma w logach emotki TanieBoty: brakujące kopiuje raz do swojej aplikacji.
+    const sharedBefore = verifyShared;
+    verifyShared ??= { appId: '700000000000000009' };
+    await syncSharedEmotes();
+    const uploads = calls.filter((q) => q.method === 'POST' && q.path.endsWith('/emojis'));
+    assert(uploads.length === logEmotes.length && uploads.every((q) => /^data:image\/(png|gif);base64,.{40}/.test(q.body.image)) && sharedEmotes.size === logEmotes.length + 1 && sharedEmotes.get('🚫') === '<:zakaz:910000000000000099>', 'emotki skopiowane do wspólnego bota');
+    calls.length = 0;
+    await syncSharedEmotes();
+    assert(calls.length === 1, 'drugi raz niczego nie wgrywa');
+    second.logs.channelId = '900000000000000001';
     await login(EWA, { b: second, ip: '198.51.100.30' });
+    const sharedLog = JSON.stringify(calls.find((q) => q.path === '/channels/900000000000000001/messages').body);
+    assert(sharedLog.includes(`NOWA OSOBA`) && sharedLog.includes(`${sharedEmotes.get('» ×')} **Osoba:**`) && !sharedLog.includes('» ×') && sharedLog.includes('```✅ Weryfikacja'), 'log wspólnego bota z emotkami');
+    // Webhook nie ma dostępu do emotek aplikacji, więc dostaje zwykłe znaki.
+    second.logs = { ...second.logs, channelId: null, webhook: seal(`900000000000000001/${'w'.repeat(68)}`, `${second.id}:webhook`) };
+    calls.length = 0;
+    await login(EWA, { b: second, ip: '198.51.100.30' });
+    const hookLog = JSON.stringify(calls.find((q) => q.path.startsWith('/webhooks/')).body);
+    assert(hookLog.includes('» × **Osoba:**') && !hookLog.includes('<:'), 'webhook wspólnego bota bez emotek aplikacji');
+    second.logs.webhook = null;
+    verifyShared = sharedBefore;
+    assert(fixBotName({ name: '1583779381887770636', guildName: 'Sklep' }).name === 'Weryfikacja Sklep' && fixBotName({ name: 'Mój 123', guildName: 'Sklep' }).name === 'Mój 123', 'ID w polu nazwy');
     calls.length = 0;
     await act(ANNA, `wf:forget:${second.id}:${EWA}`);
     assert(!second.members[EWA] && bot.members[EWA] && !calls.some((q) => q.path === '/oauth2/token/revoke'), 'zgoda zostaje, gdy korzysta z niej drugi bot');
