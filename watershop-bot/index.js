@@ -2577,7 +2577,7 @@ const DROP_STATUS_MIN = 12 * 60 * 60_000; // status musi być ustawiony min. 12 
 const STATUS_ROLE_NAME = 'Status';
 /** Nagrody za zaproszenia (panel). */
 const NAGRODY_ZA_ZAPROSZENIA = [
-  { serwer: 'Anarchia Lifesteal', key: 'anarchia-lifesteal', list: [[5, '80k'], [10, '200k']] },
+  { serwer: 'Anarchia Lifesteal', key: 'anarchia-lifesteal', list: [[5, '130k'], [10, '300k']] },
   { serwer: 'Minestar Sky', key: 'minestar-skypvp', list: [[5, '1 lb'], [10, '2 lb + 32 odł']] },
 ];
 
@@ -4893,7 +4893,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2027-01-01 (panel zaproszeń, ping ownerów)');
+  console.log('🧩 Wersja bota: 2027-01-01 v2 (nagrody 130k / 300k)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -5161,7 +5161,7 @@ function selfTest() {
   assert(Math.abs(KOLO_PRIZES.reduce((a, p) => a + p.chance, 0) - 100) < 1e-9 && DROP_PRIZES.reduce((a, p) => a + p.chance, 0) === 22, 'szanse: koło 100%, drop 22%');
   assert(DROP_STATUS_RE.test('sklep .gg/watershop') && DROP_STATUS_RE.test('discord.gg/WaterShop') && !DROP_STATUS_RE.test('gg/watershopx'), 'status drop');
   const nv = JSON.stringify(nagrodyView({ ...g, cenniki: startCenniki() }).toJSON());
-  assert(nv.includes('ANARCHIA LIFESTEAL') && nv.includes('5 zaproszeń - 80k') && nv.includes('2 lb + 32 odł') && nv.includes('<:gg:1540157490115776652>') && nv.includes('Minestar_Logo'), 'nagrody za zaproszenia');
+  assert(nv.includes('ANARCHIA LIFESTEAL') && nv.includes('5 zaproszeń - 130k') && nv.includes('10 zaproszeń - 300k') && nv.includes('2 lb + 32 odł') && nv.includes('<:gg:1540157490115776652>') && nv.includes('Minestar_Logo'), 'nagrody za zaproszenia');
   const ss = JSON.stringify(ticketOpenModal({ ...g, cenniki: startCenniki() }, 'zakup').toJSON());
   assert(ss.includes('"label":"INNE","value":"inne"') && ss.includes('"name":"gg"') && ss.includes('Minestar_Logo_V2_ac79ccf6d3') && /"label":"STRYCHAMC LIFESTEAL","value":"strychamc-lifesteal","emoji"/.test(ss) && ss.includes('"name":"pyk"') && ss.includes('"name":"DONUT"') && !/"label":"INNE","value":"inne","emoji"/.test(ss), 'lista serwerów: emotki wszystkich serwerów, INNE bez emotki');
   assert(card({ ...tk, tryb: 'Rapy', inne: true, waluta: null, unit: null }).includes('Klient otrzyma: `Do ustalenia`') && card({ ...tk, tryb: 'Rapy', inne: true, waluta: null }).includes('Serwer: `Rapy`') && ss.includes('inne_srv'), 'zakup INNE: wpisany serwer, do ustalenia');
