@@ -234,3 +234,8 @@ Panele wysłane wcześniej mają stare emotki: wyślij je jeszcze raz przez `/pa
 ## Naprawa rozliczeń
 
 `/rozliczenia napraw` (ownerzy) pokazuje, ile razy wysłano rozliczenia (wysłania w odstępie do 6 h), komu ile zostaje i co zostanie anulowane. Po kliknięciu bot anuluje podwójne, zdejmuje automatyczne warny za nie, pisze o tym w DM i wysyła listę od nowa. Zapłaconych i zgłoszonych nie anuluje. Działa też, gdy tylko usunięto listę. `/rozliczenia wyslij` nie da się użyć drugi raz przez godzinę.
+
+## Panel o zaproszeniach i ping ownerów
+
+- `/panel typ:Informacje o zaproszeniach` — zasady zaliczania zaproszeń.
+- W owner mode nowy ticket zakupu/sprzedaży pinguje role ownerów (`/ustawienia owner`), właściciela serwera i osoby z pełnym dostępem. Ping znika po 5 s.

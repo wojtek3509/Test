@@ -1980,6 +1980,15 @@ async function setTicketPerms(channel, gid, claimerId) {
 }
 
 const OWNER_MODE_MS = 30_000;
+/** Kogo pingować w owner mode: role ownerów, a właściciela serwera i osoby z pełnym dostępem osobno, gdy nie mają tej roli. */
+function ownersToPing(dg, g) {
+  const roles = (g.settings.ownerRoleIds ?? []).filter((id) => dg.roles.cache.has(id));
+  const users = [...new Set([dg.ownerId, ...SUPER_IDS])].filter((id) => {
+    const m = dg.members.cache.get(id);
+    return m ? !roles.some((x) => m.roles.cache.has(x)) : id === dg.ownerId;
+  });
+  return { roles, users };
+}
 /** Owner mode: po 30 s ticket odsłaniany realizatorom (jeśli nikt go nie przejął) + ping rangi realizatorów. */
 function scheduleOwnerRelease(channel, gid) {
   const t = guild(gid).tickets[channel.id];
@@ -2026,7 +2035,12 @@ async function createTicket(dguild, user, tt, extra) {
   const t = { type: tt, number, userId: i.user.id, nick: i.user.username, ...extra, claimedBy: null, openedAt: Date.now(), status: null, sellerAccess: access, ...(ownerFirst ? { ownerUntil: Date.now() + OWNER_MODE_MS } : {}) };
   const msg = await channel.send(v2(ticketCardView(t, g), { content: ticketPing(t, g), allowedMentions: { users: [i.user.id], roles: g.settings.sellerRoleId && CLAIMABLE.has(tt) && !ownerFirst ? [g.settings.sellerRoleId] : [] } }));
   updateGuild(i.guildId, (x) => { x.counters.ticket = number; x.tickets[channel.id] = { ...t, cardId: msg.id }; });
-  if (ownerFirst) scheduleOwnerRelease(channel, i.guildId);
+  if (ownerFirst) {
+    scheduleOwnerRelease(channel, i.guildId);
+    const { roles, users } = ownersToPing(i.guild, g);
+    const ping = await channel.send({ content: [...roles.map((id) => `<@&${id}>`), ...users.map((id) => `<@${id}>`)].join(' '), allowedMentions: { roles, users } }).catch((e) => { console.error('Owner mode — ping:', e.message); return null; });
+    setTimeout(() => ping?.delete().catch(() => {}), 5000);
+  }
   if (tt === 'zakup' && PSC_METHODS.has(t.metodaKey)) await channel.send(v2(pscInfoView(g), { content: ticketPing(t, g), allowedMentions: { parse: [] } })).catch(() => {});
   return channel;
 }
@@ -2745,6 +2759,31 @@ function nagrodyView(g) {
       const e = c ? cennikEmoji(c) : SERVER_EMOJI[n.key.split('-')[0]];
       return [`## ${e ? `${e} ` : ''}${upper(n.serwer)}`, ...n.list.map(([ile, nagroda]) => `> ${emojis.arrow} **× ${ile} zaproszeń - ${nagroda}**`)];
     }),
+  });
+}
+
+/** Panel „Informacje Zaproszenia” — zasady zaliczania zaproszeń. */
+function zaproszeniaInfoView(g) {
+  const list = (rows) => rows.map((x) => `> ${emojis.arrow} × ${x}`);
+  return panel({
+    title: 'Informacje Zaproszenia', g,
+    blocks: [
+      ['## 1. WYMOGI DO ZALICZENIA ZAPROSZEŃ', ...list([
+        'Zaproszone osoby muszą być na serverach **anarchia.gg // rapy.gg // minestar.gg**. (W zależności skąd chcecie odebrać nagrodę, np. Odbierasz nagrodę z **anarchii.gg** — __muszą__ być zweryfikowane na serverze anarchii).',
+        'Zaproszone osoby muszą mieć spędzone na serverze min. **48 godzin**.',
+        'Zaproszone osoby muszą posiadać konto stworzone od minimum **5 miesięcy.**',
+        'Na realizacje ticketa mamy maksymalnie **3 dni** od zaliczenia zaproszeń.',
+        'W przypadku gdy użytkownik, który chce odebrać nagrodę, zachowa się __nieodpowiednio__, mamy prawo **zamknąć ticket** __bez nadania nagrody.__',
+        '**Nadmierne** pingowanie administracji na tickecie grozi przerwą na **24h**.',
+        'Jeśli **zaproszone osoby** są na dużej ilości innych shopów mamy prawo ich nie uznać.',
+        '__Próba wyłudzenia__ zaproszeń poprzez zapraszanie **multikont** __pozbawia__ prawa do odebrania nagrody **permanentnie.**',
+        'Gdy __osiągniesz__ **odpowiednią** ilość zaproszeń, **__stwórz ticket__** na https://discord.com/channels/1389316452305211444/1389327672689033299 w kategorii **ODBIÓR NAGRODY**.',
+        'Po **odbiorze nagrody**, licznik zaproszeń się resetuje.',
+      ])],
+      ['## 2. JAK SPRAWDZIĆ ZAPROSZENIA?', ...list([
+        'Aby **sprawdzić swoje zaproszenia** wejdź na kanał https://discord.com/channels/1389316452305211444/1568254483132059769 i wpisz komendę: **`/zaproszenia sprawdz`**, a bot __automatycznie__ pokaże **Ci** aktualną liczbę twoich zaproszeń.',
+      ])],
+    ],
   });
 }
 
@@ -3751,6 +3790,7 @@ const PANELS = {
   kolo: { name: 'Koło fortuny', view: koloView },
   drop: { name: 'Drop (wylosuj nagrodę)', view: dropView },
   nagrody: { name: 'Nagrody za zaproszenia', view: nagrodyView },
+  zaproszeniainfo: { name: 'Informacje o zaproszeniach', view: zaproszeniaInfoView },
   regsprzedawcow: { name: 'Regulamin sprzedawców', view: regulaminSprzedawcowView },
   admincenniki: { name: 'Cenniki — administracja', view: adminCennikView },
   procenty: { name: 'Procenty (rozliczenia)', view: procentyView },
@@ -4853,7 +4893,7 @@ async function mirrorExternalEmojis(client) {
 
 async function onReady(c) {
   console.log(`✅ Zalogowano jako ${c.user.tag}`);
-  console.log('🧩 Wersja bota: 2026-12-26 v6 (długie rozliczenia)');
+  console.log('🧩 Wersja bota: 2027-01-01 (panel zaproszeń, ping ownerów)');
   console.log(`🔗 Link zaproszenia bota: ${inviteUrl(c.user.id)}`);
   console.log(`🏠 Serwery: ${c.guilds.cache.map((x) => `${x.name} (${x.id})`).join(', ') || 'brak — zaproś bota linkiem powyżej'}`);
   console.log(`🖼️ ${bannerReport()}`);
@@ -5225,7 +5265,8 @@ function selfTest() {
     assert(new Set(JSON.stringify(people.map((v) => v.toJSON())).match(/<@\d+>/g)).size === n && plan.rows.every((x) => x.keep.amount > 1000 && x.cancel.length === 1), `naprawa: ${n} osób, wszyscy pokazani`);
     if (n <= 60) assert(new Set(JSON.stringify(list.toJSON()).match(/<@\d+>/g)).size === n, `lista: ${n} osób, wszyscy pokazani`);
   }
-  assert(Object.keys(PANELS).length === 16, '/panel: 16 typów');
+  assert(Object.keys(PANELS).length === 17, '/panel: 17 typów');
+  { let t = 0; JSON.stringify(zaproszeniaInfoView(g).toJSON(), (k, x) => { if (k === 'content') t += x.length; return x; }); assert(t < 4000, `panel zaproszeń mieści się w wiadomości (${t})`); }
   calcModal(g, 'receive').toJSON(); calcModal(g, 'send').toJSON(); cennikEditModal(ls).toJSON(); cennikEditModal(ls, true).toJSON();
   console.log(`✅ Logika zaproszeń, ${views.length} paneli i ${commands.size} komend przeszło sprawdzenie. ${bannerReport()}.`);
 }
